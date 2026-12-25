@@ -96,8 +96,10 @@ describe('invite-only sign-in', () => {
     expect(await sessionFromCookie(`${s!.sessionId}.forged`)).toBeNull();
     expect(await sessionFromCookie(undefined)).toBeNull();
     await expect(withActor(sess!, async (_db, actor) => actor.role)).resolves.toBe('operations_executive');
+    const other = (await acceptToken((await (async () => { let t = ''; await withOrg(A, async (db) => { t = (await inviteEmployee(db, await loadActor(db, FIX.emp.asha), s!.employeeId)).token; }); return { token: t }; })()).token))!; // a second device of the same person
     await endSession(cookieValue(s!.sessionId));
     expect(await sessionFromCookie(cookieValue(s!.sessionId))).toBeNull();
+    expect(await sessionFromCookie(cookieValue(other.sessionId))).not.toBeNull(); // signing out here does not sign out there
   });
   it('expired and revoked (deactivated) invites are rejected', async () => {
     

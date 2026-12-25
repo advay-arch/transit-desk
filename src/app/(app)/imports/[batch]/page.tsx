@@ -6,7 +6,7 @@ import { ApproveBatch } from '@/components/ImportPanel';
 import { MASTERS } from '@/lib/masters/registry';
 import { formatIst } from '@/lib/time';
 import { AppError } from '@/lib/errors';
-import { HISTORY, isHistoryKind } from '@/lib/history-import';
+import { HISTORY, isHistoryKind, kindAbility } from '@/lib/history-import';
 
 export default async function Batch({ params }: { params: Promise<{ batch: string }> }) {
   const { batch } = await params;
@@ -16,7 +16,8 @@ export default async function Batch({ params }: { params: Promise<{ batch: strin
     d = await run(async (db, a) => {
       const b = (await db.query('select b.*, c.full_name creator, k.full_name committer from import_batches b left join employees c on c.id=b.created_by left join employees k on k.id=b.committed_by where b.id=$1', [batch])).rows[0];
       if (!b) throw new AppError('not_found', 'Batch not found');
-      if (!(b.requires_approval && can(a, 'import.approve'))) requireAbility(a, isHistoryKind(b.master) ? 'import.history' : MASTERS[b.master].writeAbility);
+      if (!(b.requires_approval && can(a, 'import.approve'))) requireAbility(a, isHistoryKind(b.master) ? kindAbility(b.master) : MASTERS[b.master].writeAbility);
+      if (b.master === 'daily_trips' && b.created_by !== a.employeeId && a.role !== 'administrator') throw new AppError('not_found', 'Batch not found'); // a daily sheet is its uploader's work
       const rows = (await db.query('select row_no, ok, errors, action, legacy_id, entity_id from import_rows where batch_id=$1 order by row_no', [batch])).rows;
       const src = (await db.query(`select id from attachments where owner_type='import_batch' and owner_id=$1 and kind='import_source' limit 1`, [batch])).rows[0];
       const linked = rows.filter((r) => r.entity_id).length;

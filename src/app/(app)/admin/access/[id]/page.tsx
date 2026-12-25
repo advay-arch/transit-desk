@@ -1,4 +1,5 @@
-import { run } from '@/lib/server';
+import { notFound } from 'next/navigation';
+import { runOrDenied } from '@/lib/server';
 import { EmployeeForm } from '@/components/EmployeeForm';
 import { ActionForm } from '@/components/MasterForm';
 import { inviteAction, saveEmployee, setAccessAction } from '@/app/actions';
@@ -9,7 +10,8 @@ import { ROLE_LABEL } from '@/lib/access';
 
 export default async function EditEmployee({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string>> }) {
   const { id } = await params; const sp = await searchParams;
-  const d = await run(async (db, a) => ({ ...(await getEmployee(db, a, id)), clients: (await db.query(`select id, name from clients where status='active' order by name`)).rows }));
+  const d = await runOrDenied(async (db, a) => ({ ...(await getEmployee(db, a, id)), clients: (await db.query(`select id, name from clients where status='active' order by name`)).rows }));
+  if (!d) notFound();
   const v = { ...d.employee, ...(d.access ?? {}) };
   return (<><h2>{d.employee.full_name}</h2>{sp.saved && <div className="ok">Saved.</div>}
     <EmployeeForm action={saveEmployee.bind(null, id)} values={{ ...v, finance_direct_limit: d.access?.finance_direct_limit ?? '' }} clients={d.clients} existing />

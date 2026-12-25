@@ -40,6 +40,9 @@ async function main() {
     }
   }
 
+  for (const r of ['omar', 'north', 'hari', 'finch', 'ines']) for (const p of ['/admin/access', '/admin/settings', `/admin/access/${FIX.emp.finch}`, '/admin/access/new']) {
+    const h = await (await get(p, cookies[r])).text(); check(`${roles[r as keyof typeof roles]} GET ${p} is a clean refusal, not an error page`, !/Something went wrong/.test(h) && !/Change history|Add person|People &amp; access/.test(h));
+  }
   // ---- Phase 3: pages, scope, exports ----
   const P3 = ['/billing', '/billing?view=ready', '/billing?view=collections', '/invoices', '/invoices/new', '/collections', '/reports'];
   for (const [r, label] of Object.entries(roles)) for (const p of P3) { const res = await get(p, cookies[r]); const h = await res.text(); check(`${label} GET ${p}`, res.status === 200 && !/Something went wrong/.test(h), String(res.status)); }

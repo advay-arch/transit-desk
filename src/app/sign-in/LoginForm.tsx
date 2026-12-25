@@ -27,7 +27,7 @@ export function LoginForm({ googleEnabled = false }: { googleEnabled?: boolean }
       <div className="actions"><button type="button" onClick={signInGoogle} disabled={oauthPending}>{oauthPending ? 'Redirecting to Google…' : 'Sign in with Google'}</button></div>
       {oauthErr && <div className="err" role="alert">{oauthErr}</div>}
     </div>}
-    {!s?.ok ? <form action={ask} className="form"><div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="username" required autoFocus={!googleEnabled} /></div>
+    {!s?.ok ? <form action={ask} className="form">{s?.message && <div className="err" role="alert">{s.message}</div>}<div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="username" required autoFocus={!googleEnabled} /></div>
       <div className="actions"><button disabled={asking} className={googleEnabled ? 'secondary' : undefined}>{asking ? 'Sending…' : 'Email me a code'}</button></div></form>
       : <form action={check} className="form"><input type="hidden" name="email" value={email} />
         <div className="ok" role="status">{s.message}</div>

@@ -19,6 +19,7 @@
     "smoke": "tsx scripts/smoke.ts",
     "reminders": "tsx scripts/run-reminders.ts",
     "notify": "tsx scripts/send-notifications.ts",
+    "admin:bootstrap": "tsx scripts/bootstrap-admin.ts",
     "e2e": "bash scripts/e2e.sh all",
     "browser": "bash scripts/e2e.sh browser",
     "preflight": "tsx scripts/staging-preflight.ts"

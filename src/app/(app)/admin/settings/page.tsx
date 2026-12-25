@@ -1,4 +1,5 @@
-import { run } from '@/lib/server';
+import { notFound } from 'next/navigation';
+import { runOrDenied } from '@/lib/server';
 import { effectiveSettings, settingsHistory } from '@/lib/workflow';
 import { requireAbility } from '@/lib/access';
 import { ActionForm } from '@/components/MasterForm';
@@ -11,7 +12,8 @@ const Later = () => <details className="later"><summary>Schedule for later</summ
 const Card = ({ id, title, desc, children }: { id: string; title: string; desc: string; children: React.ReactNode }) => <section id={id} className="fsec"><h3>{title}</h3><p className="muted">{desc}</p>{children}</section>;
 
 export default async function Settings() {
-  const d = await run(async (db, a) => { requireAbility(a, 'workflow.write'); return { cur: await effectiveSettings(db), hist: await settingsHistory(db) }; });
+  const d = await runOrDenied(async (db, a) => { requireAbility(a, 'workflow.write'); return { cur: await effectiveSettings(db), hist: await settingsHistory(db) }; });
+  if (!d) notFound();
   const c = d.cur; const ap = c.advance_policy;
   return (<><PageHead title="Settings" desc="Rules the whole team works to. A change applies from now, or from a date you choose. Issued LRs keep the values they were approved with." />
     <nav className="tabs" aria-label="Settings sections"><a href="#lr">LR numbers</a><a href="#advance">Advances</a><a href="#pod">POD & invoices</a><a href="#series">Invoice numbers</a><a href="#options">Options</a></nav>

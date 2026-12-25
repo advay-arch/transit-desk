@@ -5,6 +5,7 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import { verifyCode, cookieValue, requestSignIn } from '../src/lib/auth';
 import { closePool, withOrg } from '../src/lib/db';
 import { notify } from '../src/lib/notify';
+import { HISTORY } from '../src/lib/history-import';
 import { FIX } from '../src/lib/fixtures';
 
 const BASE = process.env.SMOKE_BASE ?? 'http://localhost:3101';
@@ -406,6 +407,26 @@ journey('CSV import: old trips (bad file blocked, good file committed, replay sa
   assert(/not found/.test(await body(finch)), 'unknown party not reported');
   const omar = await as('omar'); await go(omar, '/history'); assert(!/Old trips \(imported history\)/.test(await body(omar)), 'Operations can open old trips');
   assert((await ctxs.get('omar:1280')!.request.get('/api/imports/template?master=historic_trips&format=csv')).status() === 403, 'template not denied');
+});
+
+journey('Daily trip CSV: bad file blocked with row errors, good file becomes drafts, re-upload caught, Invoicing cannot import', async () => {
+  const omar = await as('omar'); await go(omar, '/imports');
+  const cols = HISTORY.daily_trips.cols.map((c) => c.h); const line = (o: Record<string, string>) => cols.map((c) => o[c] ?? '').join(',');
+  const tag = `DLYB${Date.now()}`; const base = { trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', route_name: 'R1', tonnes: '10' };
+  const up = async (name: string, rows: string[]) => {
+    await omar.locator('select[name=master]').selectOption('daily_trips');
+    await omar.locator('input[name=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from([cols.join(','), ...rows].join('\n')) });
+    await omar.getByRole('button', { name: 'Preview', exact: true }).click(); await omar.locator('[role=status], .err').first().waitFor();
+  };
+  await up('bad.csv', [line({ ...base, hard_lr_ref: `${tag}-1`, consignee: `Site 1 ${tag}`, client_name: 'Nobody Ltd' }), line({ ...base, hard_lr_ref: `${tag}-2`, consignee: `Site 2 ${tag}`, tonnes: '0' })]);
+  assert(/blocked/.test(await body(omar)) && /Row 2/.test(await body(omar)), 'bad rows not reported');
+  assert(await omar.getByRole('button', { name: 'Commit import' }).isDisabled(), 'commit enabled with problem rows');
+  await up('good.csv', [line({ ...base, hard_lr_ref: `${tag}-1`, consignee: `Site 1 ${tag}` }), line({ ...base, hard_lr_ref: `${tag}-2`, consignee: `Site 2 ${tag}` })]);
+  await omar.getByRole('button', { name: 'Commit import' }).click(); await omar.getByText(/Imported 2 new/).waitFor();
+  await go(omar, `/trips?q=${tag}`); assert(/Requisition draft/.test(await body(omar)) && !/TD-\d{6}/.test(await body(omar)), 'imported trips are not drafts without an LR');
+  await go(omar, '/imports'); await up('again.csv', [line({ ...base, hard_lr_ref: `${tag}-9`, consignee: `Site 1 ${tag}` })]);
+  assert(/already exists/.test(await body(omar)), 'edited re-upload not caught');
+  const ines = await as('ines'); await go(ines, '/imports'); assert(!(await ines.locator('a[href*="master=daily_trips"]').count()), 'Invoicing is offered daily trips');
 });
 
 journey('Admin people: add with name, email and role only; auto code; search; switch off and on; Finance cannot open it', async () => {

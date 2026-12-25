@@ -2,7 +2,7 @@
 // Same batch model as the master import: preview writes nothing but the batch, commit is all-or-nothing and replay-safe.
 import ExcelJS from 'exceljs';
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, clientInScope, requireAbility } from './access';
 import { conflict, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
@@ -11,7 +11,10 @@ import { commitImport, previewImport, readTable, summarise, findUnique, DANGEROU
 import { postLedger } from './ledger';
 import { rupeesToPaise } from './money';
 import { isValidDate, istDate } from './time';
+import { CHARGES } from './masters/registry';
+import { cleanTripInput, saveRequisition, type TripInput } from './trips';
 
+const EXTRA_COLS = ['consignor_name', 'consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'portal_lr_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number'];
 interface Col { h: string; req?: boolean; note: string }
 export const HISTORY = {
   historic_trips: {
@@ -25,6 +28,20 @@ export const HISTORY = {
     ] as Col[],
     example: ['OLD-0001', '2026-03-14', 'Sample Client', 'Sample Vendor', 'DL01AB1234', 'Delhi', 'Jaipur', '25.5', '48000.00', '41000.00', '15000.00', 'delivered', 'A-1'],
   },
+  daily_trips: {
+    label: 'Daily trips (creates requisition drafts)',
+    cols: [
+      { h: 'hard_lr_ref', req: true, note: 'Hard-copy LR reference; must be new' }, { h: 'trip_date', req: true, note: 'YYYY-MM-DD' },
+      { h: 'client_name', req: true, note: 'Exact name of an active client in your scope' }, { h: 'vehicle_no', req: true, note: 'Exact vehicle number from the Vehicle Master' },
+      { h: 'route_name', req: true, note: 'Exact route name; sets origin and destination' }, { h: 'consignee', req: true, note: 'Consignee name' }, { h: 'tonnes', req: true, note: 'Above 0, up to 3 decimals' },
+      { h: 'category', note: 'cement or non_cement' }, { h: 'driver_name', note: 'Exact driver name from the Driver Master' },
+      { h: 'goods_description', note: 'One goods line' }, { h: 'goods_packages', note: 'Packages' }, { h: 'goods_gross_kg', note: 'Gross kg' }, { h: 'goods_net_kg', note: 'Net kg, not above gross' },
+      ...EXTRA_COLS.map((k) => ({ h: k, note: 'Optional trip detail' })),
+      ...CHARGES.map((c) => ({ h: `charge_${c.key}`, note: `${c.label} charge, rupees` })),
+    ] as Col[],
+    example: ['LR-12345', '2026-12-24', 'Sample Client', 'DL01AB1234', 'Delhi - Jaipur', 'Sample Consignee', '25.5', 'cement', '', 'Cement bags', '500', '25500', '25400',
+      ...EXTRA_COLS.map(() => ''), ...CHARGES.map(() => '')],
+  },
   opening_balances: {
     label: 'Opening balances (clients and vendors)',
     cols: [
@@ -36,6 +53,8 @@ export const HISTORY = {
   },
 };
 export type HistoryKind = keyof typeof HISTORY;
+/** Daily trips are entered by the executive who will submit them; the other kinds are Finance / Administrator work. */
+export const kindAbility = (k: string) => (k === 'daily_trips' ? 'trip.create' as const : 'import.history' as const);
 export const isHistoryKind = (k: string): k is HistoryKind => k in HISTORY;
 
 export async function historyTemplate(kind: HistoryKind, format: 'xlsx' | 'csv') {
@@ -53,7 +72,7 @@ const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim
 export async function previewAny(db: Db, actor: Actor, p: { master: string; filename: string; bytes: Buffer }, now = new Date()): Promise<BatchResult> {
   if (!isHistoryKind(p.master)) return previewImport(db, actor, p);
   const kind = p.master; const def = HISTORY[kind];
-  requireAbility(actor, 'import.history');
+  requireAbility(actor, kindAbility(kind));
   const hash = sha256(p.bytes);
   const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [kind, hash])).rows[0];
   if (prior) return summarise(db, prior, true);
@@ -80,7 +99,8 @@ export async function previewAny(db: Db, actor: Actor, p: { master: string; file
       if (!raw[k]) return; const neg = signed && raw[k].startsWith('-'); const p = rupeesToPaise(neg ? raw[k].slice(1) : raw[k]);
       if (p === null) errors.push(`${k}: enter rupees like 1234.50`); else raw[k.replace('_rupees', '_paise')] = String(neg ? -p : p);
     };
-    if (kind === 'historic_trips') {
+    if (kind === 'daily_trips') await dailyRow(db, actor, raw, errors, seen, n);
+    else if (kind === 'historic_trips') {
       date('trip_date'); ['freight_rupees', 'vendor_cost_rupees', 'advance_rupees'].forEach((k) => money(k));
       if (raw.tonnes && !(/^\d{1,7}(\.\d{1,3})?$/.test(raw.tonnes) && Number(raw.tonnes) > 0)) errors.push('tonnes: enter a number above 0 (up to 3 decimals)');
       if (raw.lr_no) {
@@ -120,14 +140,19 @@ export async function commitAny(db: Db, actor: Actor, batchId: string): Promise<
   const b = (await db.query('select * from import_batches where id=$1 for update', [batchId])).rows[0];
   if (!b) throw notFound('Batch not found');
   if (!isHistoryKind(b.master)) return commitImport(db, actor, batchId);
-  requireAbility(actor, 'import.history');
+  requireAbility(actor, kindAbility(b.master));
+  if (b.master === 'daily_trips' && b.created_by !== actor.employeeId) throw conflict('Only the person who uploaded this file can create its requisitions');
   if (b.master === 'opening_balances') requireAbility(actor, 'import.approve'); // posting money: Finance Head only
   if (b.status === 'committed') return summarise(db, b, true);
   if (b.error_rows > 0) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);
   const rows = (await db.query('select * from import_rows where batch_id=$1 and ok order by row_no', [batchId])).rows;
   for (const r of rows) {
     const v = r.raw;
-    if (b.master === 'historic_trips') {
+    if (b.master === 'daily_trips') {
+      // the same service as the manual form: hard-copy LR uniqueness, client scope, pump-rate gate. Drafts only: submit, review and LR issue follow the normal approvals.
+      const t = await saveRequisition(db, actor, v.trip as TripInput);
+      await db.query('update import_rows set entity_id=$2 where id=$1', [r.id, t.id]);
+    } else if (b.master === 'historic_trips') {
       const x = await db.query(`insert into historic_trips (org_id, lr_no, trip_date, client_name, vendor_name, vehicle_no, from_place, to_place, tonnes, freight_paise, vendor_cost_paise, advance_paise, status, legacy_id, batch_id, created_by)
         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) returning id`,
         [actor.orgId, v.lr_no, v.trip_date, v.client_name, v.vendor_name ?? null, v.vehicle_no ?? null, v.from_place ?? null, v.to_place ?? null, v.tonnes ?? null, v.freight_paise ?? null, v.vendor_cost_paise ?? null, v.advance_paise ?? null, v.status ?? null, v.legacy_id ?? null, batchId, actor.employeeId]);
@@ -149,4 +174,34 @@ export async function listHistoricTrips(db: Db, actor: Actor, q: string) {
   const like = `%${q.trim().replace(/[%_\\]/g, '\\$&')}%`;
   return (await db.query(`select lr_no, trip_date::text, client_name, vendor_name, vehicle_no, from_place, to_place, tonnes::text, freight_paise::text, vendor_cost_paise::text, advance_paise::text, status
     from historic_trips where lr_no ilike $1 or client_name ilike $1 or vendor_name ilike $1 or vehicle_no ilike $1 order by trip_date desc, lr_no limit 500`, [like])).rows;
+}
+
+/** Resolves names to ids, builds the exact input the manual form sends, and runs the same format checks. Writes nothing. */
+async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: string[], seen: Map<string, number>, n: number) {
+  const ref = async (entity: string, col: string, val?: string) => { if (!val) return null; const r = await findUnique(db, entity, val); if (r.problem) { errors.push(`${col}: ${r.problem}`); return null; } return r.row!; };
+  const client = await ref('client', 'client_name', raw.client_name); const vehicle = await ref('vehicle', 'vehicle_no', raw.vehicle_no);
+  const route = await ref('route', 'route_name', raw.route_name); const driver = await ref('driver', 'driver_name', raw.driver_name);
+  if (client && !clientInScope(actor, client.id)) errors.push('client_name: this client is outside your assigned scope');
+  if (raw.trip_date && isValidDate(raw.trip_date) && raw.trip_date < '2000-01-01') errors.push('trip_date: enter the real trip date');
+  const input: TripInput = {
+    hard_lr_ref: raw.hard_lr_ref, trip_date: raw.trip_date, client_id: client?.id, vehicle_id: vehicle?.id, driver_id: driver?.id, route_id: route?.id,
+    origin_place_id: route?.origin_place_id, destination_place_id: route?.destination_place_id, consignee: raw.consignee, tonnes: raw.tonnes, category: raw.category,
+    goods: raw.goods_description || raw.goods_packages || raw.goods_gross_kg || raw.goods_net_kg ? [{ description: raw.goods_description, packages: raw.goods_packages, gross_kg: raw.goods_gross_kg, net_kg: raw.goods_net_kg }] : [],
+    extra: Object.fromEntries(EXTRA_COLS.filter((k) => raw[k]).map((k) => [k, raw[k]])),
+    charges: Object.fromEntries(CHARGES.filter((c) => raw[`charge_${c.key}`]).map((c) => [c.key, raw[`charge_${c.key}`]])),
+  };
+  const { e } = cleanTripInput(input);
+  for (const [k, m] of Object.entries(e)) if (!(k.endsWith('_id') && !input[k]) ) errors.push(`${k.replace(/^charges\./, 'charge_').replace(/^extra\./, '').replace(/^goods\.0\./, 'goods_')}: ${m}`);
+  if (raw.hard_lr_ref) {
+    const k = raw.hard_lr_ref.toLowerCase();
+    if (seen.has(k)) errors.push(`hard_lr_ref: duplicate of row ${seen.get(k)} in this file`); else seen.set(k, n);
+    if ((await db.query(`select 1 from trips where lower(hard_lr_ref)=$1 or lower(coalesce(lr_no,''))=$1 union all select 1 from historic_trips where lower(lr_no)=$1`, [k])).rowCount) errors.push(`hard_lr_ref: ${raw.hard_lr_ref} already exists on another trip`);
+  }
+  if (vehicle && route && isValidDate(raw.trip_date ?? "") && raw.consignee) { // the same sheet re-uploaded with an edited LR reference
+    const k = `${vehicle.id}|${raw.trip_date}|${route.id}|${raw.consignee.toLowerCase()}`;
+    if (seen.has(k)) errors.push(`vehicle_no: same vehicle, date, route and consignee as row ${seen.get(k)}`); else seen.set(k, n);
+    const dup = (await db.query(`select hard_lr_ref from trips where vehicle_id=$1 and trip_date=$2 and route_id=$3 and lower(consignee)=lower($4) and status <> 'cancelled' limit 1`, [vehicle.id, raw.trip_date, route.id, raw.consignee])).rows[0];
+    if (dup) errors.push(`vehicle_no: a trip with this vehicle, date, route and consignee already exists (hard-copy LR ${dup.hard_lr_ref})`);
+  }
+  raw.legacy_id = raw.hard_lr_ref; raw.trip = input;
 }

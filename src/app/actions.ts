@@ -4,7 +4,7 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { COOKIE, acceptToken, cookieValue, endSession, requestSignIn, verifyCode } from '@/lib/auth';
 import { getNeonAuth, isNeonAuthEnabled } from '@/lib/neon-auth';
-import { appBaseUrl, sendCode, sendLink } from '@/lib/mailer';
+import { appBaseUrl, mailConfig, sendCode, sendLink } from '@/lib/mailer';
 import { run, toState, type FormState } from '@/lib/server';
 import { masterDef } from '@/lib/masters/registry';
 import { formToRaw } from '@/lib/form';
@@ -23,6 +23,9 @@ import { commitAny, previewAny } from '@/lib/history-import';
 async function origin() { const h = await headers(); return `${h.get('x-forwarded-proto') ?? 'http'}://${h.get('host')}`; }
 
 export async function signIn(_p: FormState, fd: FormData): Promise<FormState> {
+  const mailReady = (() => { try { return !!mailConfig(); } catch { return false; } })();
+  // A dead end that looks like success is the worst failure: say plainly when this server cannot send a code at all (true for every address, so it reveals nothing about accounts).
+  if (!mailReady && process.env.SHOW_DEV_LINKS !== 'true') return { ok: false, message: 'This server is not set up to send email, so a code cannot be sent. Use Google sign-in, or ask an Administrator.' };
   const email = String(fd.get('email') ?? '').trim().toLowerCase(); const r = await requestSignIn(email);
   if (r.code) await sendCode(email, r.code);
   // Same reply whether or not a code was sent. Staging has no SMTP: the code is shown only when SHOW_DEV_LINKS=true and one was issued.

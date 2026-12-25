@@ -69,8 +69,8 @@ export async function sessionFromCookie(v: string | undefined): Promise<{ employ
   return r.rows[0] ? { employeeId: r.rows[0].employee_id, orgId: r.rows[0].org_id } : null;
 }
 export async function endSession(v: string | undefined) {
-  const s = await sessionFromCookie(v);
-  if (s) await withoutOrg((db) => db.query('select auth_revoke_sessions($1)', [s.employeeId]));
+  const id = parseCookie(v); // only this browser's session: other devices stay signed in
+  if (id) await withoutOrg((db) => db.query('select auth_revoke_session($1)', [id]));
 }
 
 export async function findEmployeeByEmail(email: string): Promise<{ employeeId: string; orgId: string } | null> {

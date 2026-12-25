@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { run } from '@/lib/server';
+import { notFound } from 'next/navigation';
+import { runOrDenied } from '@/lib/server';
 import { listEmployees } from '@/lib/employees';
 import { ROLE_LABEL } from '@/lib/access';
 import { listReportingManagers } from '@/lib/trips';
@@ -10,7 +11,9 @@ import { PageHead } from '@/components/ui';
 
 export default async function People({ searchParams }: { searchParams: Promise<{ q?: string; show?: string }> }) {
   const sp = await searchParams; const q = (sp.q ?? '').trim().toLowerCase();
-  const { rows, rm } = await run(async (db, a) => ({ rows: await listEmployees(db, a), rm: await listReportingManagers(db) }));
+  const data = await runOrDenied(async (db, a) => ({ rows: await listEmployees(db, a), rm: await listReportingManagers(db) }));
+  if (!data) notFound(); // clean 404 like /admin, not an error page
+  const { rows, rm } = data;
   const list = rows.filter((e) => (sp.show === 'off' ? e.status !== 'active' : sp.show === 'all' || e.status === 'active' || !e.status) && (!q || `${e.full_name} ${e.work_email} ${e.code}`.toLowerCase().includes(q)));
   const mgrs = rows.filter((e) => e.role === 'operations_manager'); const staff = rows.filter((e) => ['operations_executive', 'operations_head'].includes(e.role ?? ''));
   return (<><PageHead title="People & access" desc="Who can sign in and what they can do. Switching someone off ends their open sessions at once." action={<Link href="/admin/access/new" className="btn">Add person</Link>} />

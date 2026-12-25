@@ -42,3 +42,11 @@ Employee Master is the authority. Administrator creates the employee, assigns th
 
 ## 9. Scheduled jobs
 Reminders (`npm run reminders`) once a day at 09:30 IST on the runner or a Netlify scheduled function **[unverified hosted]**; it refuses to run if `DATABASE_URL` and `DATABASE_OWNER_URL` point at different databases. Archive prompts need no job: the dashboard computes them from 1 March. Record each run's output in the operations log.
+
+## Sign-in and the first Administrator
+- Two ways in: Google (Neon Auth; needs the Google provider switched on in the Neon console and this site's URL trusted there) and an emailed 6-digit code (15 minutes, 5 guesses, 5 codes per 15 minutes). Both only admit an **active employee whose work email matches**. A Google account that is not an employee lands on "not linked" — that is by design.
+- An empty database has **nobody who can sign in**. Create the first Administrator with the owner connection:
+  `DATABASE_OWNER_URL=… npm run admin:bootstrap -- vibhay@advaycorp.in "Full Name" [--retire asha@example.test]`
+  It creates the organisation (code `ADV`) if none exists, grants Administrator, and with `--retire` switches off the old login and revokes its sessions. Safe to run twice.
+- Codes are emailed only when `SMTP_HOST` and `MAIL_FROM` are set. Without them the page says so (or shows the code when `SHOW_DEV_LINKS=true`, staging only).
+- Signing out ends only that browser's session. Deactivating a person ends all of theirs.

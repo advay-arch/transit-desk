@@ -226,7 +226,7 @@ export async function commitImport(db: Db, actor: Actor, batchId: string): Promi
 
 export async function listBatches(db: Db, actor: Actor) {
   requireAbility(actor, 'master.read');
-  return (await db.query('select * from import_batches order by created_at desc limit 100')).rows;
+  return (await db.query(`select * from import_batches where master <> 'daily_trips' or created_by = $1 or $2 order by created_at desc limit 100`, [actor.employeeId, actor.role === 'administrator'])).rows;
 }
 
 export { IMPORT_ORDER, MASTERS, CHARGES, MANDATORY, paiseToRupees };

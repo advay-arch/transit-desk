@@ -12,7 +12,7 @@ import { tripVisible } from './trips';
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 // history imports (old trips, opening balances) are gated by one ability; masters by their own write ability
-const importAbility = (master: string) => (['historic_trips', 'opening_balances'].includes(master) ? 'import.history' as const : masterDef(master).writeAbility);
+const importAbility = (master: string) => (master === 'daily_trips' ? 'trip.create' as const : ['historic_trips', 'opening_balances'].includes(master) ? 'import.history' as const : masterDef(master).writeAbility);
 const OWNERS = ['client', 'vendor', 'vehicle', 'rate_line', 'import_batch', 'trip', 'fixed_reading'] as const;
 const KINDS = ['vehicle_document', 'bank_proof', 'contract', 'kyc', 'import_source', 'odometer', 'pod', 'other'] as const;
 
@@ -102,8 +102,9 @@ async function authoriseRead(db: Db, actor: Actor, att: any) {
   if (att.kind === 'bank_proof' && !can(actor, 'vendor.bank.reveal')) throw forbidden('Bank proofs are restricted to authorised Finance staff');
   if (att.kind === 'kyc' && !can(actor, 'vendor.write') && !can(actor, 'vendor.kyc.set')) throw forbidden('KYC documents are restricted to vendor maintenance and Finance');
   if (att.owner_type === 'import_batch') { // source files can hold any master's data: only that master's writers may read them
-    const b = (await db.query('select master, requires_approval from import_batches where id=$1', [att.owner_id])).rows[0];
+    const b = (await db.query('select master, requires_approval, created_by from import_batches where id=$1', [att.owner_id])).rows[0];
     if (!b) throw notFound();
+    if (b.master === 'daily_trips' && b.created_by !== actor.employeeId && actor.role !== 'administrator') throw forbidden('A daily trip sheet is visible to the person who uploaded it');
     if (!(b.requires_approval && can(actor, 'import.approve'))) requireAbility(actor, importAbility(b.master));
     return;
   }
