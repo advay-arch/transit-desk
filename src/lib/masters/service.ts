@@ -1,0 +1,260 @@
+import type { Db } from '../db';
+import { type Actor, requireAbility, requireClientScope, clientInScope, can } from '../access';
+import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
+import { audit, idempotent } from '../audit';
+import { MASTERS, masterDef, parseInput, type MasterDef } from './registry';
+
+export type Row = Record<string, any>;
+
+const FROZEN_AFTER_ACTIVATION_EXCEPT = new Set(['signed_ref', 'order_type', 'onboarding_recovery_terms', 'supersedes_id']);
+
+function uniqueFieldError(def: MasterDef, e: any): FieldErrors {
+  const c: string = e.constraint ?? '';
+  const key = c.includes('code') ? 'supplier_code' : c.includes('ref') ? 'line_ref' : c.includes('number') ? 'number' : def.nameField;
+  return { [key]: 'Already exists' };
+}
+
+async function snapshot(db: Db, actor: Actor, def: MasterDef, row: Row, reason?: string | null) {
+  await db.query(
+    `insert into master_revisions (org_id, entity_type, entity_id, revision, snapshot, changed_by, reason) values ($1,$2,$3,$4,$5,$6,$7)`,
+    [actor.orgId, def.entity, row.id, row.revision, JSON.stringify(row), actor.employeeId, reason ?? null]);
+}
+
+export async function loadRow(db: Db, def: MasterDef, id: string, forUpdate = false): Promise<Row | undefined> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return undefined;
+  const r = await db.query(`select * from ${def.table} where id = $1 ${forUpdate ? 'for update' : ''}`, [id]);
+  return r.rows[0];
+}
+
+/** Referenced records must exist in this org and be active (archived records stay readable but cannot be newly selected). */
+async function checkRefs(db: Db, def: MasterDef, values: Row, existing?: Row): Promise<FieldErrors> {
+  const errors: FieldErrors = {};
+  for (const f of def.fields) {
+    if (f.type !== 'ref' || !f.refEntity || values[f.key] == null) continue;
+    if (existing && existing[f.key] === values[f.key]) continue; // unchanged references to now-archived records are tolerated
+    const t = masterDef(f.refEntity);
+    const r = await db.query(`select status from ${t.table} where id = $1`, [values[f.key]]);
+    if (!r.rows[0]) errors[f.key] = 'Record not found';
+    else if (r.rows[0].status === 'archived') errors[f.key] = 'This record is archived and cannot be selected';
+  }
+  return errors;
+}
+
+async function entityRules(db: Db, actor: Actor, def: MasterDef, merged: Row, existing?: Row): Promise<FieldErrors> {
+  const e: FieldErrors = {};
+  if (def.entity === 'route') {
+    const [o, d] = await Promise.all([
+      db.query('select allowed_as, state from places where id=$1', [merged.origin_place_id]),
+      db.query('select allowed_as from places where id=$1', [merged.destination_place_id])]);
+    if (o.rows[0] && !['origin', 'both'].includes(o.rows[0].allowed_as)) e.origin_place_id = 'This place is not allowed as an origin';
+    if (d.rows[0] && !['destination', 'both'].includes(d.rows[0].allowed_as)) e.destination_place_id = 'This place is not allowed as a destination';
+    if (merged.origin_place_id && merged.origin_place_id === merged.destination_place_id) e.destination_place_id = 'Origin and destination must differ';
+  }
+  if (def.entity === 'vehicle') {
+    const pv = (await db.query('select gst_registered from vendors where id=$1', [merged.primary_vendor_id])).rows[0];
+    if (merged.allocated_by_other) {
+      if (pv?.gst_registered) e.allocated_by_other = 'Allocation by another vendor applies only when the primary vendor is not GST registered';
+      if (merged.allocating_vendor_id && (!existing || existing.allocating_vendor_id !== merged.allocating_vendor_id)) {
+        const av = (await db.query('select gst_registered, gstin, gst_billing from vendors where id=$1', [merged.allocating_vendor_id])).rows[0];
+        if (av && !(av.gst_registered && av.gstin && av.gst_billing)) e.allocating_vendor_id = 'Allocating vendor must be GST registered with a GSTIN and GST billing enabled';
+      }
+    }
+    if (merged.default_driver_id) {
+      const dr = (await db.query('select vendor_id from drivers where id=$1', [merged.default_driver_id])).rows[0];
+      const billing = merged.allocated_by_other ? merged.allocating_vendor_id : merged.primary_vendor_id;
+      if (dr?.vendor_id && dr.vendor_id !== merged.primary_vendor_id && dr.vendor_id !== billing) e.default_driver_id = 'Driver belongs to a different vendor';
+    }
+  }
+  if (def.entity === 'rate_line') {
+    if (merged.business_model === 'monthly_rental' && merged.revenue_paise == null && merged.customer_rent_paise == null) {
+      /* allowed: stored for reference, per-trip input is supplied at trip time */
+    }
+    if (merged.vehicle_id) {
+      const ve = (await db.query('select primary_vendor_id, allocating_vendor_id, allocated_by_other from vehicles where id=$1', [merged.vehicle_id])).rows[0];
+      if (ve && merged.vendor_id && merged.vendor_id !== ve.primary_vendor_id && merged.vendor_id !== ve.allocating_vendor_id) e.vendor_id = 'Vendor does not match the dedicated vehicle';
+    }
+  }
+  return e;
+}
+
+export async function createRecord(db: Db, actor: Actor, entity: string, raw: Row, opts: { requestId?: string; supersedes?: string; fixedId?: string; approvedImport?: boolean } = {}): Promise<Row & { replayed?: boolean }> {
+  const def = masterDef(entity);
+  if (!opts.approvedImport) requireAbility(actor, def.writeAbility); // approvedImport: set only by commitImport after a Finance approval
+  return idempotent(db, actor, opts.requestId, `${entity}.create`, async () => {
+    const { values, errors } = parseInput(def, raw, { editing: false });
+    Object.assign(errors, def.validate?.(values, { editing: false }) ?? {}, errors);
+    if (Object.keys(errors).length) throw invalid(errors);
+    Object.assign(errors, await checkRefs(db, def, values));
+    if (opts.supersedes) {
+      const old = await loadRow(db, def, opts.supersedes);
+      if (!old) throw notFound('Rate line to supersede not found');
+      requireClientScope(actor, old.client_id);
+      if (old.client_id !== values.client_id) errors.client_id = 'A revision must keep the same client';
+      values.supersedes_id = old.id;
+    }
+    if (Object.keys(errors).length) throw invalid(errors);
+    if (def.entity === 'client' && actor.assignedClientIds.length) throw forbidden('Users restricted to assigned clients cannot create new clients');
+    if (def.entity === 'rate_line') {
+      requireClientScope(actor, values.client_id);
+      const c = (await db.query('select status from clients where id=$1', [values.client_id])).rows[0];
+      if (c?.status === 'archived') throw invalid({ client_id: 'Client is archived' });
+    }
+    Object.assign(errors, await entityRules(db, actor, def, values));
+    if (Object.keys(errors).length) throw invalid(errors);
+
+    const cols = Object.keys(values);
+    const legacy = raw.legacy_id ? String(raw.legacy_id) : null;
+    const names = ['org_id', 'created_by', 'updated_by', ...(opts.fixedId ? ['id'] : []), ...(legacy ? ['legacy_id'] : []), ...cols];
+    const params: any[] = [actor.orgId, actor.employeeId, actor.employeeId, ...(opts.fixedId ? [opts.fixedId] : []), ...(legacy ? [legacy] : []), ...cols.map((c) => (typeof values[c] === 'object' && !(values[c] instanceof Date) && !Array.isArray(values[c]) && values[c] !== null ? JSON.stringify(values[c]) : values[c]))];
+    let row: Row;
+    try {
+      const r = await db.query(`insert into ${def.table} (${names.join(',')}) values (${names.map((_, i) => `$${i + 1}`).join(',')}) returning *`, params);
+      row = r.rows[0];
+    } catch (e: any) {
+      if (e.code === '23505') throw invalid(uniqueFieldError(def, e), 'A record with this key already exists');
+      throw e;
+    }
+    await snapshot(db, actor, def, row);
+    await audit(db, actor, { entityType: def.entity, entityId: row.id, action: 'create', to: row.status, revision: row.revision, requestId: opts.requestId,
+      scope: row.client_id ? { clientId: row.client_id } : def.entity === 'client' ? { clientId: row.id } : {}, detail: { supersedes: opts.supersedes ?? null } });
+    return row;
+  });
+}
+
+export async function updateRecord(db: Db, actor: Actor, entity: string, id: string, raw: Row, opts: { expectedRevision?: number; reason?: string; requestId?: string; approvedImport?: boolean } = {}): Promise<Row> {
+  const def = masterDef(entity);
+  if (!opts.approvedImport) requireAbility(actor, def.writeAbility);
+  return idempotent(db, actor, opts.requestId, `${entity}.update`, async () => {
+    const existing = await loadRow(db, def, id, true);
+    if (!existing) throw notFound();
+    scopeCheck(actor, def, existing);
+    if (existing.status === 'archived') throw conflict('Archived records are read-only. Restore the record to edit it.');
+    if (opts.expectedRevision !== undefined && opts.expectedRevision !== existing.revision)
+      throw conflict(`This record changed (now revision ${existing.revision}). Reload and re-apply your edit.`);
+    const editable = new Set(def.fields.filter((f) => !f.readOnlyOnEdit && !f.hidden).map((f) => f.key));
+    const errors: FieldErrors = {};
+    for (const k of Object.keys(raw)) {
+      const f = def.fields.find((x) => x.key === k);
+      if (f?.readOnlyOnEdit && String(raw[k] ?? '') !== String(formVal(existing[k]))) errors[k] = 'Cannot be changed after creation';
+    }
+    const { values, errors: perr } = parseInput(def, raw, { editing: true, only: editable });
+    Object.assign(errors, perr);
+    const merged = { ...existing, ...values };
+    Object.assign(errors, def.validate?.(merged, { editing: true }) ?? {});
+    if (Object.keys(errors).length) throw invalid(errors);
+    Object.assign(errors, await checkRefs(db, def, values, existing));
+    Object.assign(errors, await entityRules(db, actor, def, merged, existing));
+    if (def.entity === 'rate_line' && new Date(existing.activation_at) <= new Date()) {
+      for (const k of Object.keys(values)) {
+        if (FROZEN_AFTER_ACTIVATION_EXCEPT.has(k)) continue;
+        if (changed(existing[k], values[k])) errors[k] = 'This rate line is active. Create a revision (new rate line) instead of editing price or applicability.';
+      }
+    }
+    if (Object.keys(errors).length) throw invalid(errors);
+
+    const changes: Record<string, { from: unknown; to: unknown }> = {};
+    for (const k of Object.keys(values)) if (changed(existing[k], values[k])) changes[k] = { from: existing[k] ?? null, to: values[k] };
+    if (!Object.keys(changes).length) return existing;
+    const cols = Object.keys(changes);
+    const params: any[] = [id, ...cols.map((c) => (typeof values[c] === 'object' && !(values[c] instanceof Date) && !Array.isArray(values[c]) && values[c] !== null ? JSON.stringify(values[c]) : values[c])), actor.employeeId];
+    let row: Row;
+    try {
+      const r = await db.query(
+        `update ${def.table} set ${cols.map((c, i) => `${c}=$${i + 2}`).join(',')}${def.entity === 'rate_line' ? ", approval_status='pending', approved_by=null, approved_at=null" : ''}, revision = revision + 1, updated_by = $${cols.length + 2}, updated_at = now() where id = $1 returning *`, params);
+      row = r.rows[0];
+    } catch (e: any) {
+      if (e.code === '23505') throw invalid(uniqueFieldError(def, e), 'A record with this key already exists');
+      throw e;
+    }
+    await snapshot(db, actor, def, row, opts.reason);
+    await audit(db, actor, { entityType: def.entity, entityId: id, action: 'update', reason: opts.reason, revision: row.revision, requestId: opts.requestId,
+      scope: scopeOf(def, row), detail: { changes: redact(changes) } });
+    return row;
+  });
+}
+
+export async function setArchived(db: Db, actor: Actor, entity: string, id: string, archive: boolean, reason?: string): Promise<Row> {
+  const def = masterDef(entity);
+  requireAbility(actor, def.writeAbility);
+  const existing = await loadRow(db, def, id, true);
+  if (!existing) throw notFound();
+  scopeCheck(actor, def, existing);
+  if (archive && (!reason || !reason.trim())) throw invalid({ reason: 'A reason is required to archive' });
+  const target = archive ? 'archived' : 'active';
+  if (existing.status === target) throw conflict(`Record is already ${target}`);
+  const r = await db.query(`update ${def.table} set status=$2, revision=revision+1, updated_by=$3, updated_at=now() where id=$1 returning *`, [id, target, actor.employeeId]);
+  await snapshot(db, actor, def, r.rows[0], reason);
+  await audit(db, actor, { entityType: def.entity, entityId: id, action: archive ? 'archive' : 'restore', from: existing.status, to: target, reason, revision: r.rows[0].revision, scope: scopeOf(def, r.rows[0]) });
+  return r.rows[0];
+}
+
+function scopeOf(def: MasterDef, row: Row) {
+  return def.entity === 'client' ? { clientId: row.id } : row.client_id ? { clientId: row.client_id } : {};
+}
+function scopeCheck(actor: Actor, def: MasterDef, row: Row) {
+  if (def.clientScoped === 'self') requireClientScope(actor, row.id);
+  if (def.clientScoped === 'client_id') requireClientScope(actor, row.client_id);
+}
+const formVal = (v: unknown) => (v === null || v === undefined ? '' : v);
+function changed(a: unknown, b: unknown): boolean {
+  const norm = (x: unknown) => (x instanceof Date ? x.toISOString() : x === null || x === undefined ? null : typeof x === 'object' ? JSON.stringify(x) : String(x));
+  if (typeof a === 'string' && typeof b === 'string' && /^\d+(\.\d+)?$/.test(a) && /^\d+(\.\d+)?$/.test(b)) return Number(a) !== Number(b);
+  return norm(a) !== norm(b);
+}
+function redact(ch: Record<string, { from: unknown; to: unknown }>) {
+  const out = { ...ch };
+  for (const f of ['account_number', 'account_number_enc']) delete out[f];
+  return out;
+}
+
+export async function getRecord(db: Db, actor: Actor, entity: string, id: string): Promise<Row> {
+  const def = masterDef(entity);
+  requireAbility(actor, 'master.read');
+  const row = await loadRow(db, def, id);
+  if (!row) throw notFound();
+  if (def.clientScoped === 'self' && !clientInScope(actor, row.id)) throw notFound(); // out-of-scope looks absent
+  if (def.clientScoped === 'client_id' && !clientInScope(actor, row.client_id)) throw notFound();
+  return row;
+}
+
+/** Named work filters: the dashboard counts and the lists they open use the same definitions. */
+export const WORK_FILTERS: Record<string, { entity: string; sql: string; label: string }> = {
+  placement_pending: { entity: 'vendor', sql: "placement_status = 'pending'", label: 'Vendors awaiting placement approval' },
+  kyc_open: { entity: 'vendor', sql: "kyc_status <> 'verified'", label: 'Vendors without verified KYC' },
+  rate_pending: { entity: 'rate_line', sql: "approval_status = 'pending'", label: 'Rate lines awaiting approval' },
+  docs_expiring: { entity: 'vehicle', sql: "least(insurance_valid_to, permit_valid_to, fitness_valid_to) <= (now() at time zone 'Asia/Kolkata')::date + 30", label: 'Vehicles with a document expired or expiring within 30 days' },
+};
+export interface ListOpts { filter?: string; q?: string; status?: 'active' | 'archived' | 'all'; limit?: number; offset?: number; clientId?: string }
+export async function listRecords(db: Db, actor: Actor, entity: string, o: ListOpts = {}): Promise<{ rows: Row[]; total: number }> {
+  const def = masterDef(entity);
+  requireAbility(actor, 'master.read');
+  const where: string[] = []; const p: any[] = [];
+  if (o.status !== 'all') { p.push(o.status ?? 'active'); where.push(`status = $${p.length}`); }
+  const nameCol = def.fields.find((f) => f.key === def.nameField)?.type === 'ref' ? undefined : def.nameField;
+  if (o.q && nameCol) { p.push(`%${o.q.replace(/[%_]/g, '')}%`); where.push(`${nameCol} ilike $${p.length}`); }
+  if (actor.assignedClientIds.length) {
+    if (def.clientScoped === 'self') { p.push(actor.assignedClientIds); where.push(`id = any($${p.length})`); }
+    if (def.clientScoped === 'client_id') { p.push(actor.assignedClientIds); where.push(`client_id = any($${p.length})`); }
+  }
+  const wf = o.filter ? WORK_FILTERS[o.filter] : undefined;
+  if (wf && wf.entity === def.entity) where.push(wf.sql);
+  if (o.clientId && def.clientScoped === 'client_id') { p.push(o.clientId); where.push(`client_id = $${p.length}`); }
+  const w = where.length ? `where ${where.join(' and ')}` : '';
+  const total = Number((await db.query(`select count(*)::int n from ${def.table} ${w}`, p)).rows[0].n);
+  const limit = Math.min(o.limit ?? 50, 200);
+  const rows = (await db.query(`select * from ${def.table} ${w} order by created_at desc, id limit ${limit} offset ${o.offset ?? 0}`, p)).rows;
+  return { rows, total };
+}
+
+/** Natural-key lookup used by imports and fixtures. */
+export async function findByName(db: Db, entity: string, name: string): Promise<Row | undefined> {
+  const def = masterDef(entity);
+  const col = def.nameField;
+  const r = await db.query(`select * from ${def.table} where lower(${col}::text) = lower($1) limit 1`, [name]);
+  return r.rows[0];
+}
+
+export function canWrite(actor: Actor, entity: string): boolean {
+  return can(actor, masterDef(entity).writeAbility);
+}
+export { MASTERS, AppError };

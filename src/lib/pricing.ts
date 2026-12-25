@@ -1,0 +1,127 @@
+import { createHash } from 'node:crypto';
+import type { Db } from './db';
+import type { Actor } from './access';
+import { selectRate } from './rates';
+import { effectiveBillingVendorId } from './eligibility';
+import { chargeRulesOn } from './dated';
+import { effectiveSettings, resolveAdvancePercent, contractTypeOf, type ContractType } from './workflow';
+import { CHARGES } from './masters/registry';
+
+export interface Blocker { code: string; message: string }
+export interface Quote {
+  ok: boolean;
+  blockers: Blocker[];
+  warnings?: Blocker[];            // e.g. cost above the cap but covered by an Administrator exception
+  contractType?: ContractType;
+  fixedNoLrPrice?: boolean;        // fixed LR with no per-LR price: Finance approves the vendor amount before the advance
+  rate: null | { id: string; line_ref: string; revision: number; business_model: string; signed_ref: string | null; applicable_from: string };
+  candidates?: { id: string; line_ref: string }[];
+  tripDate: string; at: string;
+  components: { base: string; charges: Record<string, string>; recordedOnly: Record<string, string>; revenue: string; vendorCost: string; margin: string };
+  vendorCostSource: string;
+  advance: null | { pct: string; source: string; target: string };
+  policySource: { rate: string | null; advance: string; chargeRules: Record<string, string>; vendorCostMode: string };
+  retainedInputs?: Record<string, unknown>; // monthly rental inputs kept for Phase 4
+  hash: string;
+}
+
+const milli = (t: string) => BigInt(Math.round(Number(t) * 1000));
+/** paise-per-unit x quantity in thousandths, half-up. */
+const perTonne = (ratePaise: bigint, tonnes: string) => (ratePaise * milli(tonnes) + 500n) / 1000n;
+const bp = (pct: string) => BigInt(Math.round(Number(pct) * 100));
+const big = (v: unknown) => (v === null || v === undefined || v === '' ? null : BigInt(v as string));
+
+/**
+ * Builds the quote for a trip as at `at` (IST activation applies). Pure read: never writes. The hash lets an approver prove the quote
+ * they reviewed is the one being issued; a changed rate, revision or charge makes it stale.
+ */
+export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>, opts: { at?: Date; rateLineId?: string | null } = {}): Promise<Quote> {
+  const at = opts.at ?? new Date();
+  const blockers: Blocker[] = [];
+  const client = (await db.query('select * from clients where id=$1', [trip.client_id])).rows[0];
+  const vehicle = (await db.query('select * from vehicles where id=$1', [trip.vehicle_id])).rows[0];
+  const billingVendor = trip.billing_vendor_id ?? effectiveBillingVendorId(vehicle);
+  const sel = await selectRate(db, actor, { clientId: trip.client_id, tripDate: trip.trip_date, at, vendorId: billingVendor, routeId: trip.route_id, vehicleId: trip.vehicle_id, rateLineId: opts.rateLineId ?? trip.rate_line_id ?? null });
+  const zero = { base: '0', charges: {}, recordedOnly: {}, revenue: '0', vendorCost: '0', margin: '0' };
+  const settings = await effectiveSettings(db, at);
+  const rules = await chargeRulesOn(db, actor, trip.client_id, trip.trip_date);
+  const warnings: Blocker[] = [];
+  const q: Omit<Quote, 'hash'> = {
+    ok: false, blockers, warnings, rate: null, tripDate: trip.trip_date, at: at.toISOString(), components: zero, vendorCostSource: 'none', advance: null,
+    policySource: { rate: null, advance: 'none', chargeRules: rules, vendorCostMode: client.vendor_cost_mode },
+  };
+  const seal = (x: Omit<Quote, 'hash'>): Quote => ({ ...x, ok: x.blockers.length === 0, hash: createHash('sha256').update(JSON.stringify({ r: x.rate?.id, rv: x.rate?.revision, c: x.components, a: x.advance, b: x.blockers.map((b) => b.code), w: (x.warnings ?? []).map((b) => b.code), t: x.contractType })).digest('hex').slice(0, 24) });
+
+  if (sel.status === 'none') { blockers.push({ code: 'no_eligible_rate', message: sel.reason }); return seal(q); }
+  if (sel.status === 'ambiguous') {
+    blockers.push({ code: 'ambiguous_rate', message: 'More than one equivalent rate applies. Choose the rate line explicitly.' });
+    q.candidates = sel.candidates.map((c) => ({ id: c.id, line_ref: c.line_ref }));
+    return seal(q);
+  }
+  const r = sel.rate;
+  const contractType = contractTypeOf({ category: trip.category ?? r.advance_category, fixedVehicle: !!vehicle.fixed_vehicle, businessModel: r.business_model });
+  q.contractType = contractType;
+  q.rate = { id: r.id, line_ref: r.line_ref, revision: r.revision, business_model: r.business_model, signed_ref: r.signed_ref, applicable_from: r.applicable_from };
+  q.policySource.rate = `${r.line_ref} rev ${r.revision}${r.signed_ref ? ` (${r.signed_ref})` : ''}`;
+
+  let base: bigint | null = null; let rateVendorCost: bigint | null = null;
+  if (r.business_model === 'flexible_per_tonne') {
+    if (r.customer_rate_per_tonne_paise == null) blockers.push({ code: 'rate_incomplete', message: 'The rate line has no customer rate per tonne' });
+    else base = perTonne(BigInt(r.customer_rate_per_tonne_paise), trip.tonnes);
+    if (r.vendor_rate_per_tonne_paise != null) rateVendorCost = perTonne(BigInt(r.vendor_rate_per_tonne_paise), trip.tonnes);
+  } else if (r.business_model === 'fixed_term') {
+    if (r.billing_basis === 'per_trip') base = big(r.revenue_paise ?? r.customer_rate_paise);
+    else if (r.billing_basis === 'per_tonne' && r.customer_rate_paise != null) base = perTonne(BigInt(r.customer_rate_paise), trip.tonnes);
+    else blockers.push({ code: 'unsupported_basis', message: `Fixed-term billing basis "${r.billing_basis}" has no per-LR amount. The rate is kept for Phase 4.` });
+    if (base === null && !blockers.length) blockers.push({ code: 'rate_incomplete', message: 'The rate line has no contracted amount' });
+    rateVendorCost = big(r.vendor_payable_paise ?? r.vendor_rate_per_trip_paise); // vendor is paid per trip
+  } else {
+    // Monthly rental (a fixed LR): no per-LR price. The LR may issue; Finance approves the vendor amount before the advance (P2-02). Rental inputs are kept for Phase 4.
+    q.fixedNoLrPrice = true;
+    q.retainedInputs = { customer_rent_paise: r.customer_rent_paise, vendor_rent_paise: r.vendor_rent_paise, customer_maint_per_km_paise: r.customer_maint_per_km_paise, vendor_maint_per_km_paise: r.vendor_maint_per_km_paise, customer_bonus_per_tonne_paise: r.customer_bonus_per_tonne_paise, proration_basis: r.proration_basis, onboarding_recovery_terms: r.onboarding_recovery_terms };
+    q.ok = true; q.components = { ...zero }; q.vendorCostSource = 'fixed_amount_approval';
+    return seal(q);
+  }
+  if (base === null) return seal(q);
+
+  // Charges: only client-enabled charges join revenue; "record only" ones are kept on the quote but never billed.
+  let revenue = base; const added: Record<string, string> = {}; const recorded: Record<string, string> = {};
+  for (const c of CHARGES) {
+    const amt = big(trip.charges?.[c.key]);
+    if (!amt || amt <= 0n) continue;
+    const rule = rules[c.key] ?? 'no';
+    if (rule === 'add_to_revenue') { revenue += amt; added[c.key] = amt.toString(); }
+    else if (rule === 'record_only') recorded[c.key] = amt.toString();
+    else blockers.push({ code: 'charge_not_enabled', message: `${c.label} is not enabled for this client, so it cannot be added to revenue` });
+  }
+
+  let cost: bigint | null = null; const source = client.vendor_cost_mode as string;
+  if (client.vendor_cost_mode === 'contract_rate') {
+    cost = rateVendorCost;
+    if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: 'The rate line has no vendor cost for this client\'s contract-rate mode' });
+  } else if (client.vendor_cost_mode === 'percent_of_revenue') {
+    cost = (revenue * bp(client.vendor_share_pct) + 5000n) / 10000n;
+  } else {
+    const m = big(trip.manual_vendor_cost_paise);
+    if (m === null) blockers.push({ code: 'vendor_cost_missing', message: 'Enter the manual vendor cost' });
+    else if (m > revenue) blockers.push({ code: 'manual_cost_over_revenue', message: 'Manual vendor cost cannot exceed revenue' });
+    else cost = m;
+  }
+  q.components = { base: base.toString(), charges: added, recordedOnly: recorded, revenue: revenue.toString(), vendorCost: (cost ?? 0n).toString(), margin: (cost === null ? 0n : revenue - cost).toString() };
+  q.vendorCostSource = source;
+  // Base-freight cap (owner map Q6/D-P2-03): vendor cost above the contract type's cap % of base freight holds the LR; only an Administrator exception releases it.
+  const capKey = ({ cement: 'cap_cement', non_cement: 'cap_non_cement', ad_hoc: 'cap_ad_hoc', fixed: null } as const)[contractType];
+  const capPct = capKey ? String(settings.advance_policy[capKey] ?? '').trim() : '';
+  if (cost !== null && base > 0n && capPct !== '') {
+    if (cost * 10000n > base * bp(capPct)) {
+      const m = `Vendor cost is above ${capPct}% of base freight. Only an Administrator can approve an exception.`;
+      if (trip.cap_exception_by) warnings.push({ code: 'cost_over_cap_excepted', message: `${m} Exception approved.` }); else blockers.push({ code: 'cost_over_cap', message: m });
+    }
+  }
+  if (cost !== null) {
+    const pct = resolveAdvancePercent({ rateOverride: r.advance_override_pct, clientDefault: client.default_advance_pct, contractType, settings });
+    q.policySource.advance = pct.source;
+    if (pct.pct !== null) q.advance = { pct: pct.pct, source: pct.source, target: ((cost * bp(pct.pct) + 5000n) / 10000n).toString() };
+  }
+  return seal(q);
+}

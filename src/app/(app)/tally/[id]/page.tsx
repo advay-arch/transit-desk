@@ -1,0 +1,27 @@
+import { runOrDenied } from '@/lib/server';
+import { Denied } from '@/components/Denied';
+import { can } from '@/lib/access';
+import { tallyAudit, tallyStatus } from '@/lib/tally';
+import { formatInr } from '@/lib/money';
+import { PageHead } from '@/components/ui';
+import { ActionForm } from '@/components/MasterForm';
+import { tallyCancelAction, tallyOutcomeAction } from '@/app/actions-p4c';
+
+export default async function TallyExport({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const d = await runOrDenied(async (db, a) => {
+    const e = (await db.query('select * from tally_exports where id=$1', [id])).rows[0]; if (!e || !can(a, 'tally.view')) return null;
+    return { e, rows: (await db.query('select voucher_no, voucher_type, debit_ledger, credit_ledger, amount_paise::text amt, active, outcome, tally_ref, reject_reason from tally_export_entries where export_id=$1 order by voucher_no', [id])).rows, trail: await tallyAudit(db, a, id), st: await tallyStatus(db, a, id), gen: can(a, 'tally.export') };
+  });
+  if (!d) return <Denied />;
+  return (<>
+    <PageHead title={`Export ${d.e.export_no}`} desc={`${d.e.mapping_label}`} action={d.gen && d.e.status === 'generated' ? <a className="btn" href={`/api/tally/${id}/download`}>Download file</a> : undefined} />
+    <p>Status <strong>{d.e.status}</strong> · {d.e.voucher_count} voucher(s) · {formatInr(d.e.total_paise)}</p>
+    <table><thead><tr><th>Voucher</th><th>Type</th><th>Debit</th><th>Credit</th><th className="num">Amount</th><th>Outcome</th></tr></thead><tbody>
+      {d.rows.map((r: any) => <tr key={r.voucher_no}><td>{r.voucher_no}</td><td>{r.voucher_type}</td><td>{r.debit_ledger}</td><td>{r.credit_ledger}</td><td className="num">{formatInr(r.amt)}</td><td>{r.outcome}{r.tally_ref ? ` · ${r.tally_ref}` : ''}{r.reject_reason ? ` · ${r.reject_reason}` : ''}</td></tr>)}</tbody></table>
+    <p>Exported {d.st.exported.n} · accepted {d.st.accepted.n} ({formatInr(d.st.accepted.paise)}) · rejected {d.st.rejected.n} · {d.st.reconciled ? 'reconciled to the export total' : 'does not reconcile'}{d.st.company ? ` · test company ${d.st.company} (${d.st.evidence_ref})` : ''}</p>
+    {d.gen && <ActionForm action={tallyOutcomeAction.bind(null, id)} label="Record import result"><label className="f">Tally test company<input name="company" /></label><label className="f">Import log reference<input name="evidence_ref" /></label><label className="f">One voucher per line: voucher no, accepted, Tally id  — or —  voucher no, rejected, reason<textarea name="results" rows={4} /></label></ActionForm>}
+    {d.gen && d.e.status === 'generated' && <ActionForm action={tallyCancelAction.bind(null, id)} label="Cancel export" danger><label className="f">Reason<input name="reason" /></label></ActionForm>}
+    <h3>Audit trail</h3><ul>{d.trail.map((t: any) => <li key={t.id}>{String(t.at).slice(0, 16)} · {t.actor ?? 'system'} · {t.action}{t.reason ? ` — ${t.reason}` : ''}</li>)}</ul>
+  </>);
+}

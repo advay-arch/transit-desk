@@ -1,0 +1,63 @@
+# Phase 4B handoff — overdue alerts, retention windows and the local archive workflow (2026-12-22)
+
+Status: **local-verified, owner sign-off pending.** Synthetic data only. Staging not assessed. Nothing committed, pushed or deployed. **Real removal of data is disabled**: the cleanup only runs as a dry run. Phase 2, 3 and 4A sign-offs are unchanged (pending).
+
+## 1. Overdue receipts and payables (`src/lib/overdue.ts`, `OverduePopup`, `/overdue`)
+- One red popup on the dashboard (`/`) with separate sections: **customer receipts** and **approved vendor payables**.
+- **Customer** overdue = the day after (client-recorded invoice date + credit days), i.e. the invoice due date; the due date itself is not overdue. **Vendor** overdue = the day after the approved settlement due date (approval date + Settings due days).
+- **Missing deadline = configuration exception**, listed in its own section, never silently "not due" (customer invoice sent but no client date; a vendor item with no due date, defensively). An approved invoice that has not been sent yet is not an exception.
+- **Vendor GST awaiting GSTR-2B** is shown as a **hold** with its own total and is never added to the overdue payable total. After Finance verifies GSTR-2B it becomes payable and, if past due, overdue.
+- **Open until resolved.** The popup opens on every dashboard visit while items qualify; the data is stateless (nothing is stored on dismiss). Dismissing leaves the red indicator (`⚠ Overdue: n open`), which reopens it. A partial receipt lowers the balance; full payment clears the item; an approved receipt reversal brings it back; **a reason alone never clears an item.** Finance or the Administrator can **acknowledge** it with a note while investigating: the item stays in the popup as overdue, labelled "Acknowledged by …". An item leaves only when its balance is resolved by a receipt, a recorded vendor payment, or an **approved adjustment** (section 1a).
+- **Role and scope**: receipts need `report.money` and the user's client scope; payables need `settlement.view` and an unscoped role. Operations Head sees receipts only; Executives and Managers see nothing; a scoped user sees only their clients. The same function backs the popup, counts, drill-down links and the `/api/reports/overdue` Excel export (which also needs the export grant).
+
+## 1a. Balance adjustments (`src/lib/resolutions.ts`, migration 012)
+- Finance **proposes** a write-off, contra or other approved resolution against an approved invoice, with reason, amount (not above the outstanding balance, counting other pending proposals) and a linked evidence reference. A **different Administrator approves or rejects**; the proposer cannot decide. Approval lowers the invoice balance and posts a `balance_adjustment` ledger entry (own entry type, never a receipt or note); **reversal** (Administrator, with reason) posts the opposite entry and restores the balance and the alert.
+- Applies to **customer invoices only**. Vendor payables clear only by a recorded payment (Finance can acknowledge them). A vendor-side adjustment path is not built.
+
+## 2. Old FY flag, 15-month window, Retrieve History (`src/lib/retention.ts`)
+- **Old FY** badge on an unresolved item once more than 12 months have passed since its **original FY** ended (original FY = FY of the invoice date, or of the settlement's service month). FY 2026-27 ends 31 Mar 2027: not flagged on 31 Mar 2028, flagged from 1 Apr 2028. It appears in the same popup row, never as a second list.
+- **Normal views** (Client invoices, Vendor settlement) show the latest **15 months** (current month and 14 before) plus anything unresolved. **Retrieve History** (`?history=1`) widens to the **current FY plus the previous two**; resolved records older than that are in the archive. Unresolved balances stay visible across both cutoffs.
+
+## 3. Local archive workflow (`src/lib/archive.ts`, `/archive`)
+- From **1 March** Finance and Admin see a prompt on the dashboard for the outgoing FY (and for an earlier FY not yet through the workflow after 1 April), with days left.
+- **Package** (Finance or Admin): `transactions.json` (trips, advances and payments, adjustments, deliveries, invoices and LRs, receipts and allocations, notes, vendor settlements with LRs, payments and GST verifications), `ledger.json`, `pods.json`, copied proof files with checksums, and `manifest.json` (counts, file hashes, carried-forward balances, problems). Folder: `<STORAGE_DIR>/archive/<org>/<FY>/`, on the company's own storage.
+- A missing or corrupt proof makes the package **incomplete**; it cannot be verified. **Finance verifies** by re-hashing every file against the manifest and recording the company-local **backup reference**. The **Administrator approves removal** by typing `REMOVE <FY>` with a reason, only after Finance verified.
+- **Cleanup dry run** needs `removal_approved`; otherwise it refuses and names the missing step. It reports what would be removed (resolved invoices, settlements, trips, receipts, notes, ledger entries) and what stays, and checks that **carried-forward balances remain online with their original FY and archive reference** and that nothing was deleted. Real removal (`dryRun: false`) is refused.
+
+## 2a. History windows across the app
+Default view = latest 15 months plus anything unresolved; **Retrieve History** = current FY plus the previous two (and anything unresolved); a search or filter on trips uses the online window. Applied to: invoices, settlements, **trips (`/trips`), PODs (`/pods`, new register), receipts (`/collections`) and the ledger (`/ledger`, new)**. A trip is "resolved" only when its invoice is paid in full **and** its settlement is paid in full. Ledger: the default hides old settled entries and folds their net into an opening balance, so the total never changes. **Reports and counts pass no window; a ledger view with a from/to period returns the complete period.** Linked evidence stays reachable from the LR page.
+
+## 3a. Archive retrieval, read-only (`retrieveLr`, `retrieveLedger`)
+From a **verified** archive (status verified or removal approved), either the archive folder or its **backup copy**: one LR with delivery, POD and proof files (each re-checked against its checksum), and a client or vendor ledger with its payments and adjustments. The package is re-hashed on every read; a damaged copy is refused with the failing file named. Same abilities and scope as live: client scope, `report.money`, `report.vendor_payments` (vendor ledgers also need an unscoped role); advances and adjustments on an LR only for the vendor-payments ability. The only write is an audit row. Backup folder is required when Finance verifies.
+
+## 3b. Year-end balances (dry run)
+The cleanup dry run re-checks the archive **and** the backup copy first (missing or altered file: refused). Per party it reports balance before, removed net, retained and opening carry, balance after, and cross-checks the removed entries against the archive's `ledger.json`. Where the removed net is non-zero it writes a **proposed** opening-balance carry-forward (`archive_opening_balances`, linked to the original FY and the archive, one per archive and party, idempotent on rerun). Proposals are not posted to the ledger; posting them is part of real removal, which is not built.
+
+## Permission check: dashboard, drill-down, export (closed)
+A distinct grant **`overdue.vendor`** (Finance, Administrator) now governs the vendor overdue queue: the popup section, counts, `/overdue` list, `/api/settlements/overdue`, the Settlements-page banner and the Excel export. **Billing keeps `settlement.view` and `settlement.prepare`**: it still opens, lists and prepares settlements (proved in `phase4b-retrieval.test`: Billing prepares a settlement, is refused the overdue queue, its counts carry no vendor items, and the vendor ledger stays refused). Billing's popup and export now show customer receipts only. One rule per surface; the export is built from the same `overdueAlerts` result.
+
+## Reminder start
+**1 March** is the proposed start of the archive reminder. It is a proposal, not an approved rule.
+
+## Tests (`tests/phase4b.test.ts`, 10, and `tests/phase4b-retrieval.test.ts`, 4) and journeys
+Due-date boundary (due date vs next day), missing client date, role denials and scope, stateless reappearance, partial payment, reversal, acknowledge-keeps-visible, proposal/approval/partial/full/reversal of adjustments with the separate ledger entry, windows on trips/PODs/receipts/ledger, retrieval from archive and backup, carry-forward and reconciliation, rerun, missing and altered files, the role matrix, GST hold separate from overdue totals, Old FY boundary, 15-month and online-window cutoffs with unresolved balances, 1 April prompt and original FY across the rollover, archive order of approvals, incomplete and tampered packages, dry-run survival. Browser journey 12: popup, dismiss, indicator, reload, role views, payment clears. Smoke: `/overdue`, `/archive` access and the export statuses.
+
+## Assumptions and flags for the owner
+- Overdue items cannot be closed by a reason. Only receipts, payments or approved adjustments clear them; acknowledgement keeps them visible.
+- Windows now cover invoices, settlements, trips, PODs, receipts and the ledger; other lists (masters, advances sheets) are not windowed. Archive removal is not executed, so no server record has been deleted.
+- Archive "resolved" rules for the dry run: invoice paid or rejected; settlement paid or cancelled; a trip only when both its invoice and its settlement are resolved; ledger entries follow their document. Receipts with no allocation stay. The per-party ledger net of removed entries is reported; a non-zero net now produces a proposed opening-balance carry-forward (section 3b).
+- The archive prompt starts on 1 March (my reading of "before the 1 April rollover").
+- CGST s.36 record-keeping wording from the retention specification is not encoded; the archive keeps documents and ledger together but the retention-period rule needs the owner's accountant to confirm before real removal exists.
+- The popup uses `report.money` and `settlement.view`; Operations Head sees receipts only. Billing (Invoicing) sees both sections.
+
+## Not done
+Real removal; restore **into** the live database (retrieval is read-only); posting the proposed opening balances; a vendor-payable adjustment path; windowing of masters and advance sheets; scheduled archive reminders by email, an archive-to-external-storage step, hosted scheduler choice, GSTR-2B import.
+
+## Verification log (2026-12-22, clean copy: no `.env*`, data directories or `node_modules`; own Postgres, e2e on its own port; `npm ci` first)
+Lint and typecheck clean. Vitest: 15 files, **271 of 271** pass (migration 012 applies from scratch). Smoke: all checks pass (includes `/pods` and `/ledger` role access). Browser: **36 of 36** (12 journeys × 3 repeats). The working tree also passed vitest, `bash scripts/e2e.sh all` (smoke + 12 of 12 browser).
+
+## Restore and reconciliation results (synthetic data, local only; separate from staging, owner sign-off and approval for real removal)
+- **Restore (read-only retrieval):** one LR with delivery, POD, supporting proof (byte-identical to the original) and advances recovered from the archive folder and from the backup copy; one client ledger (adjustment entry, receipt) and one vendor ledger (entries, settlement payment) recovered from both; no rows written; a role without the ability, a client-scoped user and Billing on the vendor ledger were refused; a tampered backup was refused while the archive still read.
+- **Reconciliation:** a client resolved by an approved adjustment (removed net = minus the invoice gross) showed balance before = after, archive net = live net, and one proposed opening-balance carry-forward linked to FY 2026-27 and the archive; a rerun left one row; an altered backup file and a missing archive file each refused the dry run; real removal stayed refused.
+- **Vendor reconciliation:** a vendor with a fully paid settlement (base and GST payments) and a synthetic recovery entry showed a non-zero removed net, balance before = after, archive net = live net, one proposed carry-forward linked to FY 2026-27 and the archive, no duplicate on rerun, real removal still refused, and the vendor ledger readable from the backup copy. The non-zero figure is a synthetic ledger entry inserted by the test, not a business-generated adjustment.
+- **Not covered by these results:** staging (not assessed), owner sign-off for Phases 2, 3, 4A and 4B (pending), approval or build of real removal (neither exists), restore into the live database, 

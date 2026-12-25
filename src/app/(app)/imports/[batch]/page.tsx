@@ -1,0 +1,42 @@
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { run } from '@/lib/server';
+import { can, requireAbility } from '@/lib/access';
+import { ApproveBatch } from '@/components/ImportPanel';
+import { MASTERS } from '@/lib/masters/registry';
+import { formatIst } from '@/lib/time';
+import { AppError } from '@/lib/errors';
+import { HISTORY, isHistoryKind } from '@/lib/history-import';
+
+export default async function Batch({ params }: { params: Promise<{ batch: string }> }) {
+  const { batch } = await params;
+  if (!/^[0-9a-f-]{36}$/i.test(batch)) notFound();
+  let d;
+  try {
+    d = await run(async (db, a) => {
+      const b = (await db.query('select b.*, c.full_name creator, k.full_name committer from import_batches b left join employees c on c.id=b.created_by left join employees k on k.id=b.committed_by where b.id=$1', [batch])).rows[0];
+      if (!b) throw new AppError('not_found', 'Batch not found');
+      if (!(b.requires_approval && can(a, 'import.approve'))) requireAbility(a, isHistoryKind(b.master) ? 'import.history' : MASTERS[b.master].writeAbility);
+      const rows = (await db.query('select row_no, ok, errors, action, legacy_id, entity_id from import_rows where batch_id=$1 order by row_no', [batch])).rows;
+      const src = (await db.query(`select id from attachments where owner_type='import_batch' and owner_id=$1 and kind='import_source' limit 1`, [batch])).rows[0];
+      const linked = rows.filter((r) => r.entity_id).length;
+      return { b, rows, src, linked, canApprove: can(a, 'import.approve'), me: a.employeeId };
+    });
+  } catch (e) { if (e instanceof AppError && (e.code === 'not_found' || e.code === 'forbidden')) notFound(); throw e; }
+  const n = (a: string) => d.rows.filter((r) => r.action === a).length;
+  const committed = d.b.status === 'committed';
+  const expected = n('create') + n('update');
+  return (<><h2>Import batch — {(HISTORY as Record<string, { label: string }>)[d.b.master]?.label ?? MASTERS[d.b.master].plural}</h2>
+    <p><Link href="/imports">← All batches</Link></p>
+    <div className="card"><table><tbody>
+      <tr><th>File</th><td>{d.b.filename} {d.src && <a href={`/api/attachments/${d.src.id}`}>Download source file</a>}</td></tr>
+      <tr><th>Uploaded</th><td>{formatIst(d.b.created_at)} by {d.b.creator}</td></tr>
+      <tr><th>Status</th><td>{d.b.status}{committed && <> — committed {formatIst(d.b.committed_at)} by {d.b.committer}</>}</td></tr>
+      <tr><th>Source hash</th><td><code>{d.b.source_hash}</code></td></tr>
+      <tr><th>Approval</th><td>{d.b.requires_approval ? (committed ? <>Approved by Finance and applied {formatIst(d.b.committed_at)}</> : d.canApprove && d.b.created_by !== d.me ? <ApproveBatch batchId={d.b.id} /> : 'Uploaded by Invoicing: waiting for Finance Head approval. Nothing is written until then.') : 'Not required for this uploader'}</td></tr>
+      <tr><th>Rows</th><td>{d.b.total_rows}: {n('create')} new · {n('update')} update · {n('unchanged')} unchanged · {d.b.error_rows} blocked</td></tr>
+      <tr><th>Reconciliation</th><td>{committed ? (d.linked === expected ? <span className="badge good">{d.linked} of {expected} changed rows linked to a record</span> : <span className="badge bad">{d.linked} linked, {expected} expected — investigate</span>) : 'Not committed yet: nothing has been written.'}</td></tr></tbody></table></div>
+    <h3>Row mapping</h3>
+    <table><thead><tr><th>Row</th><th>Source key</th><th>Outcome</th><th>Problems</th></tr></thead><tbody>
+      {d.rows.map((r) => <tr key={r.row_no}><td>{r.row_no}</td><td>{r.legacy_id ?? '—'}</td><td>{r.ok ? <span className="badge good">{r.action}</span> : <span className="badge bad">blocked</span>}</td><td className="err">{(r.errors as string[]).join('; ')}</td></tr>)}</tbody></table></>);
+}

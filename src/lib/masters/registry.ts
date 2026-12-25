@@ -1,0 +1,364 @@
+// Single source of truth for master fields: drives validation, forms, list columns, import templates and DB column checks.
+import type { Ability } from '../access';
+import { isValidDate, istLocalToUtc, utcToIstParts } from '../time';
+import { rupeesToPaise, paiseToRupees } from '../money';
+import type { FieldErrors } from '../errors';
+
+export type FieldType = 'text' | 'longtext' | 'int' | 'pct' | 'decimal' | 'money' | 'date' | 'datetime' | 'bool' | 'enum' | 'ref' | 'idlist' | 'group';
+
+export interface Field {
+  key: string;                // DB column and input key
+  label: string;
+  type: FieldType;
+  required?: boolean;
+  options?: { value: string; label: string }[]; // enum
+  refEntity?: string;         // ref
+  group?: { key: string; label: string }[];     // group sub-keys (value validated against groupOptions)
+  groupOptions?: { value: string; label: string }[];
+  groupKind?: 'enum' | 'bool';
+  pattern?: RegExp; patternMsg?: string;
+  maxLen?: number;
+  readOnlyOnEdit?: boolean;
+  help?: string;
+  list?: boolean;             // show in list
+  import?: boolean;           // allowed in import template (default true)
+  hidden?: boolean;           // not rendered by generic form (handled by dedicated action)
+  sensitive?: boolean;
+}
+
+export interface MasterDef {
+  entity: string;
+  table: string;
+  label: string;
+  plural: string;
+  writeAbility: Ability;
+  fields: Field[];
+  nameField: string;          // natural key used by import references / display
+  clientScoped?: 'self' | 'client_id';
+  importable: boolean;
+  /** cross-field validation; receives parsed values (DB-typed) and the merged state */
+  validate?: (v: Record<string, any>, ctx: { editing: boolean }) => FieldErrors;
+}
+
+const o = (...vals: string[]) => vals.map((v) => ({ value: v, label: v.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) }));
+export const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+export const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+export const PHONE_RE = /^(?:\+91)?[6-9]\d{9}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const gstin = (key = 'gstin', label = 'GSTIN'): Field => ({ key, label, type: 'text', pattern: GSTIN_RE, patternMsg: 'Enter a valid 15-character GSTIN', maxLen: 15 });
+const phone = (key: string, label: string, required = false): Field => ({ key, label, type: 'text', required, pattern: PHONE_RE, patternMsg: 'Enter a valid 10-digit Indian mobile number' });
+
+export const CHARGES = [
+  { key: 'loading', label: 'Loading' }, { key: 'unloading', label: 'Unloading' }, { key: 'fastag', label: 'FASTag' },
+  { key: 'detention', label: 'Detention' }, { key: 'driver_bhatta', label: 'Driver bhatta' }, { key: 'other', label: 'Other' },
+];
+export const MANDATORY = [
+  ['driver', 'Driver'], ['consignor_name', 'Consignor name'], ['consignor_address', 'Consignor address'], ['consignor_gstin', 'Consignor GSTIN'],
+  ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], ['portal_lr_ref', 'Portal LR reference'],
+  ['goods_invoice_number', 'Goods invoice number'], ['goods_invoice_date', 'Goods invoice date'], ['eway_bill', 'E-way bill number'],
+  ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
+].map(([key, label]) => ({ key, label }));
+
+const rateMoney = (key: string, label: string): Field => ({ key, label, type: 'money' });
+
+export const MASTERS: Record<string, MasterDef> = {
+  client: {
+    entity: 'client', table: 'clients', label: 'Client', plural: 'Clients', writeAbility: 'client.write', nameField: 'name', clientScoped: 'self', importable: true,
+    fields: [
+      { key: 'name', label: 'Client name', type: 'text', required: true, maxLen: 200, list: true },
+      gstin(),
+      { key: 'address', label: 'Address', type: 'longtext' },
+      { key: 'client_type', label: 'Type', type: 'text', maxLen: 80, list: true },
+      { key: 'billing_contact', label: 'Billing / POD contact', type: 'text', maxLen: 200 },
+      phone('whatsapp_number', 'WhatsApp number'),
+      { key: 'credit_days', label: 'Credit days', type: 'int', required: true, list: true, help: 'Whole calendar days. Due date = the date the client records the invoice + these days (owner decision P3-09).' },
+      { key: 'credit_start', label: 'Credit period starts from', type: 'enum', required: true, options: o('invoice_date', 'invoice_submission', 'customer_acceptance'),
+        help: 'Kept for history only. The owner decision (P3-09) counts credit days from the date the client records the invoice, whatever is chosen here.' },
+      { key: 'pod_mode', label: 'POD required for billing', type: 'enum', required: true, options: [{ value: 'soft', label: 'Soft accepted' }, { value: 'hard', label: 'Hard copy required' }], list: true },
+      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the route or default.' },
+      { key: 'gst_pct', label: 'GST treatment (%)', type: 'pct', hidden: true, import: false, help: 'Blank = default 18%. Set only by Finance, on the client page.' },
+      { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
+      { key: 'vendor_cost_mode', label: 'Vendor cost method', type: 'enum', required: true, options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }] },
+      { key: 'vendor_share_pct', label: 'Vendor share of revenue (%)', type: 'pct' },
+      { key: 'charge_rules', label: 'Client charge rules', type: 'group', group: CHARGES, groupKind: 'enum', groupOptions: [{ value: 'no', label: 'No' }, { value: 'record_only', label: 'Record only' }, { value: 'add_to_revenue', label: 'Add to revenue' }] },
+      { key: 'mandatory_fields', label: 'Required trip fields', type: 'group', group: MANDATORY, groupKind: 'bool' },
+    ],
+    validate: (v) => {
+      const e: FieldErrors = {};
+      if (v.vendor_cost_mode === 'percent_of_revenue' && (v.vendor_share_pct === null || v.vendor_share_pct === undefined)) e.vendor_share_pct = 'Required when the vendor cost method is Percent of revenue';
+      if (v.vendor_cost_mode !== 'percent_of_revenue' && v.vendor_share_pct != null) e.vendor_share_pct = 'Only applies to the Percent of revenue method';
+      return e;
+    },
+  },
+  place: {
+    entity: 'place', table: 'places', label: 'Place', plural: 'Places', writeAbility: 'place.write', nameField: 'name', importable: true,
+    fields: [
+      { key: 'name', label: 'Place name', type: 'text', required: true, maxLen: 120, list: true },
+      { key: 'state', label: 'State', type: 'text', required: true, maxLen: 80, list: true },
+      { key: 'allowed_as', label: 'Allowed on LRs as', type: 'enum', required: true, options: o('origin', 'destination', 'both'), list: true },
+    ],
+  },
+  route: {
+    entity: 'route', table: 'routes', label: 'Route', plural: 'Routes', writeAbility: 'route.write', nameField: 'name', importable: true,
+    fields: [
+      { key: 'name', label: 'Route name / code', type: 'text', required: true, maxLen: 120, list: true },
+      { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', required: true, list: true },
+      { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', required: true, list: true },
+      { key: 'default_consignee', label: 'Default consignee', type: 'text', maxLen: 200 },
+      { key: 'approval_region', label: 'Approval region', type: 'text', maxLen: 80 },
+      { key: 'approval_location', label: 'Dispatch location for approvals', type: 'text', maxLen: 80 },
+      { key: 'distance_km', label: 'Standard distance (km)', type: 'decimal' },
+      { key: 'transit_days', label: 'Delivery TAT (days)', type: 'int', help: 'Calendar days from trip date to expected delivery. Drives the forecast dates until actual delivery is recorded.' },
+      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
+      { key: 'hard_copy_pod', label: 'Hard-copy POD required (not used: the Client Master decides soft or hard)', type: 'bool' },
+    ],
+  },
+  vendor: {
+    entity: 'vendor', table: 'vendors', label: 'Vendor', plural: 'Vendors', writeAbility: 'vendor.write', nameField: 'name', importable: true,
+    fields: [
+      { key: 'name', label: 'Vendor name', type: 'text', required: true, maxLen: 200, list: true },
+      { key: 'supplier_code', label: 'Supplier code', type: 'text', maxLen: 40, list: true },
+      { key: 'state', label: 'Vendor state', type: 'text', maxLen: 80 },
+      { key: 'address', label: 'Address', type: 'longtext' },
+      phone('mobile', 'Mobile number'),
+      { key: 'email', label: 'Email address', type: 'text', pattern: EMAIL_RE, patternMsg: 'Enter a valid email address' },
+      { key: 'contact_person', label: 'Contact person name', type: 'text', maxLen: 120 },
+      { key: 'secondary_contact_name', label: 'Secondary contact name', type: 'text', maxLen: 120 },
+      phone('secondary_contact_mobile', 'Secondary contact mobile'),
+      { key: 'pan', label: 'PAN', type: 'text', pattern: /^[A-Z]{5}\d{4}[A-Z]$/, patternMsg: 'Enter a valid PAN (e.g. ABCDE1234F)' },
+      { key: 'gst_registered', label: 'GST registered', type: 'bool', required: true, list: true },
+      gstin('gstin', 'GST registration number'),
+      { key: 'gst_registration_date', label: 'GST registration date', type: 'date' },
+      { key: 'trade_name', label: 'Trade name', type: 'text', maxLen: 200 },
+      { key: 'gst_billing', label: 'Vendor issues GST bills', type: 'bool' },
+      { key: 'gst_effective_from', label: 'GST applicable from (IST)', type: 'datetime' },
+      { key: 'tds_pct', label: 'TDS rate in your records (%)', type: 'pct' },
+      { key: 'placement_status', label: 'Placement approval', type: 'enum', options: o('pending', 'approved', 'suspended'), list: true, hidden: true, import: false },
+      { key: 'kyc_status', label: 'KYC status', type: 'enum', options: o('pending', 'verified', 'rejected'), hidden: true, import: false },
+    ],
+    validate: (v) => {
+      const e: FieldErrors = {};
+      if (v.gst_registered) {
+        if (!v.gstin) e.gstin = 'Required when GST registered';
+        if (!v.gst_registration_date) e.gst_registration_date = 'Required when GST registered';
+      } else {
+        if (v.gstin) e.gstin = 'Only for GST registered vendors';
+        if (v.gst_billing) e.gst_billing = 'A vendor that is not GST registered cannot issue GST bills';
+      }
+      return e;
+    },
+  },
+  vendor_bank: {
+    entity: 'vendor_bank', table: 'vendor_banks', label: 'Vendor bank', plural: 'Vendor banks', writeAbility: 'vendor.bank.write', nameField: 'vendor_id', importable: false,
+    fields: [
+      { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', required: true, readOnlyOnEdit: true, list: true },
+      { key: 'account_holder', label: 'Account holder', type: 'text', required: true, maxLen: 200 },
+      { key: 'account_number', label: 'Account number', type: 'text', required: true, pattern: /^\d{6,24}$/, patternMsg: 'Digits only (6–24). Stored as text.', sensitive: true },
+      { key: 'ifsc', label: 'IFSC code', type: 'text', required: true, pattern: IFSC_RE, patternMsg: 'Enter a valid IFSC (e.g. HDFC0001234)' },
+      { key: 'bank_name', label: 'Bank name', type: 'text', required: true, maxLen: 120 },
+      { key: 'account_type', label: 'Type of account', type: 'enum', required: true, options: o('current', 'savings', 'cash_credit', 'overdraft', 'other') },
+    ],
+  },
+  driver: {
+    entity: 'driver', table: 'drivers', label: 'Driver', plural: 'Drivers', writeAbility: 'driver.write', nameField: 'name', importable: true,
+    fields: [
+      { key: 'name', label: 'Driver name', type: 'text', required: true, maxLen: 120, list: true },
+      phone('phone', 'Driver / WhatsApp number', true),
+      { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
+    ],
+  },
+  vehicle: {
+    entity: 'vehicle', table: 'vehicles', label: 'Vehicle', plural: 'Vehicles', writeAbility: 'vehicle.write', nameField: 'number', importable: true,
+    fields: [
+      { key: 'number', label: 'Vehicle number', type: 'text', required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
+      { key: 'primary_vendor_id', label: 'Primary vendor', type: 'ref', refEntity: 'vendor', required: true, list: true },
+      { key: 'vehicle_type', label: 'Truck type', type: 'text', maxLen: 80 },
+      { key: 'rated_tonnes', label: 'Rated capacity (tonnes)', type: 'decimal' },
+      { key: 'insurance_valid_to', label: 'Insurance valid up to', type: 'date', required: true, list: true },
+      { key: 'permit_valid_to', label: 'Permit valid up to', type: 'date', required: true },
+      { key: 'fitness_valid_to', label: 'Fitness valid up to', type: 'date', required: true },
+      { key: 'allocated_by_other', label: 'Vehicle allocated by other vendor', type: 'bool' },
+      { key: 'allocating_vendor_id', label: 'Allocating vendor', type: 'ref', refEntity: 'vendor' },
+      { key: 'default_driver_id', label: 'Default driver', type: 'ref', refEntity: 'driver' },
+      { key: 'fixed_vehicle', label: 'Fixed vehicle', type: 'bool' },
+    ],
+    validate: (v) => {
+      const e: FieldErrors = {};
+      if (v.allocated_by_other && !v.allocating_vendor_id) e.allocating_vendor_id = 'Select the allocating vendor';
+      if (!v.allocated_by_other && v.allocating_vendor_id) e.allocating_vendor_id = 'Only when allocated by another vendor';
+      if (v.allocated_by_other && v.allocating_vendor_id && v.allocating_vendor_id === v.primary_vendor_id) e.allocating_vendor_id = 'Must differ from the primary vendor';
+      return e;
+    },
+  },
+  petrol_pump: {
+    entity: 'petrol_pump', table: 'petrol_pumps', label: 'Petrol pump', plural: 'Petrol pumps', writeAbility: 'petrol_pump.write', nameField: 'name', importable: true,
+    fields: [
+      { key: 'name', label: 'Petrol pump name', type: 'text', required: true, maxLen: 160, list: true },
+      { key: 'location', label: 'Location', type: 'text', required: true, maxLen: 120, list: true },
+      { key: 'state', label: 'State', type: 'text', required: true, maxLen: 80 },
+      { key: 'discount_paise', label: 'Discount per litre (₹)', type: 'money', required: true, list: true },
+    ],
+  },
+  rate_line: {
+    entity: 'rate_line', table: 'rate_lines', label: 'Rate line', plural: 'Rate Master', writeAbility: 'rate.write', nameField: 'line_ref', clientScoped: 'client_id', importable: true,
+    fields: [
+      { key: 'line_ref', label: 'Rate line reference', type: 'text', required: true, maxLen: 80, list: true, readOnlyOnEdit: true },
+      { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120 },
+      { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
+      { key: 'route_id', label: 'Route', type: 'ref', refEntity: 'route', list: true },
+      { key: 'vehicle_id', label: 'Dedicated vehicle', type: 'ref', refEntity: 'vehicle' },
+      { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
+      { key: 'business_model', label: 'Business model', type: 'enum', required: true, options: [{ value: 'monthly_rental', label: 'Monthly rental' }, { value: 'flexible_per_tonne', label: 'Flexible per tonne' }, { value: 'fixed_term', label: 'Fixed-term deployment' }], list: true },
+      { key: 'order_type', label: 'Order type', type: 'text', maxLen: 80 },
+      { key: 'advance_category', label: 'Advance category', type: 'enum', options: o('cement', 'non_cement') },
+      { key: 'applicable_from', label: 'Applicable from', type: 'date', required: true, list: true },
+      { key: 'applicable_to', label: 'Applicable through', type: 'date', list: true },
+      { key: 'activation_at', label: 'Rate change applicable from (IST)', type: 'datetime', required: true, list: true },
+      rateMoney('revenue_paise', 'Revenue per trip (₹)'),
+      rateMoney('vendor_payable_paise', 'Vendor payable base per trip (₹)'),
+      { key: 'advance_override_pct', label: 'Advance override (%)', type: 'pct' },
+      { key: 'invoice_prep_days', label: 'Invoice preparation turnaround (days)', type: 'int' },
+      rateMoney('customer_rent_paise', 'Customer monthly rental (₹)'),
+      rateMoney('vendor_rent_paise', 'Vendor monthly rental (₹)'),
+      rateMoney('customer_maint_per_km_paise', 'Customer maintenance per km (₹)'),
+      rateMoney('vendor_maint_per_km_paise', 'Vendor maintenance per km (₹)'),
+      rateMoney('customer_bonus_per_tonne_paise', 'Customer performance bonus per tonne (₹)'),
+      { key: 'proration_basis', label: 'Rental proration basis', type: 'enum', options: o('calendar_days', 'contracted_days') },
+      { key: 'onboarding_recovery_terms', label: 'Onboarding advance recovery terms', type: 'longtext' },
+      rateMoney('customer_rate_per_tonne_paise', 'Customer rate per tonne (₹)'),
+      rateMoney('vendor_rate_per_tonne_paise', 'Vendor rate per tonne (₹)'),
+      { key: 'billing_basis', label: 'Customer billing basis', type: 'enum', options: o('per_trip', 'per_tonne', 'per_month', 'other') },
+      rateMoney('customer_rate_paise', 'Customer rate per selected unit (₹)'),
+      rateMoney('vendor_rate_per_trip_paise', 'Vendor rate per trip (₹)'),
+      { key: 'supersedes_id', label: 'Supersedes', type: 'ref', refEntity: 'rate_line', hidden: true, import: false },
+    ],
+    validate: (v) => {
+      const e: FieldErrors = {};
+      if (v.applicable_from && v.applicable_to && v.applicable_to < v.applicable_from) e.applicable_to = 'Must be on or after Applicable from';
+      return e;
+    },
+  },
+};
+
+export const IMPORT_ORDER = ['client', 'place', 'vendor', 'route', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
+export const ENTITY_ALIASES: Record<string, string> = Object.fromEntries(Object.values(MASTERS).map((m) => [m.table, m.entity]));
+export const masterDef = (e: string): MasterDef => { const d = MASTERS[e]; if (!d) throw new Error(`unknown master ${e}`); return d; };
+
+const num = /^\d+(\.\d+)?$/;
+const MAX_PCT_DECIMALS = 2;
+
+/** Parse raw (string/JSON) input into DB-typed values. Money is rupees in, paise out; datetime is IST in, UTC Date out. */
+export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { editing: boolean; only?: Set<string> }): { values: Record<string, any>; errors: FieldErrors } {
+  const values: Record<string, any> = {}; const errors: FieldErrors = {};
+  for (const f of def.fields) {
+    if (f.hidden) continue;
+    if (opts.only && !opts.only.has(f.key)) continue;
+    const has = Object.prototype.hasOwnProperty.call(raw, f.key);
+    if (opts.editing && !has) continue;
+    let v = raw[f.key];
+    if (typeof v === 'string') v = v.trim();
+    const blank = v === undefined || v === null || v === '' || (f.type === 'idlist' && Array.isArray(v) && v.length === 0);
+    if (f.type === 'bool') {
+      if (blank) { values[f.key] = false; continue; }
+      const s = String(v).toLowerCase();
+      if (['true', 'on', '1', 'yes'].includes(s)) values[f.key] = true;
+      else if (['false', 'off', '0', 'no'].includes(s)) values[f.key] = false;
+      else errors[f.key] = 'Must be Yes or No';
+      continue;
+    }
+    if (f.type === 'group') {
+      const g: Record<string, string | boolean> = {};
+      const src = (blank ? {} : v) as Record<string, any>;
+      for (const sub of f.group!) {
+        const sv = src[sub.key];
+        if (f.groupKind === 'enum') {
+          const val = sv === undefined || sv === '' || sv === null ? 'no' : String(sv);
+          if (!f.groupOptions!.some((x) => x.value === val)) errors[`${f.key}.${sub.key}`] = `Invalid choice for ${sub.label}`;
+          g[sub.key] = val;
+        } else g[sub.key] = sv === true || sv === 'true' || sv === 'on' || sv === 'yes' || sv === 'Yes';
+      }
+      for (const k of Object.keys(src)) if (!f.group!.some((s) => s.key === k)) errors[`${f.key}.${k}`] = 'Unknown key';
+      values[f.key] = g; continue;
+    }
+    if (blank) {
+      if (f.required) errors[f.key] = 'Required';
+      else values[f.key] = f.type === 'idlist' ? [] : null;
+      continue;
+    }
+    switch (f.type) {
+      case 'text': case 'longtext': {
+        const s = String(v);
+        if (typeof raw[f.key] === 'number') { errors[f.key] = 'Enter as text (a numeric value may have lost leading zeros)'; break; }
+        if (f.maxLen && s.length > f.maxLen) errors[f.key] = `At most ${f.maxLen} characters`;
+        else if (f.pattern && !f.pattern.test(f.key === 'gstin' || f.key === 'ifsc' || f.key === 'number' ? s.toUpperCase() : s)) errors[f.key] = f.patternMsg ?? 'Invalid format';
+        else values[f.key] = (f.key === 'gstin' || f.key === 'ifsc' || f.key === 'number') ? s.toUpperCase().replace(/\s+/g, '') : s;
+        break;
+      }
+      case 'int': {
+        if (!/^\d+$/.test(String(v))) errors[f.key] = 'Enter a whole number';
+        else values[f.key] = Number(v);
+        break;
+      }
+      case 'pct': {
+        const s = String(v).replace(/%$/, '');
+        if (!num.test(s) || (s.split('.')[1]?.length ?? 0) > MAX_PCT_DECIMALS) errors[f.key] = 'Enter a percentage with up to 2 decimals';
+        else if (Number(s) > 100) errors[f.key] = 'Percentage cannot exceed 100';
+        else values[f.key] = s;
+        break;
+      }
+      case 'decimal': {
+        const s = String(v);
+        if (!num.test(s)) errors[f.key] = 'Enter a positive number'; else values[f.key] = s;
+        break;
+      }
+      case 'money': {
+        const p = rupeesToPaise(String(v));
+        if (p === null) errors[f.key] = 'Enter an amount in rupees (up to 2 decimals)'; else values[f.key] = p.toString();
+        break;
+      }
+      case 'date': {
+        const s = String(v);
+        if (!isValidDate(s)) errors[f.key] = 'Use a valid date (YYYY-MM-DD)'; else values[f.key] = s;
+        break;
+      }
+      case 'datetime': {
+        try { values[f.key] = v instanceof Date ? v : istLocalToUtc(String(v)); } catch { errors[f.key] = 'Use IST date and time (YYYY-MM-DDTHH:mm)'; }
+        break;
+      }
+      case 'enum': {
+        const s = String(v);
+        const hit = f.options!.find((x) => x.value === s || x.label.toLowerCase() === s.toLowerCase());
+        if (!hit) errors[f.key] = `Choose one of: ${f.options!.map((x) => x.label).join(', ')}`; else values[f.key] = hit.value;
+        break;
+      }
+      case 'ref': {
+        if (!/^[0-9a-f-]{36}$/i.test(String(v))) errors[f.key] = 'Select a valid record'; else values[f.key] = String(v);
+        break;
+      }
+      case 'idlist': {
+        const arr = Array.isArray(v) ? v : [v];
+        if (!arr.every((x) => /^[0-9a-f-]{36}$/i.test(String(x)))) errors[f.key] = 'Invalid selection'; else values[f.key] = arr;
+        break;
+      }
+    }
+  }
+  return { values, errors };
+}
+
+/** DB row -> form-friendly strings (paise -> rupees, UTC -> IST local). */
+export function toFormValues(def: MasterDef, row: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const f of def.fields) {
+    const v = row[f.key];
+    if (v === null || v === undefined) { out[f.key] = f.type === 'group' ? {} : ''; continue; }
+    switch (f.type) {
+      case 'money': out[f.key] = paiseToRupees(v); break;
+      case 'datetime': { const p = utcToIstParts(new Date(v)); out[f.key] = `${p.date}T${p.time}`; break; }
+      case 'date': out[f.key] = v instanceof Date ? utcToIstParts(new Date(v.getTime())).date : String(v).slice(0, 10); break;
+      case 'bool': out[f.key] = !!v; break;
+      default: out[f.key] = v;
+    }
+  }
+  return out;
+}

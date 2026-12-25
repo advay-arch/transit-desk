@@ -1,0 +1,42 @@
+import { runOrDenied } from '@/lib/server';
+import { Denied } from '@/components/Denied';
+import { can } from '@/lib/access';
+import { listRecords } from '@/lib/masters/service';
+import { MANDATORY, CHARGES } from '@/lib/masters/registry';
+import { TripForm } from '@/components/TripForm';
+import { tripFormAction } from '@/app/actions-p2';
+import { getTrip } from '@/lib/trips';
+import { forbidden } from '@/lib/errors';
+
+export default async function NewTrip({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
+  const { id } = await searchParams;
+  const d = await runOrDenied(async (db, a) => {
+    if (!can(a, 'trip.create')) throw forbidden('Only an Operations Executive enters requisitions');
+    const clients = (await listRecords(db, a, 'client', { limit: 200 })).rows;
+    const q = async (sql: string) => (await db.query(sql)).rows;
+    const t = id ? (await getTrip(db, a, id)).trip : null;
+    return {
+      clients, t,
+      vehicles: (await q(`select id, number name, vehicle_type extra from vehicles where status='active' order by number`)) as any[],
+      routes: (await q(`select r.id, r.name, o.name origin, d.name destination from routes r join places o on o.id=r.origin_place_id join places d on d.id=r.destination_place_id where r.status='active' order by r.name`)) as any[],
+      places: (await q(`select id, name, state extra from places where status='active' order by name`)) as any[],
+      drivers: (await q(`select id, name from drivers where status='active' order by name`)) as any[],
+      canMissing: true,
+    };
+  });
+  if (!d) return <Denied />;
+  const initial: Record<string, any> = {};
+  if (d.t) {
+    Object.assign(initial, d.t, { tonnes: String(d.t.tonnes) });
+    (d.t.goods as any[]).forEach((g, i) => { for (const k of ['description', 'packages', 'gross_kg', 'net_kg']) initial[`goods.${i}.${k}`] = g[k]; });
+    for (const [k, val] of Object.entries(d.t.extra ?? {})) initial[`extra.${k}`] = val;
+    for (const [k, val] of Object.entries(d.t.charges ?? {})) initial[`charges.${k}`] = String(Number(val) / 100);
+    if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
+  }
+  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {} }]));
+  return (<><h2>{d.t ? 'Edit requisition' : 'New requisition'}</h2>
+    <p className="muted">Save a draft any time. Submitting checks the vehicle, vendor and your client’s required fields; the final trip number and LR are issued only after review.</p>
+    <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}
+      options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name })), vehicles: d.vehicles, routes: d.routes, places: d.places, drivers: d.drivers }}
+      clientRules={clientRules} labels={{ mandatory: Object.fromEntries(MANDATORY.map((m) => [m.key, m.label])), charges: Object.fromEntries(CHARGES.map((c) => [c.key, c.label])) }} /></>);
+}

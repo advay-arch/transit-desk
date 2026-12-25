@@ -1,0 +1,50 @@
+{
+  "name": "transit-desk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3100",
+    "build": "next build",
+    "start": "next start -p 3100",
+    "lint": "eslint src tests scripts",
+    "typecheck": "tsc --noEmit",
+    "db:local:start": "bash scripts/pg-local.sh start",
+    "db:local:stop": "bash scripts/pg-local.sh stop",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:reset": "tsx scripts/migrate.ts --reset",
+    "db:seed": "tsx scripts/seed.ts",
+    "admin:grant": "tsx scripts/grant-admin.ts",
+    "test": "vitest run",
+    "smoke": "tsx scripts/smoke.ts",
+    "reminders": "tsx scripts/run-reminders.ts",
+    "notify": "tsx scripts/send-notifications.ts",
+    "e2e": "bash scripts/e2e.sh all",
+    "browser": "bash scripts/e2e.sh browser",
+    "preflight": "tsx scripts/staging-preflight.ts"
+  },
+  "dependencies": {
+    "@neon/auth": "^0.9.0",
+    "@neon/config": "^1.18.2",
+    "@neon/env": "^2.1.31",
+    "exceljs": "^4.4.0",
+    "jszip": "^3.10.2",
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "eslint": "^10.17.0",
+    "playwright-core": "^1.58.2",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}

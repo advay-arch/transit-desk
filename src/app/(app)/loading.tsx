@@ -1,0 +1,1 @@
+export default function Loading() { return <div aria-busy="true" aria-label="Loading"><div className="skeleton" style={{ width: '40%' }} /><div className="skeleton" /><div className="skeleton" /><div className="skeleton" style={{ width: '70%' }} /></div>; }

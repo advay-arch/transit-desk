@@ -1,0 +1,20 @@
+node_modules/
+.next/
+.pgdata*
+.storage*/
+.env*
+!.env.example
+*.tsbuildinfo
+next-env.d.ts
+*.log
+*.zip
+.playwright-mcp/
+.claude/
+.neon
+
+# Not part of the runtime baseline (kept locally; the owner can ask for any of these to be versioned)
+docs/evidence/
+Transit_Desk_Revamp_Preview.html
+*.docx
+.tmp/
+.neon
