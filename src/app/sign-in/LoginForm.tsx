@@ -3,7 +3,7 @@ import { useActionState, useState } from 'react';
 import { createAuthClient } from '@neon/auth/next';
 import { signIn, verifySignIn } from '../actions';
 
-export function LoginForm({ googleEnabled = false }: { googleEnabled?: boolean }) {
+export function LoginForm({ googleEnabled = false, emailEnabled = true }: { googleEnabled?: boolean; emailEnabled?: boolean }) {
   const [email, setEmail] = useState('');
   const [oauthErr, setOauthErr] = useState('');
   const [oauthPending, setOauthPending] = useState(false);
@@ -23,17 +23,17 @@ export function LoginForm({ googleEnabled = false }: { googleEnabled?: boolean }
   }
 
   return <>
-    {googleEnabled && <div className="form" style={{ marginBottom: '1rem' }}>
+    {googleEnabled && <div className="form" style={{ marginBottom: emailEnabled ? '1rem' : 0 }}>
       <div className="actions"><button type="button" onClick={signInGoogle} disabled={oauthPending}>{oauthPending ? 'Redirecting to Google…' : 'Sign in with Google'}</button></div>
       {oauthErr && <div className="err" role="alert">{oauthErr}</div>}
     </div>}
-    {!s?.ok ? <form action={ask} className="form">{s?.message && <div className="err" role="alert">{s.message}</div>}<div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="username" required autoFocus={!googleEnabled} /></div>
+    {emailEnabled && (!s?.ok ? <form action={ask} className="form">{s?.message && <div className="err" role="alert">{s.message}</div>}<div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="username" required autoFocus={!googleEnabled} /></div>
       <div className="actions"><button disabled={asking} className={googleEnabled ? 'secondary' : undefined}>{asking ? 'Sending…' : 'Email me a code'}</button></div></form>
       : <form action={check} className="form"><input type="hidden" name="email" value={email} />
         <div className="ok" role="status">{s.message}</div>
         {s.devLink && <div className="devlink">Staging only (no email is sent): your code is <b>{s.devLink}</b></div>}
         <div className="field"><label htmlFor="code">6-digit code sent to {email}</label><input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus className="otp" /></div>
         {v?.message && <div className="err" role="alert">{v.message}</div>}
-        <div className="actions"><button disabled={checking}>{checking ? 'Checking…' : 'Sign in'}</button><button type="button" className="secondary" onClick={() => location.reload()}>Use another email / resend</button></div></form>}
+        <div className="actions"><button disabled={checking}>{checking ? 'Checking…' : 'Sign in'}</button><button type="button" className="secondary" onClick={() => location.reload()}>Use another email / resend</button></div></form>)}
   </>;
 }
