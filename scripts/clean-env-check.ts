@@ -31,7 +31,7 @@ if (existsSync(dir)) walk(dir);
 check('storage: no uploaded, generated, archived or mail-outbox file exists', files.length === 0, `${files.length} file(s)`);
 // --- process settings and the sign-in page ---
 check('settings: SHOW_DEV_LINKS is not on (no code on screen)', process.env.SHOW_DEV_LINKS !== 'true');
-check('settings: no mail test adapter, no password or Google sign-in switched on', !process.env.MAIL_ADAPTER && process.env.SIGNIN_PASSWORD !== 'true' && process.env.SIGNIN_GOOGLE !== 'true', 'MAIL_ADAPTER, SIGNIN_PASSWORD or SIGNIN_GOOGLE is set');
+check('settings: no mail test adapter, no password sign-in switched on', !process.env.MAIL_ADAPTER && process.env.SIGNIN_PASSWORD !== 'true', 'MAIL_ADAPTER or SIGNIN_PASSWORD is set');
 const base = process.env.SMOKE_BASE;
 if (base) {
   const html = await (await fetch(`${base}/sign-in`)).text();

@@ -131,6 +131,23 @@ Source copied without `node_modules`, `.next`, `.env*`, local databases, storage
 ## Addendum: hosted staging, as reported by the owner (not verified by me)
 - Migrations 001–023 applied to the hosted database. I confirmed read-only (runtime role): 23 applied, last `023_admin_credentials.sql`.
 - Owner ran the Admin bootstrap for vibhay@advaycorp.in. Output reported: organisation ADV created, person created, Administrator access granted. **Not independently confirmed**: the runtime role cannot see organisation rows through row-level security. Confirm with `scripts/clean-env-check.ts vibhay@advaycorp.in` using the owner URL from the owner's shell.
-- Owner reports SMTP is working in Netlify. I cannot read Netlify settings and no mail was sent from here. **Real OTP delivery stays Blocked until** a deployed build, with `SHOW_DEV_LINKS` unset and `MAIL_ADAPTER`, `SIGNIN_PASSWORD`, `SIGNIN_GOOGLE` unset, sends a code to the authorised inbox and the Admin signs in with it.
+- Owner reports SMTP is working in Netlify. I cannot read Netlify settings and no mail was sent from here. **(Superseded: see the owner confirmation at the end.) Real OTP delivery stayed Blocked until** a deployed build, with `SHOW_DEV_LINKS` unset and `MAIL_ADAPTER`, `SIGNIN_PASSWORD`, `SIGNIN_GOOGLE` unset, sends a code to the authorised inbox and the Admin signs in with it.
 - The owner database password was pasted into chat and must be rotated.
 - Staging verification and owner sign-off remain pending.
+
+## Addendum: navigation to the owner's index, Dashboard and Approvals
+- Sidebar now follows the owner's index: Home (Dashboard, Approvals), Operations, Finance, Settings (Masters, Reports, plus an "Also" group for Receipts, Import other data, Work allocation, Admin overview, Business settings, Old trips, Year archive). Titles match the menu labels.
+- Dashboard opens with "Where work stands": scoped counts in the order a trip moves, each linking to its list.
+- Test scripts (`e2e.sh`, `accept.sh`, `clean-rehearsal.sh`) now blank `SMTP_*` and `S3_ENDPOINT`: `.env.local` now carries real SMTP and storage settings, and an e2e run had tried the real SMTP server (refused, 535; nothing delivered).
+- After the Administrator overhaul (migration 024): lint and typecheck clean, 349 unit tests, smoke and 31 journeys pass once. Not repeated three times; clean-copy rehearsal and acceptance run not re-run on this tree.
+
+## Addendum: final rerun (Dashboard first, all screens' wording simplified)
+- `/` now opens **Dashboard**; **Approvals** is second (`/approvals`). The overdue pop-up and archive reminder show on both.
+- Plain-language headings and one-line descriptions on Operations, Finance, Settings and Reports screens; masters list pages now say what each master is for. Page titles follow the menu labels (Client overdue, Fixed vehicle kms, Diesel, and so on).
+- Migration 024 is applied to the hosted database (read-only check: 24 applied).
+- Rerun on this tree: lint and typecheck clean; 349/349 unit tests; smoke; browser suite 31 journeys × 3 = **93/93**; acceptance run passed (reconciliation checks all true); clean-environment rehearsal fresh and upgrade passed; clean-copy rehearsal (lint, typecheck, tests, smoke, 93/93, exit 0).
+- Test scripts changed for the Administrator overhaul: Admin is no longer expected to be refused bank download or batch preparation. Full account numbers must still stay hidden from Admin.
+- Owner's step-by-step check: `docs/handoff/owner-check.md`.
+
+## Owner confirmation: real OTP delivery
+The owner reports that a real emailed sign-in code arrived and worked on the deployed site (not observed by me; no mail was sent from this checkout). Gate 1 real-inbox delivery: **Passed, owner-confirmed**. Recorded separately from the test-adapter result. Staging verification of the rest (owner-check.md) and owner sign-off remain pending.

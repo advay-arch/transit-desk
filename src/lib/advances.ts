@@ -1,7 +1,7 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import ExcelJS from 'exceljs';
 import type { Db } from './db';
-import { type Actor, can, advanceRouting, requireAbility, managerInScope } from './access';
+import { type Actor, can, advanceRouting, requireAbility, managerInScope, isSelf, notOwner } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { findDieselRate } from './fuel';
@@ -151,7 +151,7 @@ export async function submitAdvance(db: Db, actor: Actor, id: string): Promise<R
   requireAbility(actor, 'advance.request');
   const { a, t } = await load(db, actor, id, true);
   if (!['draft', 'returned'].includes(a.status)) throw conflict('This advance has already been submitted');
-  if (a.requested_by !== actor.employeeId) throw forbidden('Only the requester can submit this advance');
+  if (notOwner(actor, a.requested_by)) throw forbidden('Only the requester can submit this advance');
   if (BigInt(a.total_paise) !== BigInt(a.target_paise)) throw invalid({ total: `Components total ${paiseToRupees(a.total_paise)} but the target is ${paiseToRupees(a.target_paise)}. Allocate the difference.` });
   if (BigInt(a.total_paise) <= 0n) throw invalid({ total: 'There is no advance to request' });
   return move(db, actor, a, t, 'finance_review', 'submitted');
@@ -171,7 +171,7 @@ async function move(db: Db, actor: Actor, a: Row, t: Row, to: string, kind: stri
   return r as Row;
 }
 const needReason = (reason?: string) => { if (!reason?.trim()) throw invalid({ reason: 'Give a reason' }); };
-const notRequester = (actor: Actor, a: Row) => { if (a.requested_by === actor.employeeId) throw forbidden('You requested this advance, so you cannot approve it'); };
+const notRequester = (actor: Actor, a: Row) => { if (isSelf(actor, a.requested_by)) throw forbidden('You requested this advance, so you cannot approve it'); };
 
 /** Finance: within the direct limit accept or return; above it (or blank limit with a positive amount) escalate. After Admin it comes back for final acceptance. */
 export async function financeDecide(db: Db, actor: Actor, id: string, decision: 'accept' | 'return' | 'escalate', reason?: string): Promise<Row> {
@@ -240,7 +240,7 @@ export async function getAdvance(db: Db, actor: Actor, id: string) {
   const route = routeFor(actor, a);
   return { advance: a, trip: t, events, reimbursables, routing: (await tripRouting(db, a)).route, ...route };
 }
-const routeFor = (actor: Actor, a: Row) => ({ canFinance: can(actor, 'advance.finance') && a.requested_by !== actor.employeeId, canManager: can(actor, 'advance.manager'), canAdmin: can(actor, 'advance.admin') });
+const routeFor = (actor: Actor, a: Row) => ({ canFinance: can(actor, 'advance.finance') && notOwner(actor, a.requested_by), canManager: can(actor, 'advance.manager'), canAdmin: can(actor, 'advance.admin') });
 
 // ---------- batches ----------
 export async function createBatch(db: Db, actor: Actor, raw: { sheetDate?: string; advanceIds: string[] }, now = new Date()): Promise<Row> {
@@ -284,7 +284,7 @@ export async function verifyBatch(db: Db, actor: Actor, id: string, decision: 'v
   if (!b) throw notFound('Sheet not found');
   if (b.status !== 'draft' && !(b.status === 'verified' && decision === 'return')) throw conflict(`This sheet is already ${b.status}`);
   if (b.status === 'verified' && (await db.query(`select 1 from advance_payments where batch_id=$1 and status='recorded'`, [id])).rowCount) throw conflict('A payment is already recorded on this sheet');
-  if (b.prepared_by === actor.employeeId) throw forbidden('The preparer cannot verify their own sheet. A different Finance checker must verify it.');
+  if (isSelf(actor, b.prepared_by)) throw forbidden('The preparer cannot verify their own sheet. A different Finance checker must verify it.');
   const rows = (await db.query('select br.*, a.revision cur_rev, a.status from advance_batch_rows br join advances a on a.id=br.advance_id where br.batch_id=$1', [id])).rows;
   if (decision === 'return') {
     needReason(reason);
@@ -405,7 +405,7 @@ export async function advanceContext(db: Db, actor: Actor, tripId: string) {
   const events = own ? (await db.query(`select e.*, emp.full_name actor_name from advance_events e left join employees emp on emp.id=e.actor_id where e.advance_id=$1 order by e.id`, [a.id])).rows : [];
   const reimbursables = own ? (await db.query('select * from reimbursable_actuals where advance_id=$1 order by created_at', [a.id])).rows : [];
   const pumps = (await db.query(`select id, name, location from petrol_pumps where status='active' order by name`)).rows;
-  return { target: t.quote.advance, advance: own ? a : null, events, reimbursables, pumps, routing: a ? (await tripRouting(db, a)).route : null, mine: a?.requested_by === actor.employeeId };
+  return { target: t.quote.advance, advance: own ? a : null, events, reimbursables, pumps, routing: a ? (await tripRouting(db, a)).route : null, mine: isSelf(actor, a?.requested_by) };
 }
 
 /** D-P2-02: Finance chooses who is paid the advance. It is stored apart from the GST-billing vendor, which stays on the trip. Allowed until the advance is on a sheet. */

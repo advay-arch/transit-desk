@@ -25,7 +25,7 @@ export default async function Settings() {
   const d = await runOrDenied(async (db, a) => { requireAbility(a, 'workflow.write'); return { cur: await effectiveSettings(db), hist: await settingsHistory(db) }; });
   if (!d) notFound();
   const c = d.cur; const ap = c.advance_policy;
-  return (<><PageHead title="Settings" desc="Rules the whole team works to. A change applies from now, or from a date you choose. Issued LRs keep the values they were approved with." />
+  return (<><PageHead title="Settings" desc="Rules the whole team works to. A change takes effect now or from a date you choose. LRs already issued keep their old values." />
     <nav className="tabs" aria-label="Settings sections"><a href="#trips">Trips</a><a href="#advances">Advances</a><a href="#billing">Billing</a><a href="#retention">Retention</a></nav>
     <h3 id="trips" className="grouphead">Trips</h3>
 

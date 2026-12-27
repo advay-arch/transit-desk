@@ -74,7 +74,7 @@ async function main() {
   check('Manager vendor-payment export 403', (await get('/api/reports/vendorpay', cookies.north)).status === 403);
   check('anonymous vendor-payment export 401', (await get('/api/reports/vendorpay')).status === 401);
   check('vendor settlement overdue feed: Finance and Admin 200, Billing and Operations Head 403, anonymous 401', (await get('/api/settlements/overdue', cookies.finch)).status === 200 && (await get('/api/settlements/overdue', cookies.asha)).status === 200 && (await get('/api/settlements/overdue', cookies.ines)).status === 403 && (await get('/api/settlements/overdue', cookies.hari)).status === 403 && (await get('/api/settlements/overdue')).status === 401);
-  check('bank and Tally downloads need Finance: anonymous 401, Billing 403, unknown id 404 for Finance', (await get('/api/bank/00000000-0000-0000-0000-000000000000/download')).status === 401 && (await get('/api/bank/00000000-0000-0000-0000-000000000000/download', cookies.ines)).status === 403 && (await get('/api/bank/00000000-0000-0000-0000-000000000000/download', cookies.asha)).status === 403 && (await get('/api/tally/00000000-0000-0000-0000-000000000000/download', cookies.finch)).status === 404);
+  check('bank and Tally downloads: anonymous 401, Billing 403, unknown id 404 for Finance and Admin', (await get('/api/bank/00000000-0000-0000-0000-000000000000/download')).status === 401 && (await get('/api/bank/00000000-0000-0000-0000-000000000000/download', cookies.ines)).status === 403 && (await get('/api/bank/00000000-0000-0000-0000-000000000000/download', cookies.asha)).status === 404 && (await get('/api/tally/00000000-0000-0000-0000-000000000000/download', cookies.finch)).status === 404);
   check('overdue export: Finance, Admin, Invoicing 200; Operations Head (no export grant) and Executive 403; anonymous 401', (await get('/api/reports/overdue', cookies.finch)).status === 200 && (await get('/api/reports/overdue', cookies.asha)).status === 200 && (await get('/api/reports/overdue', cookies.ines)).status === 200 && (await get('/api/reports/overdue', cookies.hari)).status === 403 && (await get('/api/reports/overdue', cookies.omar)).status === 403 && (await get('/api/reports/overdue')).status === 401);
   check('unknown export kind refused', (await get('/api/reports/nope', cookies.finch)).status === 403);
   const repAsMgr = await (await get('/reports', cookies.north)).text();
@@ -101,7 +101,7 @@ async function main() {
   const srch = await (await get('/search?q=000011110001', cookies.finch)).text();
   check('search does not match account numbers', /Nothing matches/.test(srch));
   const dash = await (await get('/', cookies.ines)).text();
-  check('nav shows the shipped Phase 4 pages and no disabled placeholders', !/aria-disabled="true"/.test(dash) && />Vendor settlement</i.test(dash));
+  check('nav shows the shipped Phase 4 pages and no disabled placeholders', !/aria-disabled="true"/.test(dash) && />Vendor F&amp;F</i.test(dash));
 
   // upload proof -> download -> unauthorised download
   const up = async (cookie: string, ownerType: string, ownerId: string, kind: string, bytes: Buffer, name = 'proof.pdf') => {
@@ -131,7 +131,7 @@ async function main() {
   // ---- Phase 2 ----
   const lrA = FIX.trip.lrA;
   const allow: Record<string, string[]> = {
-    '/work': Object.keys(roles), '/trips': Object.keys(roles), [`/trips/${lrA}`]: ['ines', 'hari', 'finch', 'omar', 'asha', 'north'], [`/trips/${lrA}/print`]: ['ines', 'hari', 'finch', 'omar', 'asha', 'north'],
+    '/approvals': Object.keys(roles), '/trips': Object.keys(roles), [`/trips/${lrA}`]: ['ines', 'hari', 'finch', 'omar', 'asha', 'north'], [`/trips/${lrA}/print`]: ['ines', 'hari', 'finch', 'omar', 'asha', 'north'],
     '/trips/new': ['omar', 'hari', 'asha'], '/fleet/readings': ['hari', 'finch', 'omar', 'asha', 'north'], '/advances': ['hari', 'finch', 'asha', 'north'],
     '/settlements': ['finch', 'ines', 'asha'], '/overdue': ['finch', 'ines', 'asha', 'hari'], '/archive': ['finch', 'asha'], '/bank': ['finch', 'asha'], '/tally': ['finch', 'asha'], '/pods': ['finch', 'ines', 'asha', 'hari', 'north'], '/ledger': ['finch', 'ines', 'asha', 'hari'],
   };

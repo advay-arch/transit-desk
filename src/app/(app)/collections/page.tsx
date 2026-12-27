@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { bankMatchingFeed, listReceipts } from '@/lib/collections';
 import { receivables, financeWork } from '@/lib/reports';
 import { effectiveSettings } from '@/lib/workflow';
@@ -17,7 +17,7 @@ export default async function Collections({ searchParams }: { searchParams: Prom
   const sp = await searchParams; const today = istDate(new Date()); const asOf = sp.asof && isValidDate(sp.asof) ? sp.asof : today;
   const d = await runOrDenied(async (db, a) => {
     const rec = await receivables(db, a, asOf);
-    return { rec, receipts: await listReceipts(db, a, { asOf: today, history: sp.history === '1' }), feed: await bankMatchingFeed(db, a), work: await financeWork(db, a, asOf), me: a.employeeId, canRecord: can(a, 'receipt.record'), canRev: can(a, 'receipt.reverse.request'), canApprove: can(a, 'receipt.reverse.approve'),
+    return { rec, receipts: await listReceipts(db, a, { asOf: today, history: sp.history === '1' }), feed: await bankMatchingFeed(db, a), work: await financeWork(db, a, asOf), me: isAdmin(a) ? '' : a.employeeId, canRecord: can(a, 'receipt.record'), canRev: can(a, 'receipt.reverse.request'), canApprove: can(a, 'receipt.reverse.approve'),
       clients: (await db.query(`select id, name from clients where status='active' order by name`)).rows, mixedOk: (await effectiveSettings(db)).p3_policy.mixed_invoice_receipts === 'yes' };
   });
   if (!d) return <Denied />;
@@ -35,7 +35,7 @@ export default async function Collections({ searchParams }: { searchParams: Prom
       <td data-label="Action">{d.canRecord && <Link href={`/collections?client=${r.client_id}&view=record`} className="btn secondary sm">Record receipt</Link>}</td></tr>)}
     {!rows.length && <tr><td colSpan={6} className="muted">{empty}</td></tr>}</tbody></table>;
   return (<>
-    <PageHead title="Collections" desc="What clients still owe, what is waiting on a client-booked date, what is overdue, and the receipts applied. Exact to the paisa, safe to resubmit." action={<a href={`/api/reports/receivables?asof=${asOf}`} className="btn secondary">Export receivables</a>} />
+    <PageHead title="Collections" desc="What clients still owe, what waits on the client's booked date, what is overdue, and the receipts recorded. Re-submitting a receipt never counts it twice." action={<a href={`/api/reports/receivables?asof=${asOf}`} className="btn secondary">Export receivables</a>} />
     <Stats items={[{ label: 'Open invoices', value: d.rec.length }, { label: 'Outstanding', value: formatInr(d.rec.reduce((s, r) => s + BigInt(r.outstanding), 0n)) }, { label: 'Short payments', value: d.work.shortPayments.length, hint: 'stay outstanding' }, { label: 'Notes awaiting review', value: d.work.notesAwaiting.length }, { label: 'Reversals awaiting approval', value: d.work.reversalsPending.length }]} />
     <nav className="tabs" aria-label="Collections views">{tabs.map(([k, l, n]) => <Link key={k} href={`/collections?view=${k}${client && k === 'record' ? `&client=${client}` : ''}`} scroll={false} aria-current={view === k ? 'page' : undefined}>{l}{n !== null && <small>{n}</small>}</Link>)}</nav>
     {view === 'open' && <Panel title="Open balances" sub="Every approved invoice with money still owed, whatever its trip's operational status.">{list(d.rec, 'Nothing is owed.')}</Panel>}

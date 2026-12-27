@@ -24,7 +24,7 @@ export default async function Overdue() {
       {d.ack && <td>{!hold && <ActionForm action={acknowledgeAction.bind(null, i.item_type, i.id)} label="Acknowledge"><input name="note" placeholder="What is being done" aria-label="Note" /></ActionForm>}</td>}</tr>)}
     {!items.length && <tr><td colSpan={7} className="muted">None.</td></tr>}</tbody></table></>);
   return (<>
-    <PageHead title="Overdue receipts and payables" desc="An item clears only when its balance is resolved by a linked record: a receipt, a recorded payment or an approved adjustment. Acknowledging keeps it visible as overdue." action={d.exp ? <a className="btn" href="/api/reports/overdue">Export Excel</a> : undefined} />
+    <PageHead title="Client overdue" desc="Money clients owe past the due date, and vendor payments past due. An item clears only when a receipt, payment or approved adjustment covers it. Acknowledging it does not clear it." action={d.exp ? <a className="btn" href="/api/reports/overdue">Export Excel</a> : undefined} />
     {d.al.sections.receipts && table(d.al.receipts, `Customer receipts overdue · ${formatInr(d.al.totals.receipts_paise)}`)}
     {d.al.sections.payables && table(d.al.payables, `Approved vendor payables overdue · ${formatInr(d.al.totals.payables_paise)}`)}
     {d.al.sections.payables && table(d.al.holds, `GST awaiting GSTR-2B (hold, not in overdue totals) · ${formatInr(d.al.totals.holds_paise)}`, true)}

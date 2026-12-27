@@ -8,16 +8,17 @@ import { setReportingManager } from '@/lib/trips';
 import { appBaseUrl, mailConfig, mailMode, sendCode, sendLink } from '@/lib/mailer';
 import { passwordSignInOn } from '@/lib/signin-methods';
 import { run, toState, type FormState } from '@/lib/server';
-import { masterDef } from '@/lib/masters/registry';
+import { MASTERS, masterDef } from '@/lib/masters/registry';
+import { titledColumns } from '@/lib/imports';
 import { formToRaw } from '@/lib/form';
-import { createRecord, setArchived, updateRecord } from '@/lib/masters/service';
+import { createRecord, deleteRecord, setArchived, updateRecord } from '@/lib/masters/service';
 import { saveBank, setKyc, setPlacement } from '@/lib/masters/vendor';
 import { approveRate } from '@/lib/rates';
 import { addChargePolicy, addPumpDiscount } from '@/lib/dated';
 import { CHARGES } from '@/lib/masters/registry';
 import { markRead } from '@/lib/notify';
 import { requestHelp, setCredential, signInWithPassword } from '@/lib/credentials';
-import { createEmployee, inviteEmployee, updateEmployee } from '@/lib/employees';
+import { createEmployee, inviteEmployee, updateEmployee, deleteEmployee } from '@/lib/employees';
 import { saveSettings, type SettingGroup } from '@/lib/workflow';
 import { reviewDiesel, submitDiesel } from '@/lib/fuel';
 import { allocateWork, decideEdit, requestEdit } from '@/lib/work';
@@ -88,7 +89,7 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
 }
 
 export async function archiveAction(entity: string, id: string, archive: boolean, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => setArchived(db, a, entity, id, archive, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/${entity}`); return { ok: true, message: archive ? 'Archived' : 'Restored' }; }
+  try { await run((db, a) => setArchived(db, a, entity, id, archive, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/${entity}`); return { ok: true, message: archive ? 'Blocked' : 'Unblocked' }; }
   catch (e) { return toState(e); }
 }
 export async function placementAction(vendorId: string, _p: FormState, fd: FormData): Promise<FormState> {
@@ -169,6 +170,11 @@ export async function editDecideAction(id: string, decision: 'approved' | 'rejec
   try { await run((db, a) => decideEdit(db, a, id, decision, String(fd.get('reason') ?? ''))); revalidatePath('/admin/work-allocation'); return { ok: true, message: decision === 'approved' ? 'Approved (one use, valid until the end of today IST)' : 'Rejected' }; }
   catch (e) { return toState(e); }
 }
+/** "credit_days: Required" -> "Credit days: Required", matching the titles in the Excel template. */
+function friendly(master: string, message: string) {
+  const def = MASTERS[master]; if (!def) return message;
+  return message.replace(/^(\w+):/, (all, key) => { const c = titledColumns(def).find((x) => x.header === key); return c ? `${c.title}:` : all; });
+}
 export async function importPreview(_p: FormState, fd: FormData): Promise<FormState> {
   const file = fd.get('file');
   if (!(file instanceof File) || file.size === 0) return { ok: false, errors: { file: 'Choose a file' } };
@@ -176,15 +182,27 @@ export async function importPreview(_p: FormState, fd: FormData): Promise<FormSt
     const r = await run(async (db, a) => previewAny(db, a, { master: String(fd.get('master')), filename: file.name, bytes: Buffer.from(await file.arrayBuffer()) }));
     revalidatePath('/imports');
     const n = (a: string) => r.rows.filter((x) => x.action === a).length;
+    const counts = { create: n('create'), update: n('update'), unchanged: n('unchanged'), blocked: r.errors };
     const dup = r.rows.filter((x) => !x.ok && x.errors.some((m) => /already exists/i.test(m))).length;
-    return { ok: true, message: `${r.replayed ? 'This exact file was already uploaded. ' : ''}${r.total} rows: ${n('create')} new, ${n('update')} update, ${n('unchanged')} unchanged, ${dup} duplicate of existing, ${r.errors - dup} blocked.${r.errors > 0 ? ' A file with any blocked row imports nothing: fix the rows (Row N, column, reason) and upload it again.' : ''}`, batchId: r.batchId, requiresApproval: r.requiresApproval && r.status !== 'committed', problems: r.rows.filter((x) => !x.ok).map((x) => `Row ${x.rowNo}: ${x.errors.join('; ')}`) };
+    return { ok: true, message: `${r.replayed ? 'This exact file was already uploaded. ' : ''}${r.total} rows: ${n('create')} new, ${n('update')} update, ${n('unchanged')} unchanged, ${dup} duplicate of existing, ${r.errors - dup} blocked.${r.errors > 0 ? ' Problem rows are listed below with the column and reason.' : ''}`, batchId: r.batchId, master: r.master, counts, done: r.status === 'committed', requiresApproval: r.requiresApproval && r.status !== 'committed', problems: r.rows.filter((x) => !x.ok).map((x) => `Row ${x.rowNo}: ${x.errors.map((m) => friendly(r.master, m)).join('; ')}`) };
   } catch (e) { return toState(e); }
 }
-export async function importCommit(batchId: string, _p: FormState): Promise<FormState> {
-  try { const r = await run((db, a) => commitAny(db, a, batchId)); revalidatePath('/imports'); return { ok: true, message: r.replayed ? 'Already committed — nothing changed' : `Imported ${r.rows.filter((x) => x.action === 'create').length} new and ${r.rows.filter((x) => x.action === 'update').length} updated rows` }; }
+export async function importCommit(batchId: string, _p: FormState, fd?: FormData): Promise<FormState> {
+  try { const r = await run((db, a) => commitAny(db, a, batchId, { skipBad: fd?.get('skip') === '1' })); revalidatePath('/imports'); return { ok: true, message: r.replayed ? 'Already committed — nothing changed' : `Imported ${r.rows.filter((x) => x.action === 'create').length} new and ${r.rows.filter((x) => x.action === 'update').length} updated rows` }; }
   catch (e) { return toState(e); }
 }
 
 export async function markReadAction(fd: FormData) {
   await run((db, a) => markRead(db, a.employeeId, String(fd.get('id') ?? '') || undefined)); revalidatePath('/notifications');
+}
+
+export async function deleteRecordAction(entity: string, id: string, _p: FormState): Promise<FormState> {
+  try { await run((db, a) => deleteRecord(db, a, entity, id)); revalidatePath(`/masters/${entity}`); }
+  catch (e) { return toState(e); }
+  redirect(`/masters/${entity}`);
+}
+export async function deleteEmployeeAction(id: string, _p: FormState): Promise<FormState> {
+  try { await run((db, a) => deleteEmployee(db, a, id)); revalidatePath('/admin/access'); }
+  catch (e) { return toState(e); }
+  redirect('/admin/access');
 }

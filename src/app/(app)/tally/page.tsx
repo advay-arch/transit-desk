@@ -19,7 +19,7 @@ export default async function Tally({ searchParams }: { searchParams: Promise<Re
   const pv = d.pv; const live = d.exports.filter((e: any) => e.status !== 'cancelled'); const gone = d.exports.filter((e: any) => e.status === 'cancelled');
   const tabs: [string, string, number | null][] = [['preview', 'Voucher preview', pv?.vouchers.length ?? null], ['exports', 'Past exports', live.length], ['cancelled', 'Cancellation history', gone.length]];
   return (<>
-    <PageHead title="Tally export" desc="Posted ledger entries mapped to vouchers. An entry is exported once. A downloaded file shows as exported: Transit Desk cannot see whether Tally accepted it until Finance records the test-company result." />
+    <PageHead title="Tally export" desc="Accounting entries ready for Tally. Each entry is exported once. A downloaded file shows as exported; it is marked accepted only after Finance records the Tally result." />
     <p role="note" className="card"><strong>SYNTHETIC mapping and file layout</strong> until Finance supplies the Tally import format and ledger mapping. Do not import this file into a live company.</p>
     <form className="toolbar" action="/tally" aria-label="Reporting period"><label>From <input type="date" name="from" defaultValue={from} /></label><label>To <input type="date" name="to" defaultValue={to} /></label><button>Preview</button></form>
     {pv ? <>

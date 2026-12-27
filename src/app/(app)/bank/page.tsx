@@ -21,7 +21,7 @@ export default async function Bank({ searchParams }: { searchParams: Promise<Rec
       <td data-label="Check">{l.ok ? <Pill tone="good">Valid</Pill> : <Pill tone="bad">{l.problems.join('; ')}</Pill>}</td></tr>)}
     {!d.pv.lines.length && <tr><td colSpan={8} className="muted">No approved payable lines.</td></tr>}</tbody></table>);
   return (<>
-    <PageHead title="Bank payments" desc="Approved payables become a batch file for HDFC. Generating or downloading the file records no payment: each payment is recorded with its UTR in Vendor settlement or on the advance sheet, and only then does the line show as paid." />
+    <PageHead title="Bank payment" desc="Approved payments grouped into a file for the bank. Downloading the file does not mean anything is paid: a line shows as paid only after its UTR is recorded." />
     <p role="note" className="card"><strong>{d.pv.template_label}</strong> Output stays synthetic until Finance supplies and validates the official HDFC template.</p>
     <Stats items={[{ label: 'Ready to batch', value: d.pv.ok_count, hint: formatInr(d.pv.ok_total_paise) }, { label: 'Need attention', value: urgent.length, hint: `${n('hold')} hold · ${n('invalid')} invalid` }, { label: 'File generated, awaiting UTR', value: n('awaiting'), hint: formatInr(sum(['awaiting'])) }, { label: 'Payment mismatches', value: n('mismatch'), hint: n('mismatch') ? formatInr(sum(['mismatch'])) : 'none' }]} />
     <Panel title="What needs your attention" sub="Each item gives the reason and the record where it is resolved.">

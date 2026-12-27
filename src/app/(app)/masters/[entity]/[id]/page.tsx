@@ -11,13 +11,13 @@ import { clientGstAction } from '@/app/actions-p3';
 import { effectiveSettings } from '@/lib/workflow';
 import { addDays } from '@/lib/delivery';
 import { istDate } from '@/lib/time';
-import { archiveAction, saveMaster, placementAction, bankAction, kycAction, rateApprovalAction, pumpDiscountAction, chargePolicyAction } from '@/app/actions';
+import { archiveAction, deleteRecordAction, saveMaster, placementAction, bankAction, kycAction, rateApprovalAction, pumpDiscountAction, chargePolicyAction } from '@/app/actions';
 import { listChargePolicies, listPumpDiscounts } from '@/lib/dated';
 import { CHARGES } from '@/lib/masters/registry';
 import { formatInr } from '@/lib/money';
 import { getBank, gstHistory } from '@/lib/masters/vendor';
 import { listAttachments } from '@/lib/files';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { formatIst } from '@/lib/time';
 import { AppError } from '@/lib/errors';
 
@@ -31,8 +31,8 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       const row = await getRecord(db, actor, entity, id);
       const hist = (await db.query(`select e.at, e.action, e.reason, e.revision, e.from_state, e.to_state, emp.full_name from audit_events e left join employees emp on emp.id = e.actor_employee_id where e.entity_type=$1 and e.entity_id=$2 order by e.id desc limit 50`, [entity, id])).rows;
       return {
-        row, hist, options: await refOptions(db, def), allowed: canWrite(actor, entity),
-        canPlace: can(actor, 'vendor.placement.set'), canKyc: can(actor, 'vendor.kyc.set'), canApproveRate: can(actor, 'rate.approve'), me: actor.employeeId, canBank: can(actor, 'vendor.bank.write'),
+        row, hist, options: await refOptions(db, def), allowed: canWrite(actor, entity), admin: isAdmin(actor),
+        canPlace: can(actor, 'vendor.placement.set'), canKyc: can(actor, 'vendor.kyc.set'), canApproveRate: can(actor, 'rate.approve'), me: isAdmin(actor) ? '' : actor.employeeId, canBank: can(actor, 'vendor.bank.write'),
         bank: entity === 'vendor' ? await getBank(db, actor, id) : null,
         gst: entity === 'vendor' ? await gstHistory(db, actor, id) : [],
         discounts: entity === 'petrol_pump' ? await listPumpDiscounts(db, id) : [],
@@ -56,11 +56,11 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
   if (entity === 'rate_line' && row.approval_status !== 'approved') todo.push(`Approval is ${row.approval_status}: not used for quotes yet`);
   return (<>
     <p><Link href={back}>← Back to list</Link></p>
-    <h2>{title} {archived && <span className="badge bad">archived</span>} {entity === 'vendor' && <span className={`badge ${row.placement_status === 'approved' ? 'good' : 'warn'}`}>placement: {row.placement_status}</span>}</h2>
+    <h2>{title} {archived && <span className="badge bad">blocked</span>} {entity === 'vendor' && <span className={`badge ${row.placement_status === 'approved' ? 'good' : 'warn'}`}>placement: {row.placement_status}</span>}</h2>
     <nav className="tabs" aria-label="On this page"><a href="#values">Current values</a>{['vendor', 'rate_line', 'client', 'petrol_pump'].includes(entity) && <a href="#approvals">Approvals and dated rules</a>}<a href="#history">History</a></nav>
     {todo.length > 0 && <div className="blocker" role="status"><strong>Before this is usable:</strong><ul>{todo.map((t) => <li key={t}>{t}</li>)}</ul></div>}
     {sp.saved && <div className="ok" role="status">Saved.</div>}{sp.uploaded && <div className="ok" role="status">File uploaded.</div>}{sp.error && <div className="err">{sp.error}</div>}
-    {archived && <div className="card">This record is archived and read-only. It stays visible for history but cannot be selected on new records. Restore it to edit.</div>}
+    {archived && <div className="card">This record is blocked and read-only. It stays visible for history but cannot be selected on new records. Unblock it to edit.</div>}
     {entity === 'client' && <p><Link href={`/clients/${id}/rates`}>View / set client rates →</Link></p>}
     {entity === 'client' && <div className="card"><h3 style={{ marginTop: 0 }}>GST treatment</h3><p>{row.gst_pct !== null ? `${Number(row.gst_pct)}% (approved client-specific treatment)` : `${d.defaultGst ?? 'not set'}% (default treatment)`}. Each invoice keeps the treatment it was approved with.</p>
       {d.canGst ? <ActionForm action={clientGstAction.bind(null, id)} label="Save treatment"><input name="gst_pct" defaultValue={row.gst_pct ?? ''} placeholder="Blank = default" aria-label="GST percent" size={8} /><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm> : <p className="muted">Only Finance or Administrator can set a client-specific treatment.</p>}</div>}
@@ -73,8 +73,9 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     <span id="values" />
     <MasterForm def={publicDef(def)} values={toFormValues(def, row)} action={saveMaster.bind(null, entity, id)} refOptions={d.options} revision={row.revision} editing readOnly={!d.allowed || archived} />
     {d.allowed && <div className="card">{archived
-      ? <ActionForm action={archiveAction.bind(null, entity, id, false)} label="Restore" />
-      : <ActionForm action={archiveAction.bind(null, entity, id, true)} label="Archive" danger><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm>}</div>}
+      ? <ActionForm action={archiveAction.bind(null, entity, id, false)} label="Unblock" />
+      : <ActionForm action={archiveAction.bind(null, entity, id, true)} label="Block" danger><input name="reason" placeholder={d.admin ? 'Reason (optional)' : 'Reason (required)'} aria-label="Reason" /></ActionForm>}
+      {d.admin && <ActionForm action={deleteRecordAction.bind(null, entity, id)} label="Delete permanently" danger><label className="chk"><input type="checkbox" required /> Yes, delete this</label></ActionForm>}</div>}
     <span id="approvals" />
     {entity === 'vendor' && <div className="card"><h3 style={{ marginTop: 0 }}>Placement approval</h3>
       {d.canPlace ? <ActionForm action={placementAction.bind(null, id)} label="Set placement">

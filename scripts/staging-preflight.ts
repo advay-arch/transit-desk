@@ -11,7 +11,7 @@ for (const k of ['DATABASE_URL', 'DATABASE_OWNER_URL', 'APP_SECRET', 'BANK_ENC_K
 check('APP_SECRET is at least 32 characters and not the example value', (process.env.APP_SECRET ?? '').length >= 32 && !/change-me/.test(process.env.APP_SECRET ?? ''));
 check('BANK_ENC_KEY is 64 hex characters and not all zeros', /^[0-9a-f]{64}$/i.test(process.env.BANK_ENC_KEY ?? '') && !/^0+$/.test(process.env.BANK_ENC_KEY ?? ''));
 check('SHOW_DEV_LINKS is off', process.env.SHOW_DEV_LINKS !== 'true', 'sign-in links would be shown on screen');
-check('no mail test adapter, and password or Google sign-in are not switched on unless the owner chose them', !process.env.MAIL_ADAPTER && process.env.SIGNIN_PASSWORD !== 'true' && process.env.SIGNIN_GOOGLE !== 'true', 'MAIL_ADAPTER, SIGNIN_PASSWORD or SIGNIN_GOOGLE is set');
+check('no mail test adapter, and password sign-in is not switched on unless the owner chose it (Google only leads to the code screen)', !process.env.MAIL_ADAPTER && process.env.SIGNIN_PASSWORD !== 'true', 'MAIL_ADAPTER or SIGNIN_PASSWORD is set');
 check('APP_BASE_URL is https (not local)', /^https:\/\//.test(process.env.APP_BASE_URL ?? '') || isLocalHost(process.env.DATABASE_URL ?? 'http://localhost'), 'a hosted environment needs the https company URL');
 check('SMTP is configured (SMTP_HOST, SMTP_USER, SMTP_PASS, MAIL_FROM)', ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM'].every((k) => !!process.env[k]), 'invite and sign-in links cannot be emailed');
 const rt = process.env.DATABASE_URL; const ow = process.env.DATABASE_OWNER_URL;

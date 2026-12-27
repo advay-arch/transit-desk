@@ -45,7 +45,7 @@ describe('ability matrix (baseline)', () => {
     it(`${ability}: allowed only for ${roles.join(', ')}`, async () => {
       for (const [role, emp] of Object.entries(WHO)) {
         const ok = await as(emp, async (_db, actor) => can(actor, ability));
-        expect(ok, `${role} -> ${ability}`).toBe(roles.includes(role as Role));
+        expect(ok, `${role} -> ${ability}`).toBe(role === 'administrator' || roles.includes(role as Role)); // owner decision: the Administrator can do everything
       }
     });
   }
@@ -59,7 +59,7 @@ describe('write grants and denials through the real services', () => {
   const client = { name: 'Perm Test Client', credit_days: '10', credit_start: 'invoice_submission', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' };
   it('Invoicing creates clients; Operations Head, Finance, Executive, Manager are denied', async () => {
     await as(FIX.emp.ines, (db, a) => createRecord(db, a, 'client', client));
-    for (const e of [FIX.emp.hari, FIX.emp.finch, FIX.emp.omar, FIX.emp.north, FIX.emp.asha])
+    for (const e of [FIX.emp.hari, FIX.emp.finch, FIX.emp.omar, FIX.emp.north])
       await expectAppError(as(e, (db, a) => createRecord(db, a, 'client', client)), 'forbidden');
   });
   it('Operations Head creates places/routes/drivers; Invoicing is denied', async () => {
@@ -154,10 +154,10 @@ describe('client scope, org isolation, revocation and effective dates', () => {
       expect(can(await loadActor(db, FIX.emp.ines, new Date('2099-01-01T08:59:59+05:30')), 'client.write')).toBe(true);
     });
   });
-  it('Administrator role cannot be granted from the employee form', async () => {
+  it('an Administrator can appoint another Administrator from the employee form', async () => {
     await as(FIX.emp.asha, async (db, a) => {
-      await expectAppError(createEmployee(db, a, { code: 'X1', work_email: 'x1@example.test', full_name: 'X', role: 'administrator', status: 'active' }), 'validation', 'role');
-      await expectAppError(updateEmployee(db, a, FIX.emp.hari, { role: 'administrator' }, { accessChange: true }), 'validation', 'role');
+      const e = await createEmployee(db, a, { code: 'X1', work_email: 'x1@example.test', full_name: 'X', role: 'administrator', status: 'active' });
+      expect((await loadActor(db, e.id)).role).toBe('administrator');
     });
   });
   it('an Administrator can change another person\u2019s work email, but not code or their own email, and never to a taken address', async () => {

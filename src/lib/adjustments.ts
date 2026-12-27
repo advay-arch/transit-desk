@@ -1,6 +1,6 @@
 // Phase 3: post-delivery adjustments. Client and vendor treatment stay separate; the issued LR is never changed.
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, requireAbility, isSelf, notOwner } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { rupeesToPaise } from './money';
 import { ev, events } from './delivery';
@@ -62,7 +62,7 @@ export async function reviewAdjustment(db: Db, actor: Actor, id: string, decisio
   if (!a) throw notFound('Adjustment not found');
   await loadTrip(db, actor, a.trip_id);
   if (a.status !== 'proposed') throw conflict(`This adjustment is already ${a.status}`);
-  if (a.proposed_by === actor.employeeId) throw forbidden('A different person must review an adjustment you proposed');
+  if (isSelf(actor, a.proposed_by)) throw forbidden('A different person must review an adjustment you proposed');
   if (decision !== 'approve' && !reason.trim()) throw invalid({ reason: 'Give the reason' });
   const charge = a.client_effect === 'charge' || a.vendor_effect === 'charge';
   if (decision === 'approve' && charge && (!['contract', 'client_approval'].includes(v.basis ?? '') || !(v.ref ?? '').trim())) throw invalid({ basis: 'Finance verifies a charge against the contract or the client approval: choose which, and give the reference' });
@@ -93,7 +93,7 @@ export async function approveExtra(db: Db, actor: Actor, id: string, reason: str
   if (!a) throw notFound('Adjustment not found'); await loadTrip(db, actor, a.trip_id);
   if (a.status !== 'approved' || !needsAdmin(a)) throw conflict('Only a Finance-verified vendor extra that the client will not reimburse needs Admin approval');
   if (a.admin_approved_by) throw conflict('Already approved by an Administrator');
-  if (a.proposed_by === actor.employeeId) throw forbidden('A different person must approve an extra you proposed');
+  if (isSelf(actor, a.proposed_by)) throw forbidden('A different person must approve an extra you proposed');
   if (!reason.trim()) throw invalid({ reason: 'Give the reason the company will bear this cost' });
   const r = (await db.query(`update adjustments set admin_approved_by=$2, admin_approved_at=now(), admin_reason=$3 where id=$1 returning *`, [id, actor.employeeId, reason.trim()])).rows[0];
   await ev(db, actor, 'adjustment', id, 'admin_approved', { reason: reason.trim() });
@@ -132,7 +132,7 @@ export async function resubmitAdjustment(db: Db, actor: Actor, id: string, input
   if (!a) throw notFound('Adjustment not found');
   const t = await loadTrip(db, actor, a.trip_id);
   if (a.status !== 'returned') throw conflict('Only a returned adjustment can be revised');
-  if (a.proposed_by !== actor.employeeId) throw forbidden('Only the person who proposed it can revise it');
+  if (notOwner(actor, a.proposed_by)) throw forbidden('Only the person who proposed it can revise it');
   const c = await clean(db, t, input);
   const r = (await db.query(`update adjustments set category=$2, client_effect=$3, client_amount_paise=$4, vendor_effect=$5, vendor_amount_paise=$6, payer=$7, liable=$8, quoted_paise=$9, actual_paise=$10, advance_linked=$11, is_additional=$12, reason=$13, evidence_ref=$14, status='proposed', review_reason=null, reviewed_by=null where id=$1 returning *`,
     [id, c.category, c.ce, c.ca, c.ve, c.va, c.payer, c.liable, c.ca > 0n ? c.ca : c.va, c.actual, c.advanceLinked, c.additional, c.reason, c.evidence])).rows[0];

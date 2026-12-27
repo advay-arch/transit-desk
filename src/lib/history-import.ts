@@ -2,16 +2,16 @@
 // Same batch model as the master import: preview writes nothing but the batch, commit is all-or-nothing and replay-safe.
 import ExcelJS from 'exceljs';
 import type { Db } from './db';
-import { type Actor, clientInScope, requireAbility } from './access';
+import { type Actor, clientInScope, requireAbility, notOwner, can } from './access';
 import { conflict, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
 import { saveAttachment } from './files';
-import { commitImport, previewImport, readTable, summarise, findUnique, DANGEROUS, type BatchResult } from './imports';
+import { commitImport, previewImport, readTable, summarise, findUnique, DANGEROUS, type BatchResult, canonicalHeaders, titledColumns, styleSheet } from './imports';
 import { postLedger } from './ledger';
 import { rupeesToPaise } from './money';
 import { isValidDate, istDate } from './time';
-import { CHARGES } from './masters/registry';
+import { CHARGES, IMPORT_ORDER, MASTERS } from './masters/registry';
 import { cleanTripInput, saveRequisition, type TripInput } from './trips';
 import { assertNoPodHold } from './podhold';
 
@@ -58,11 +58,30 @@ export type HistoryKind = keyof typeof HISTORY;
 export const kindAbility = (k: string) => (k === 'daily_trips' ? 'trip.create' as const : 'import.history' as const);
 export const isHistoryKind = (k: string): k is HistoryKind => k in HISTORY;
 
+const titled = (kind: HistoryKind) => HISTORY[kind].cols.map((c) => ({ header: c.h, title: c.h.replace(/_rupees$/, ' (rupees)').replace(/_/g, ' ').replace(/^lr\b/, 'LR').replace(/^./, (x) => x.toUpperCase()), required: !!c.req }));
+
+/** Works out what a file holds from its column headings: every heading known, every required one present, most matches wins. */
+export async function detectKind(actor: Actor, bytes: Buffer): Promise<string> {
+  const t = await readTable(bytes);
+  const candidates = [
+    ...IMPORT_ORDER.filter((e) => can(actor, MASTERS[e].writeAbility)).map((e) => ({ key: e, cols: titledColumns(MASTERS[e]) })),
+    ...(Object.keys(HISTORY) as HistoryKind[]).filter((k) => can(actor, kindAbility(k))).map((k) => ({ key: k as string, cols: titled(k) })),
+  ];
+  let best: { key: string; score: number } | undefined, tie = false;
+  for (const c of candidates) {
+    const got = canonicalHeaders(t.headers, c.cols).filter(Boolean); const known = new Set(c.cols.map((x) => x.header));
+    if (got.some((x) => !known.has(x)) || c.cols.some((x) => x.required && !got.includes(x.header))) continue;
+    const score = got.length / c.cols.length;
+    if (!best || score > best.score) { best = { key: c.key, score }; tie = false; } else if (score === best.score) tie = true;
+  }
+  if (!best || tie) throw invalid({ file: 'Could not tell what this file holds from its column headings. Choose the type above, or start from its template.' });
+  return best.key;
+}
+
 export async function historyTemplate(kind: HistoryKind, format: 'xlsx' | 'csv') {
   const d = HISTORY[kind]; const head = d.cols.map((c) => c.h);
   if (format === 'csv') return { bytes: Buffer.from(head.join(',') + '\n'), filename: `${kind}_template.csv`, mime: 'text/csv' };
-  const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('data'); ws.addRow(head).font = { bold: true };
-  head.forEach((_h, i) => { ws.getColumn(i + 1).numFmt = '@'; ws.getColumn(i + 1).width = 22; });
+  const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('data'); styleSheet(ws, titled(kind));
   const n = wb.addWorksheet('notes'); n.addRow(['column', 'meaning', 'example']);
   d.cols.forEach((c, i) => n.addRow([c.h, `${c.note}${c.req ? ' (required)' : ''}`, d.example[i]]));
   return { bytes: Buffer.from(await wb.xlsx.writeBuffer()), filename: `${kind}_template.xlsx`, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
@@ -71,6 +90,7 @@ export async function historyTemplate(kind: HistoryKind, format: 'xlsx' | 'csv')
 const txt = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
 
 export async function previewAny(db: Db, actor: Actor, p: { master: string; filename: string; bytes: Buffer }, now = new Date()): Promise<BatchResult> {
+  if (p.master === 'auto') p = { ...p, master: await detectKind(actor, p.bytes) };
   if (!isHistoryKind(p.master)) return previewImport(db, actor, p);
   const kind = p.master; const def = HISTORY[kind];
   requireAbility(actor, kindAbility(kind));
@@ -79,6 +99,7 @@ export async function previewAny(db: Db, actor: Actor, p: { master: string; file
   const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [kind, hash])).rows[0];
   if (prior) return summarise(db, prior, true);
   const t = await readTable(p.bytes);
+  t.headers = canonicalHeaders(t.headers, titled(kind));
   const known = new Set(def.cols.map((c) => c.h));
   const unknown = t.headers.filter((h) => h && !known.has(h));
   if (unknown.length) throw invalid({ file: `Unknown columns: ${unknown.join(', ')}` });
@@ -138,16 +159,17 @@ export async function previewAny(db: Db, actor: Actor, p: { master: string; file
 }
 
 /** Idempotent like commitImport. A batch with any problem row writes nothing. */
-export async function commitAny(db: Db, actor: Actor, batchId: string): Promise<BatchResult> {
+export async function commitAny(db: Db, actor: Actor, batchId: string, opts: { skipBad?: boolean } = {}): Promise<BatchResult> {
   const b = (await db.query('select * from import_batches where id=$1 for update', [batchId])).rows[0];
   if (!b) throw notFound('Batch not found');
-  if (!isHistoryKind(b.master)) return commitImport(db, actor, batchId);
+  if (!isHistoryKind(b.master)) return commitImport(db, actor, batchId, opts);
   requireAbility(actor, kindAbility(b.master));
-  if (b.master === 'daily_trips' && b.created_by !== actor.employeeId) throw conflict('Only the person who uploaded this file can create its requisitions');
+  if (b.master === 'daily_trips' && notOwner(actor, b.created_by)) throw conflict('Only the person who uploaded this file can create its requisitions');
   if (b.master === 'daily_trips' && b.status !== 'committed') await assertNoPodHold(db, actor); // the whole batch is refused, nothing is created
   if (b.master === 'opening_balances') requireAbility(actor, 'import.approve'); // posting money: Finance Head only
   if (b.status === 'committed') return summarise(db, b, true);
-  if (b.error_rows > 0) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);
+  const skip = opts.skipBad && b.master === 'daily_trips' && b.valid_rows > 0; // money and history files stay all-or-nothing
+  if (b.error_rows > 0 && !skip) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);
   const rows = (await db.query('select * from import_rows where batch_id=$1 and ok order by row_no', [batchId])).rows;
   for (const r of rows) {
     const v = r.raw;

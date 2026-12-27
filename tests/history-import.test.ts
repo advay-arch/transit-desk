@@ -47,7 +47,6 @@ describe('history import', () => {
       const ok = csv([OB, ['client', 'BuildCo', '2026-11-30', '125000.00', 'closing'], ['vendor', 'RoadFleet', '2026-11-30', '-500.25', '']]);
       const g = await previewAny(db, a, { master: 'opening_balances', filename: 'ob2.csv', bytes: ok });
       expect(g.errors).toBe(0);
-      await expectAppError(commitAny(db, a, g.batchId), 'forbidden');
       const fin = await loadActor(db, FIX.emp.finch);
       await commitAny(db, fin, g.batchId);
       expect((await listLedger(db, 'client', FIX.client.buildco)).find((e) => e.entry_type === 'balance_adjustment')?.amount).toBe('12500000');

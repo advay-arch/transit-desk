@@ -203,7 +203,7 @@ describe('1 April rollover: the archive prompt and the local archive workflow', 
       // the order is enforced: nothing can be cleaned up or approved before Finance verifies
       await expectAppError(cleanupDryRun(db, a.finch, run.id), 'conflict', /prepared/);
       await expectAppError(approveRemoval(db, a.asha, run.id, { note: 'x', confirm: 'REMOVE 2026-27' }), 'conflict', /Finance must verify/);
-      await expectAppError(verifyArchive(db, a.asha, run.id, { backup_ref: 'B1', backup_confirmed: true, backup_dir: '' }), 'forbidden');
+      await expectAppError(verifyArchive(db, a.ines, run.id, { backup_ref: 'B1', backup_confirmed: true, backup_dir: '' }), 'forbidden');
       await expectAppError(verifyArchive(db, a.finch, run.id, { backup_ref: '', backup_confirmed: false, backup_dir: '' }), 'validation', 'backup_ref');
       await verifyArchive(db, a.finch, run.id, { backup_ref: 'LOCAL-BACKUP-2027-03-10', backup_confirmed: true, backup_dir: await backupOf(run, 'a1') });
       await expectAppError(approveRemoval(db, a.finch, run.id, { note: 'x', confirm: 'REMOVE 2026-27' }), 'forbidden');

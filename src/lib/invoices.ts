@@ -1,6 +1,6 @@
 // Phase 3: multi-LR client invoices, approval, rejection, submission and due date. Sample, synthetic GST policy comes from settings.
 import type { Db } from './db';
-import { type Actor, clientInScope, requireAbility, can } from './access';
+import { type Actor, clientInScope, requireAbility, can, isSelf } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { inWindow } from './retention';
@@ -124,7 +124,7 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
   requireAbility(actor, 'invoice.approve');
   const inv = await loadInvoice(db, actor, id, true);
   if (inv.status !== 'pending_approval') throw conflict(`This invoice is already ${INVOICE_LABEL[inv.status].toLowerCase()}`);
-  if (inv.created_by === actor.employeeId) throw forbidden('A different person must approve an invoice you prepared');
+  if (isSelf(actor, inv.created_by)) throw forbidden('A different person must approve an invoice you prepared');
   const rows = (await db.query('select * from invoice_lrs where invoice_id=$1 and active order by created_at, id', [id])).rows;
   if (!rows.length) throw conflict('This invoice has no active LRs');
   if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('GST policy is missing; the invoice cannot be approved');
@@ -158,7 +158,7 @@ export async function rejectInvoice(db: Db, actor: Actor, id: string, reason: st
   requireAbility(actor, 'invoice.approve');
   const inv = await loadInvoice(db, actor, id, true);
   if (inv.status !== 'pending_approval') throw conflict('Only an invoice awaiting approval can be rejected; correct an approved invoice with a note');
-  if (inv.created_by === actor.employeeId) throw forbidden('A different person must decide an invoice you prepared');
+  if (isSelf(actor, inv.created_by)) throw forbidden('A different person must decide an invoice you prepared');
   if (!reason.trim()) throw invalid({ reason: 'Give the reason' });
   await db.query(`update invoice_lrs set active=false, released_at=now(), release_reason=$2 where invoice_id=$1 and active`, [id, reason.trim()]);
   await db.query(`update adjustments set invoice_id=null where invoice_id=$1`, [id]);

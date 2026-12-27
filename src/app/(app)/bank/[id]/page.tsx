@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { reconcileBatch, bankAudit, BATCH_LABEL } from '@/lib/bank';
 import { formatInr } from '@/lib/money';
 import { PageHead, Panel, Pill, Stats } from '@/components/ui';
@@ -12,7 +12,7 @@ const STEPS = [['prepared', 'Prepared'], ['approved', 'Approved by a second Fina
 
 export default async function BankBatch({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { id } = await params; const sp = await searchParams; const tab = ['lines', 'utr', 'history'].includes(sp.tab ?? '') ? sp.tab! : 'summary';
-  const d = await runOrDenied(async (db, a) => ({ rec: await reconcileBatch(db, a, id), trail: await bankAudit(db, a, id), gen: can(a, 'bank.prepare'), approve: can(a, 'bank.approve'), me: a.employeeId, dl: can(a, 'bank.download'), stl: can(a, 'settlement.view'), adv: can(a, 'advance.view') }));
+  const d = await runOrDenied(async (db, a) => ({ rec: await reconcileBatch(db, a, id), trail: await bankAudit(db, a, id), gen: can(a, 'bank.prepare'), approve: can(a, 'bank.approve'), me: isAdmin(a) ? '' : a.employeeId, dl: can(a, 'bank.download'), stl: can(a, 'settlement.view'), adv: can(a, 'advance.view') }));
   if (!d) return <Denied />;
   const { rec } = d; const b = rec.batch; const paidN = rec.rows.filter((r) => r.state === 'paid').length;
   const reached = (k: string) => k === 'paid' ? rec.rows.length > 0 && paidN === rec.rows.length : k === 'prepared' || (k === 'approved' && ['approved', 'released'].includes(b.status)) || (k === 'released' && b.status === 'released');

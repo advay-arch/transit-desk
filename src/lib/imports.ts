@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, requireAbility, isSelf } from './access';
 import { AppError, conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
@@ -26,6 +26,33 @@ export function columnsFor(def: MasterDef): Col[] {
   return cols;
 }
 
+/** Plain-language column title shown in the Excel template. Files may use either the title or the column key. */
+function titleOf(c: Col): string {
+  if (c.kind === 'legacy') return 'Your reference ID';
+  const f = c.field!;
+  if (c.sub) return `${f.label}: ${f.group!.find((g) => g.key === c.sub)!.label}`;
+  return c.kind === 'money' ? `${f.label} (rupees)` : f.label;
+}
+const norm = (h: string) => h.toLowerCase().replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+/** Rewrites friendly titles to column keys; anything unrecognised is left as typed so it is reported by name. */
+export function canonicalHeaders(headers: string[], cols: { header: string; title: string }[]): string[] {
+  const m = new Map<string, string>();
+  for (const c of cols) { m.set(norm(c.title), c.header); m.set(norm(c.header), c.header); }
+  return headers.map((h) => m.get(norm(h)) ?? h);
+}
+export const titledColumns = (def: MasterDef) => columnsFor(def).map((c) => ({ header: c.header, title: titleOf(c), required: !!c.field?.required }));
+
+/** Header row, required columns highlighted, drop-downs for fixed choices. */
+export function styleSheet(ws: ExcelJS.Worksheet, cols: { title: string; required?: boolean; choices?: string[] }[]) {
+  ws.addRow(cols.map((c) => (c.required ? `${c.title} *` : c.title))).font = { bold: true };
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  cols.forEach((c, i) => {
+    const col = ws.getColumn(i + 1); col.numFmt = '@'; col.width = Math.max(18, c.title.length + 4); // text format keeps leading zeros
+    if (c.required) ws.getCell(1, i + 1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFE8A3' } };
+    if (c.choices?.length) { const l = ws.getColumn(i + 1).letter; (ws as any).dataValidations.add(`${l}2:${l}1000`, { type: 'list', allowBlank: true, formulae: [`"${c.choices.join(',')}"`] }); }
+  });
+}
+
 export async function buildTemplate(entity: string, format: 'xlsx' | 'csv'): Promise<{ bytes: Buffer; filename: string; mime: string }> {
   const def = masterDef(entity);
   if (!def.importable) throw invalid({ master: 'This master cannot be imported' });
@@ -33,13 +60,13 @@ export async function buildTemplate(entity: string, format: 'xlsx' | 'csv'): Pro
   if (format === 'csv') return { bytes: Buffer.from(cols.map((c) => c.header).join(',') + '\n'), filename: `${entity}_template.csv`, mime: 'text/csv' };
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('data');
-  ws.addRow(cols.map((c) => c.header)).font = { bold: true };
-  cols.forEach((_c, i) => { ws.getColumn(i + 1).numFmt = '@'; ws.getColumn(i + 1).width = 22; }); // text format keeps leading zeros
+  styleSheet(ws, cols.map((c) => ({ title: titleOf(c), required: !!c.field?.required,
+    choices: c.field?.options?.map((o) => o.label) ?? (c.kind === 'group_enum' ? ['no', 'record_only', 'add_to_revenue'] : c.kind === 'group_bool' ? ['yes', 'no'] : undefined) })));
   const notes = wb.addWorksheet('notes');
   notes.addRow(['column', 'meaning', 'allowed values']);
   for (const c of cols) {
     const f = c.field;
-    notes.addRow([c.header, f ? `${f.label}${f.required ? ' (required)' : ''}${c.kind === 'ref' ? ' — enter the exact name of an existing, active record' : ''}${c.kind === 'money' ? ' — rupees' : ''}${f.type === 'datetime' ? ' — IST, YYYY-MM-DDTHH:mm' : ''}${f.type === 'date' ? ' — YYYY-MM-DD' : ''}` : 'Optional source-system key',
+    notes.addRow([titleOf(c), f ? `${f.label}${f.required ? ' (required)' : ''}${c.kind === 'ref' ? ' — enter the exact name of an existing, active record' : ''}${c.kind === 'money' ? ' — rupees' : ''}${f.type === 'datetime' ? ' — IST, YYYY-MM-DDTHH:mm' : ''}${f.type === 'date' ? ' — YYYY-MM-DD' : ''}` : 'Optional source-system key',
       f?.options ? f.options.map((o) => o.value).join(' | ') : c.kind === 'group_enum' ? 'no | record_only | add_to_revenue' : c.kind === 'group_bool' ? 'yes | no' : '']);
   }
   const out = Buffer.from(await wb.xlsx.writeBuffer());
@@ -125,6 +152,7 @@ async function toRaw(db: Db, def: MasterDef, cols: Col[], headers: string[], cel
       if (r.problem) errors.push(`${c.header}: ${r.problem}`); else raw[c.field!.key] = r.row!.id;
     } else if (c.kind === 'group_enum' || c.kind === 'group_bool') { (raw[c.field!.key] ??= {})[c.sub!] = v; }
     else if (c.kind === 'plain' && c.field!.type === 'datetime' && typeof v === 'number') errors.push(`${c.header}: enter IST text YYYY-MM-DDTHH:mm`);
+    else if (c.field!.type === 'enum') raw[c.field!.key] = c.field!.options!.find((o) => o.label.toLowerCase() === String(v).toLowerCase())?.value ?? v;
     else {
       raw[c.field!.key] = c.kind === 'plain' && ['text', 'longtext'].includes(c.field!.type) ? v : typeof v === 'number' ? String(v) : v;
       const yr = c.kind === 'plain' && ['date', 'datetime'].includes(c.field!.type) && typeof v === 'string' ? Number(v.slice(0, 4)) : NaN;
@@ -145,6 +173,7 @@ export async function previewImport(db: Db, actor: Actor, p: { master: string; f
   if (prior) return summarise(db, prior, true);
   const cols = columnsFor(def);
   const t = await readTable(p.bytes);
+  t.headers = canonicalHeaders(t.headers, titledColumns(def));
   const known = new Set(cols.map((c) => c.header));
   const unknown = t.headers.filter((h) => h && !known.has(h));
   if (unknown.length) throw invalid({ file: `Unknown or not-importable columns: ${unknown.join(', ')}` });
@@ -195,16 +224,17 @@ export async function summarise(db: Db, b: Row, replayed: boolean): Promise<Batc
 }
 
 /** Idempotent: committing a committed batch (or replaying the same file) returns the stored result and writes nothing. */
-export async function commitImport(db: Db, actor: Actor, batchId: string): Promise<BatchResult> {
+export async function commitImport(db: Db, actor: Actor, batchId: string, opts: { skipBad?: boolean } = {}): Promise<BatchResult> {
   const b = (await db.query('select * from import_batches where id=$1 for update', [batchId])).rows[0];
   if (!b) throw notFound('Batch not found');
   const def = masterDef(b.master);
   if (b.requires_approval) { // owner decision: a batch uploaded by Invoicing is applied only after a different Finance Head approves it
     requireAbility(actor, 'import.approve');
-    if (b.created_by === actor.employeeId) throw forbidden('The uploader cannot approve their own import');
+    if (isSelf(actor, b.created_by)) throw forbidden('The uploader cannot approve their own import');
   } else requireAbility(actor, def.writeAbility);
   if (b.status === 'committed') return summarise(db, b, true);
-  if (b.error_rows > 0) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);
+  if (opts.skipBad && !b.valid_rows) throw conflict('Every row has a problem; there is nothing to import.');
+  if (b.error_rows > 0 && !opts.skipBad) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);
   const rows = (await db.query('select * from import_rows where batch_id=$1 and ok order by row_no', [batchId])).rows;
   for (const r of rows) {
     const rid = `import:${batchId}:${r.row_no}`;

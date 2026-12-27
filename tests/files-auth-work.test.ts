@@ -219,7 +219,7 @@ describe('diesel rate lookup', () => {
       const r = await reviewDiesel(db, a, pending, 'rejected', 'Rate looks too high');
       expect(r).toMatchObject({ review_status: 'rejected', rejection_reason: 'Rate looks too high', reviewed_by: FIX.emp.finch });
       await expectAppError(reviewDiesel(db, a, pending, 'approved'), 'conflict');
-      await expect(db.query(`update diesel_rates set reviewed_by = submitted_by, review_status='approved' where id=$1`, [pending])).rejects.toThrow(/check constraint/);
+      await expect(db.query(`update diesel_rates set reviewed_by = submitted_by, review_status='approved' where id=$1`, [pending])).rejects.toThrow(/different person/);
     });
   });
   it('rate input is validated', async () => {

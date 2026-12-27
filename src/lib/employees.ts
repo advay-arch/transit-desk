@@ -1,5 +1,5 @@
 import type { Db } from './db';
-import { type Actor, SELECTABLE_ROLES, ROLES, type Role, requireAbility } from './access';
+import { type Actor, ROLES, type Role, requireAbility } from './access';
 import { audit } from './audit';
 import { conflict, invalid, notFound, type FieldErrors } from './errors';
 import { rupeesToPaise } from './money';
@@ -20,12 +20,9 @@ async function validateAccess(db: Db, raw: EmployeeInput, current?: { role: Role
   const e: FieldErrors = {};
   const role = (raw.role ?? current?.role) as Role | undefined;
   if (!role) e.role = 'Required';
-  else if (role === 'administrator') { if (current?.role !== 'administrator') e.role = 'Administrator access is managed separately'; }
-  else if (!SELECTABLE_ROLES.includes(role)) e.role = 'Invalid role';
-  if (current?.role === 'administrator' && raw.role && raw.role !== 'administrator') e.role = 'The Administrator role cannot be changed here';
+  else if (!ROLES.includes(role)) e.role = 'Invalid role';
   const status = raw.status ?? 'active';
   if (!['active', 'inactive'].includes(status)) e.status = 'Choose Active or Inactive';
-  if (status === 'inactive' && (current?.role === 'administrator' || role === 'administrator')) e.status = 'An Administrator cannot be switched off here (so the system is never left without one)';
   let eff: Date | null = null; // null = database clock now()
   if (raw.effective_from) { try { eff = istLocalToUtc(raw.effective_from); } catch { e.effective_from = 'Use IST date and time (YYYY-MM-DDTHH:mm)'; } }
   const clients = raw.assigned_client_ids ?? [];
@@ -168,6 +165,20 @@ export async function inviteEmployee(db: Db, actor: Actor, id: string): Promise<
   await db.query('select auth_issue_token($1,$2,$3,$4)', [id, sha256(token), 'invite', 72 * 60]);
   await audit(db, actor, { entityType: 'employee', entityId: id, action: 'invite' });
   return { token, email: emp.work_email };
+}
+
+/** Removes a person who has never done anything. Anyone with history is refused: block their access instead, so the record of who did what stays readable. */
+export async function deleteEmployee(db: Db, actor: Actor, id: string) {
+  requireAbility(actor, 'employee.manage');
+  if (id === actor.employeeId) throw conflict('You cannot delete yourself');
+  const emp = (await db.query('select code, full_name from employees where id=$1 for update', [id])).rows[0];
+  if (!emp) throw notFound();
+  const history = 'This person has history in the system, so they cannot be deleted. Remove their access instead.';
+  if ((await db.query('select 1 from audit_events where actor_employee_id=$1 limit 1', [id])).rowCount) throw conflict(history);
+  await db.query('savepoint del');
+  try { await db.query('select td_delete_employee($1)', [id]); }
+  catch (err: any) { await db.query('rollback to savepoint del'); if (err.code === '23503') throw conflict(history); throw err; }
+  await audit(db, actor, { entityType: 'employee', entityId: id, action: 'delete', detail: { code: emp.code, name: emp.full_name } });
 }
 
 export { ROLES };

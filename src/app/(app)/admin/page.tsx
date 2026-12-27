@@ -32,7 +32,7 @@ export default async function AdminOverview() {
       { label: 'Imports with problem rows, nothing applied', n: await n(`select count(*) n from import_batches where error_rows>0 and status='previewed' and (master <> 'daily_trips' or created_by = $1 or $2)`, [a.employeeId, true]), href: '/imports?filter=problems' },
       { label: 'Rates waiting for approval', n: await list('rate_line', 'rate_pending'), href: '/masters/rate_line?filter=rate_pending' },
       { label: 'Vendors waiting for placement approval', n: await list('vendor', 'placement_pending'), href: '/masters/vendor?filter=placement_pending' },
-      { label: 'Diesel rates waiting for your review', n: await n(`select count(*) n from diesel_rates where review_status='pending' and submitted_by <> $1`, [a.employeeId]), href: '/fuel?filter=awaiting_me' },
+      { label: 'Diesel rates waiting for your review', n: await n(`select count(*) n from diesel_rates where review_status='pending' and submitted_by <> $1`, ['00000000-0000-0000-0000-000000000000']), href: '/fuel?filter=awaiting_me' },
       { label: 'Vehicles with documents expired or expiring', n: await list('vehicle', 'docs_expiring'), href: '/masters/vehicle?filter=docs_expiring' },
     ];
     const recent = (await db.query(`select at, entity_type, action, reason, e.full_name who from audit_events x left join employees e on e.id=x.actor_employee_id

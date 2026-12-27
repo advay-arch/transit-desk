@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { getBatch } from '@/lib/advances';
 import { formatInr } from '@/lib/money';
 import { formatIst, istDate } from '@/lib/time';
@@ -11,7 +11,7 @@ import { batchStep, paymentAction, paymentReturnAction } from '@/app/actions-p2'
 
 export default async function BatchPage({ params, searchParams }: { params: Promise<{ batch: string }>; searchParams: Promise<{ tab?: string }> }) {
   const { batch: id } = await params; const { tab: wantTab } = await searchParams;
-  const d = await runOrDenied(async (db, a) => ({ ...(await getBatch(db, a, id)), me: a.employeeId, verify: can(a, 'advance.verify'), utr: can(a, 'advance.utr'), names: Object.fromEntries((await db.query('select id, full_name from employees')).rows.map((r) => [r.id, r.full_name])) as Record<string, string> }));
+  const d = await runOrDenied(async (db, a) => ({ ...(await getBatch(db, a, id)), me: isAdmin(a) ? '' : a.employeeId, verify: can(a, 'advance.verify'), utr: can(a, 'advance.utr'), names: Object.fromEntries((await db.query('select id, full_name from employees')).rows.map((r) => [r.id, r.full_name])) as Record<string, string> }));
   if (!d) return <Denied />;
   const b = d.batch; const paidBy = new Map(d.payments.filter((p) => p.status === 'recorded').map((p) => [p.vendor_id, p]));
   const tab = ['overview', 'allocations', 'history', 'all'].includes(wantTab ?? '') ? wantTab! : 'overview'; const on = (k: string) => tab === 'all' || tab === k;

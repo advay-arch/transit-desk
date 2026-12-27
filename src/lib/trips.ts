@@ -1,6 +1,6 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import type { Db } from './db';
-import { type Actor, can, clientInScope, managerInScope, requireAbility, ROLE_LABEL } from './access';
+import { type Actor, can, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner } from './access';
 import { AppError, conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { windowSql, TRIP_UNRESOLVED, type HistoryWindow } from './retention';
@@ -168,7 +168,7 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
     if (opts.id) {
       const t = await load(db, actor, opts.id, true);
       if (!['draft', 'requisition_returned'].includes(t.status)) throw conflict(`A ${STATUS_LABEL[t.status].toLowerCase()} cannot be edited here`);
-      if (t.created_by !== actor.employeeId) throw forbidden('Only the executive who created this requisition can edit it');
+      if (notOwner(actor, t.created_by)) throw forbidden('Only the executive who created this requisition can edit it');
       const out = await apply(db, t.id, cols);
       await ev(db, actor, t.id, 'edited', t.status, t.status);
       return out;
@@ -198,7 +198,7 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
   requireAbility(actor, 'trip.submit');
   const t = await load(db, actor, id, true);
   if (!['draft', 'requisition_returned'].includes(t.status)) throw conflict('This requisition has already been submitted');
-  if (t.created_by !== actor.employeeId) throw forbidden('Only the executive who created this requisition can submit it');
+  if (notOwner(actor, t.created_by)) throw forbidden('Only the executive who created this requisition can submit it');
   await validateForSubmit(db, actor, t, now);
   if (t.missing_reason) return transition(db, actor, t, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, t.missing_reason); // a returned missing trip stays on its own path
   const route = await reviewRoute(db, actor, managerId);
@@ -242,7 +242,7 @@ export async function approveCapException(db: Db, actor: Actor, id: string, reas
   const t = await load(db, actor, id, true);
   if (['issued', 'cancelled'].includes(t.status)) throw conflict('The exception must be approved before the LR is issued');
   if (!reason?.trim()) throw invalid({ reason: 'Give the reason for the exception' });
-  if ([t.created_by, t.requisition_submitted_by, t.trip_submitted_by].includes(actor.employeeId)) throw forbidden('You prepared this trip, so you cannot approve its exception');
+  if ([t.created_by, t.requisition_submitted_by, t.trip_submitted_by].some((id) => isSelf(actor, id))) throw forbidden('You prepared this trip, so you cannot approve its exception');
   const out = await apply(db, t.id, { cap_exception_by: actor.employeeId, cap_exception_at: new Date(), cap_exception_reason: reason.trim() });
   await ev(db, actor, t.id, 'cap_exception_approved', t.status, t.status, reason);
   return out;
@@ -262,7 +262,7 @@ export async function approveFixedAmount(db: Db, actor: Actor, id: string, amoun
 }
 
 function separate(actor: Actor, t: Row) {
-  if ([t.created_by, t.requisition_submitted_by, t.trip_submitted_by].includes(actor.employeeId)) throw forbidden('Maker and reviewer must be different people: you prepared or submitted this trip');
+  if ([t.created_by, t.requisition_submitted_by, t.trip_submitted_by].some((id) => isSelf(actor, id))) throw forbidden('Maker and reviewer must be different people: you prepared or submitted this trip');
 }
 export async function reviewRequisition(db: Db, actor: Actor, id: string, decision: 'approve' | 'return', reason?: string, now = new Date()): Promise<Row> {
   requireAbility(actor, 'trip.review');
@@ -376,7 +376,7 @@ export async function reviewMissingTrip(db: Db, actor: Actor, id: string, decisi
   if (t.status === 'missing_finance_review') {
     requireAbility(actor, 'trip.missing.final');
     separate(actor, t);
-    if (t.requisition_reviewed_by === actor.employeeId) throw forbidden('Finance final approval must be a different person from the Operations Head approval');
+    if (isSelf(actor, t.requisition_reviewed_by)) throw forbidden('Finance final approval must be a different person from the Operations Head approval');
     if (decision === 'return') { if (!o.reason?.trim()) throw invalid({ reason: 'Give a reason for returning' }); return transition(db, actor, t, 'requisition_returned', 'missing_returned', {}, o.reason); }
     await validateForSubmit(db, actor, t, now);
     const q = await buildQuote(db, actor, t, { at: now, rateLineId: o.rateLineId });
@@ -451,7 +451,7 @@ export async function closeTrip(db: Db, actor: Actor, id: string): Promise<Row> 
 export async function cancelDraft(db: Db, actor: Actor, id: string): Promise<Row> {
   requireAbility(actor, 'trip.create');
   const t = await load(db, actor, id, true);
-  if (!['draft', 'requisition_returned'].includes(t.status) || t.created_by !== actor.employeeId) throw forbidden('Only your own draft can be cancelled');
+  if (!['draft', 'requisition_returned'].includes(t.status) || notOwner(actor, t.created_by)) throw forbidden('Only your own draft can be cancelled');
   return transition(db, actor, t, 'cancelled', 'cancelled');
 }
 export { AppError };

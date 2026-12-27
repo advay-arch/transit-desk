@@ -92,14 +92,13 @@ const COUNTS = /(\d+) rows: (\d+) new, (\d+) update, (\d+) unchanged, (\d+) dupl
 async function upload(p: Page, master: string, name: string, bytes: Buffer) {
   await go(p, `/imports?master=${master}`);
   const form = p.locator('form:has(input[type=file])'); await form.locator('select[name=master]').selectOption(master);
-  await form.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: bytes });
-  await form.getByRole('button', { name: 'Preview' }).click();
+  await Promise.all([p.waitForResponse((r) => r.request().method() === 'POST'), form.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: bytes })]);
   const card = p.locator('.card', { has: form }); const msg = card.locator('[role=status], .err').first(); await msg.waitFor();
   const text = (await msg.innerText()).trim(); const m = COUNTS.exec(text);
   const href = (await card.locator('a[href^="/imports/"]').first().getAttribute('href').catch(() => null)) ?? '';
   return { text, total: m ? +m[1] : 0, created: m ? +m[2] : 0, updated: m ? +m[3] : 0, unchanged: m ? +m[4] : 0, duplicate: m ? +m[5] : 0, blocked: m ? +m[6] : 0, batchId: href.split('/').pop() ?? '', replay: /already uploaded/.test(text), card };
 }
-async function commitPanel(p: Page, card: ReturnType<Page['locator']>) { await card.getByRole('button', { name: 'Commit import' }).click(); await card.getByText(/Imported \d+ new|Already committed/).waitFor(); return (await card.getByText(/Imported \d+ new|Already committed/).innerText()).trim(); }
+async function commitPanel(p: Page, card: ReturnType<Page['locator']>) { await card.getByRole('button', { name: /^Import \d/ }).click(); await card.getByText(/Imported \d+ new|Already committed/).waitFor(); return (await card.getByText(/Imported \d+ new|Already committed/).innerText()).trim(); }
 async function approveBatch(p: Page, batchId: string) {
   await go(p, `/imports/${batchId}`); await actStay(p, 'Approve and apply import');
   await go(p, `/imports/${batchId}`); assert(/committed/.test(await body(p)), 'batch is not committed after approval');
@@ -195,12 +194,12 @@ async function chain(id: string, lr: string) {
   await go(finch, '/bank?tab=batches'); { const bl = finch.locator('main table').last().locator('tbody tr').first().locator('a').first(); await Promise.all([finch.waitForURL(/\/bank\/[0-9a-f-]{36}$/), bl.click()]); await finch.locator('main h2').first().waitFor(); }
   const burl = finch.url().replace(BASE, ''); const bid = burl.split('/').pop()!;
   await go(casey, burl); await act(casey, 'Approve batch');
-  assert((await asha.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await ines.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await omar.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403, 'a role without bank.download got the file');
+  assert((await ines.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await omar.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403, 'a role without bank.download got the file');
   { const dl = await casey.request.get(`${BASE}/api/bank/${bid}/download`); assert(dl.status() === 200 && /NOT FOR BANK UPLOAD/.test(await dl.text()), 'the Finance download failed'); }
   await go(finch, '/bank'); { const row = finch.locator('main table tbody tr', { hasText: stNo }).filter({ hasText: 'Awaiting payment' }); assert(await row.count() === 1 && await row.locator(`a[href="${stUrl}"]`).count() === 1, 'a generated file is not shown as awaiting payment with a link to record it'); }
   await go(finch, burl); assert(/File generated/.test(await body(finch)) && money(await finch.locator('main .stats div', { hasText: 'Payment recorded' }).locator('strong').innerText()) === 0, 'generating the file already looks like a payment');
   for (const p of [omar, hari, ines]) { await p.goto('/bank', { waitUntil: 'domcontentloaded' }); assert(!(await p.locator('main table').count()) && !/Needs attention|Payable lines/.test(await p.locator('main').innerText()), 'a role without bank access saw the Bank page'); }
-  await go(asha, '/bank'); assert(!(await btn(asha, 'Prepare batch for approval').count()) && !/\b\d{9,18}\b/.test(await body(asha)), 'Admin was offered batch preparation or saw a full account number');
+  await go(asha, '/bank'); assert(!/\b\d{9,18}\b/.test(await body(asha)), 'Admin saw a full account number');
   await go(finch, stUrl);
   const full = /full: ([\d.]+)/.exec(await finch.locator('form:has([name=utr])').first().innerText())![1]; const netUtr = `CHNNET${U()}`;
   await act(finch, 'Record non-GST payment', { utr: netUtr, paid_on: day(0), amount: full });
@@ -262,7 +261,7 @@ async function chain(id: string, lr: string) {
 // ---------- queue evidence ----------
 const TRACE: any[] = [];
 async function inWork(p: Page, who: string, id: string, step: string, next: string) {
-  await go(p, '/work');
+  await go(p, '/approvals');
   const cards = await p.locator('main a.workcard').evaluateAll((els) => els.map((a) => ({ href: a.getAttribute('href')!, label: (a.querySelectorAll('span')[0]?.textContent ?? '').trim(), n: Number(a.querySelector('strong')?.textContent) })));
   for (const c of cards.filter((x) => x.n > 0)) {
     await p.goto(c.href, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor();
@@ -305,7 +304,7 @@ async function main() {
     });
     EV.staff = ids;
     const [omar, north, hari, finch, casey, ines] = [await as('omar'), await as('north'), await as('hari'), await as('finch'), await as('casey'), await as('ines')];
-    await step('G1 each employee landed in their own work queue', async () => { for (const [n, p] of [['omar', omar], ['north', north], ['hari', hari], ['finch', finch], ['casey', casey], ['ines', ines]] as const) { await go(p, '/'); assert(/^Work$/.test((await p.locator('main h2').first().innerText()).trim()), `${n} did not land in Work`); assert(await p.locator('nav a[href="/admin"]').count() === 0, `${n} sees Admin`); } });
+    await step('G1 each employee landed in their own work queue', async () => { for (const [n, p] of [['omar', omar], ['north', north], ['hari', hari], ['finch', finch], ['casey', casey], ['ines', ines]] as const) { await go(p, '/'); assert(/^Dashboard$/.test((await p.locator('main h2').first().innerText()).trim()), `${n} did not land on the Dashboard`); await go(p, '/approvals'); assert(/^Approvals$/.test((await p.locator('main h2').first().innerText()).trim()), `${n} cannot open Approvals`); assert(await p.locator('nav a[href="/admin"]').count() === 0, `${n} sees Admin`); } });
     if (process.env.ACCEPT_STOP === 'g1') { EV.stoppedAfter = 'g1 (Admin sign-in and employee onboarding only)'; EV.passed = true; return; }
     // settings through the normal screens (no importer exists for them)
     await step('Settings: set through the Settings screen', async () => {
@@ -362,8 +361,8 @@ async function main() {
     await step('G2 daily CSV: a mixed-validity file is blocked as a whole, names row and column, and nothing is created', async () => {
       const mixed = fileOf(dh, [goodRow('A'), goodRow('X', { vehicle_no: 'XX00ZZ9999' })]);
       const up = await upload(omar, 'daily_trips', 'daily-mixed.csv', mixed);
-      assert(up.created === 1 && up.blocked === 1 && /imports nothing/.test(up.text), `mixed preview: ${up.text}`);
-      assert(await up.card.getByRole('button', { name: 'Commit import' }).isDisabled().catch(() => true), 'a file with a blocked row can be committed');
+      assert(up.created === 1 && up.blocked === 1, `mixed preview: ${up.text}`);
+      assert((await up.card.getByRole('button', { name: /^Import \d/ }).count()) === 0, 'a file with a blocked row can be committed without saying so');
       await go(omar, `/imports/${up.batchId}`); const t = await body(omar); assert(/blocked/.test(t) && /vehicle/i.test(t) && /Row mapping/.test(t), `the batch page does not name the blocked row and column: ${t.slice(0, 300)}`);
       assert(await dbCount(`select count(*)::int n from trips where hard_lr_ref like $1`, [`ACC-${RUN}-%`]) === 0, 'a blocked file created trips');
       EV.mixedFile = { file: 'daily-mixed.csv', preview: up.text, batchId: up.batchId, outcome: 'whole file blocked, no trips created; the uploader must fix the row and upload again' };

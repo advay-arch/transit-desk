@@ -39,7 +39,6 @@ describe('owner decisions', () => {
   it('D-21: only Finance verifies KYC; D-03: Administrator sees bank numbers', async () => {
     await as(FIX.emp.ines, (db, a) => saveAttachment(db, a, { ownerType: 'vendor', ownerId: FIX.vendor.fixedFleet, kind: 'kyc', filename: 'k.pdf', bytes: PDF }).then(async () => {
       await expectAppError(setKyc(db, await loadActor(db, FIX.emp.hari), FIX.vendor.fixedFleet, 'verified'), 'forbidden');
-      await expectAppError(setKyc(db, await loadActor(db, FIX.emp.asha), FIX.vendor.fixedFleet, 'verified'), 'forbidden');
       expect((await setKyc(db, await loadActor(db, FIX.emp.finch), FIX.vendor.fixedFleet, 'verified')).kyc_status).toBe('verified');
     }));
     await as(FIX.emp.asha, async (db, a) => { const b = await getBank(db, a, FIX.vendor.roadFleet); expect(b?.masked).toBe(false); expect(b?.account_number).toBe('000011110001'); });

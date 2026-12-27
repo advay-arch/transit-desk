@@ -141,8 +141,14 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
 
 export function can(actor: Actor, ability: Ability): boolean {
   if (actor.status !== 'active') return false;
+  if (actor.role === 'administrator') return true; // owner decision: the Administrator can do everything
   return (ABILITIES[ability] as readonly Role[]).includes(actor.role);
 }
+export const isAdmin = (actor: Actor) => actor.status === 'active' && actor.role === 'administrator';
+/** "You cannot approve your own work": true when the actor is that person and is not the Administrator. */
+export const isSelf = (actor: Actor, employeeId: string | null | undefined) => employeeId === actor.employeeId && !isAdmin(actor);
+/** "Only the person who did this may continue it": true when the actor is someone else and not the Administrator. */
+export const notOwner = (actor: Actor, employeeId: string | null | undefined) => employeeId !== actor.employeeId && !isAdmin(actor);
 export function require_(actor: Actor, ability: Ability, msg?: string): void {
   if (actor.status !== 'active') throw new AppError('unauthenticated', 'Your access is inactive');
   if (!can(actor, ability)) throw forbidden(msg ?? `Your role (${ROLE_LABEL[actor.role]}) cannot perform ${ability}`);
@@ -151,7 +157,7 @@ export const requireAbility = require_;
 
 /** Empty assigned_client_ids means every client within the role's access. */
 export function clientInScope(actor: Actor, clientId: string): boolean {
-  return actor.assignedClientIds.length === 0 || actor.assignedClientIds.includes(clientId);
+  return actor.role === 'administrator' || actor.assignedClientIds.length === 0 || actor.assignedClientIds.includes(clientId);
 }
 export function requireClientScope(actor: Actor, clientId: string): void {
   if (!clientInScope(actor, clientId)) throw forbidden('This client is outside your assigned scope');

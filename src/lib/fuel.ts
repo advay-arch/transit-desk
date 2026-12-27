@@ -1,5 +1,5 @@
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, requireAbility, isSelf } from './access';
 import { audit } from './audit';
 import { conflict, invalid, notFound, type FieldErrors } from './errors';
 import { rupeesToPaise } from './money';
@@ -33,7 +33,7 @@ export async function reviewDiesel(db: Db, actor: Actor, id: string, decision: '
   requireAbility(actor, 'diesel.review');
   const cur = (await db.query('select * from diesel_rates where id=$1 for update', [id])).rows[0];
   if (!cur) throw notFound();
-  if (cur.submitted_by === actor.employeeId) throw invalid({ reviewer: 'The submitter cannot review their own diesel rate' });
+  if (isSelf(actor, cur.submitted_by)) throw invalid({ reviewer: 'The submitter cannot review their own diesel rate' });
   if (cur.review_status !== 'pending') throw conflict(`Rate is already ${cur.review_status}`);
   if (decision === 'rejected' && !reason?.trim()) throw invalid({ reason: 'A reason is required to reject' });
   const r = await db.query(`update diesel_rates set review_status=$2, reviewed_by=$3, reviewed_at=now(), rejection_reason=$4, revision=revision+1 where id=$1 returning *`,

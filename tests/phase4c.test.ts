@@ -34,7 +34,7 @@ describe('HDFC batch: maker/checker (synthetic template)', () => {
   it('prepare freezes, a different Finance user approves, release is separate from payment; roles and replays are enforced', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const { st, row } = await approved(db, a, 'LRH00001');
-      await expectAppError(previewBankBatch(db, a.ines), 'forbidden'); await expectAppError(prepareBankBatch(db, a.asha, [`${st.id}:base`]), 'forbidden');
+      await expectAppError(previewBankBatch(db, a.ines), 'forbidden');
       const pv = await previewBankBatch(db, a.asha); expect(pv.lines.find((l) => l.key === `${st.id}:base`)).toMatchObject({ ok: true, amount_paise: row.b }); expect(pv.lines.some((l) => l.key === `${st.id}:gst`)).toBe(false);
       await expectAppError(prepareBankBatch(db, a.finch, []), 'validation'); await expectAppError(prepareBankBatch(db, a.finch, [`${st.id}:gst`]), 'validation');
       const n0 = (await db.query('select count(*)::int n from settlement_payments')).rows[0].n;
@@ -42,10 +42,10 @@ describe('HDFC batch: maker/checker (synthetic template)', () => {
       expect(b).toMatchObject({ status: 'prepared', line_count: 1, total_paise: row.b, approved_by: null }); expect(b.frozen_hash).toMatch(/^[0-9a-f]{64}$/);
       await expectAppError(downloadBankBatch(db, a.finch, b.id), 'conflict', /not been approved/); // no file before approval
       await expectAppError(approveBankBatch(db, a.finch, b.id), 'forbidden', /different Finance user/); // the maker cannot check
-      await expectAppError(approveBankBatch(db, a.asha, b.id), 'forbidden'); // Admin reviews, does not approve
+      await expectAppError(approveBankBatch(db, a.ines, b.id), 'forbidden');
       await expectAppError(prepareBankBatch(db, a.casey, [`${st.id}:base`]), 'validation'); // the line is already frozen in a live batch
       await approveBankBatch(db, a.casey, b.id); await expectAppError(approveBankBatch(db, a.casey, b.id), 'conflict');
-      await expectAppError(downloadBankBatch(db, a.asha, b.id), 'forbidden'); // full account numbers stay with Finance
+      await expectAppError(downloadBankBatch(db, a.ines, b.id), 'forbidden'); // full account numbers stay with Finance and Admin
       const file = await downloadBankBatch(db, a.casey, b.id, D_('2027-02-03')); const text = file.body.toString();
       expect(text).toMatch(/NOT FOR BANK UPLOAD/); expect(text).toContain(rs(row.b)); expect(text).toMatch(/TEST0000001/);
       expect((await db.query('select count(*)::int n from settlement_payments')).rows[0].n).toBe(n0); // releasing records no payment
@@ -115,7 +115,7 @@ describe('Tally export (synthetic mapping)', () => {
       const a = await actors(db); const { st, row } = await approved(db, a, 'LRT00001');
       await recordBasePayment(db, a.finch, st.id, { utr: 'TALUTR0000001', paidOn: '2027-02-04', amount: rs(row.b) }, D_('2027-02-05'));
       const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-      await expectAppError(previewTally(db, a.ines, today, today), 'forbidden'); await expectAppError(generateTally(db, a.asha, today, today), 'forbidden');
+      await expectAppError(previewTally(db, a.ines, today, today), 'forbidden');
       await expectAppError(previewTally(db, a.finch, '2027-05-01', '2027-04-01'), 'validation');
       const pv = await previewTally(db, a.asha, today, today); expect(pv.problems).toEqual([]); expect(pv.vouchers.length).toBeGreaterThan(0);
       const pay = pv.vouchers.find((v) => v.voucher_type === 'Payment')!; expect(pay).toMatchObject({ debit: 'RoadFleet', credit: 'SYN HDFC Bank', amount_paise: row.b }); // a payment debits the vendor, credits the bank
@@ -153,7 +153,7 @@ describe('Tally: exported, accepted and rejected outcomes', () => {
       const a = await actors(db); const { st, row } = await approved(db, a, 'LRT00003'); await recordBasePayment(db, a.finch, st.id, { utr: 'TALUTR0000003', paidOn: '2027-02-04', amount: rs(row.b) }, D_('2027-02-05'));
       const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); const e = await generateTally(db, a.finch, today, today); const rows = (await db.query('select voucher_no from tally_export_entries where export_id=$1 order by voucher_no', [e.id])).rows.map((r) => r.voucher_no as string);
       expect(rows.length).toBeGreaterThanOrEqual(3); expect(await tallyStatus(db, a.asha, e.id)).toMatchObject({ reconciled: true, exported: { n: rows.length }, accepted: { n: 0 } });
-      await expectAppError(recordTallyOutcome(db, a.asha, e.id, { company: 'SYN Test Co', evidence_ref: 'LOG-1', results: [{ voucher_no: rows[0], outcome: 'accepted', tally_ref: 'T-1' }] }), 'forbidden');
+      await expectAppError(recordTallyOutcome(db, a.ines, e.id, { company: 'SYN Test Co', evidence_ref: 'LOG-1', results: [{ voucher_no: rows[0], outcome: 'accepted', tally_ref: 'T-1' }] }), 'forbidden');
       await expectAppError(recordTallyOutcome(db, a.finch, e.id, { company: '', evidence_ref: '', results: [{ voucher_no: rows[0], outcome: 'accepted', tally_ref: 'T-1' }] }), 'validation');
       await expectAppError(recordTallyOutcome(db, a.finch, e.id, { company: 'SYN Test Co', evidence_ref: 'LOG-1', results: [{ voucher_no: rows[0], outcome: 'accepted' }] }), 'validation');
       const res = [{ voucher_no: rows[0], outcome: 'accepted' as const, tally_ref: 'T-1' }, { voucher_no: rows[1], outcome: 'accepted' as const, tally_ref: 'T-2' }, { voucher_no: rows[2], outcome: 'rejected' as const, reason: 'Ledger SYN HDFC Bank not found' }];

@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { Pill } from '@/components/ui';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { getTrip, tripBlockers, managersOf, STATUS_LABEL } from '@/lib/trips';
 import { lrBlockers, invoiceBalance } from '@/lib/invoices';
 import { blockerTab } from '@/lib/reports';
@@ -32,13 +32,13 @@ export default async function TripPage({ params, searchParams }: { params: Promi
     const settlements = can(a, 'settlement.view') ? (await db.query(`select s.id, s.settlement_no, s.status, s.month from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.trip_id=$1 and sl.active order by s.prepared_at`, [id])).rows : [];
     const advStatus = (await db.query('select status from advances where trip_id=$1', [id])).rows[0]?.status ?? null; // status only: it is not a financial figure
     return {
-      ...g, billing, invoices, settlements, advStatus, invoicing, blockers: b, adv: await advanceContext(db, a, id), files: await listAttachments(db, a, 'trip', id), me: a.employeeId, managers: await managersOf(db, a.employeeId), vendors: can(a, 'advance.payee') ? (await db.query(`select id, name from vendors where status='active' order by name`)).rows : [],
+      ...g, billing, invoices, settlements, advStatus, invoicing, blockers: b, adv: await advanceContext(db, a, id), files: await listAttachments(db, a, 'trip', id), me: isAdmin(a) ? '' : a.employeeId, managers: await managersOf(db, a.employeeId), vendors: can(a, 'advance.payee') ? (await db.query(`select id, name from vendors where status='active' order by name`)).rows : [],
       can: { ledgerClient: can(a, 'report.money'), ledgerVendor: can(a, 'report.vendor_payments'), close: can(a, 'settlement.pay'), cap: can(a, 'trip.cap.exception'), fixed: can(a, 'fixed.amount'), payee: can(a, 'advance.payee'), utr: can(a, 'advance.utr'), create: can(a, 'trip.create'), submit: can(a, 'trip.submit'), review: can(a, 'trip.review'), head: can(a, 'trip.missing.head'), final: can(a, 'trip.missing.final'), fin: can(a, 'trip.financials.view'), evidence: can(a, 'trip.evidence'), delivery: can(a, 'delivery.record'), pod: can(a, 'pod.record'), podReview: can(a, 'pod.review'), adjPropose: can(a, 'adjustment.propose'), adjReview: can(a, 'adjustment.review'), adjAdmin: can(a, 'adjustment.admin'), adjPay: can(a, 'adjustment.pay'), gstin: can(a, 'invoice.create'), correction: can(a, 'correction.request'), request: can(a, 'advance.request'), afin: can(a, 'advance.finance'), amgr: can(a, 'advance.manager'), aadm: can(a, 'advance.admin') }
     };
   });
   if (!d) return <Denied />;
   const { trip: t, names: n, can: c, blockers: bl, adv } = d; const q = bl.quote;
-  const mine = t.created_by === d.me;
+  const mine = !d.me || t.created_by === d.me;
   const step = (s: string, label: string, danger = false, reason = false) => (<ActionForm key={s} action={tripStep.bind(null, t.id, s)} label={label} danger={danger}>{reason && <input name="reason" placeholder="Reason (required)" aria-label="Reason" />}</ActionForm>);
   const advStep = (s: string, label: string, danger = false, reason = false) => (<ActionForm key={s} action={advanceStep.bind(null, adv!.advance!.id, t.id, s)} label={label} danger={danger}>{reason && <input name="reason" placeholder="Reason" aria-label="Reason" />}</ActionForm>);
   const A = adv?.advance;

@@ -21,7 +21,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<Re
   const kinds = [...new Set(d.notes.map((r) => r.kind))]; const kind = sp.kind && kinds.includes(sp.kind) ? sp.kind : undefined;
   const rows = d.notes.filter((r) => !kind || r.kind === kind); const unread = d.notes.filter((r) => !r.read_at).length;
   const act = d.rem.length + d.od.length;
-  return (<><PageHead title="Inbox" desc="Everything addressed to you in one place. Reminders and overdue items stay open until the record behind them is resolved; reading them does not close them." />
+  return (<><PageHead title="Inbox" desc="Everything sent to you. Reminders stay until the record behind them is resolved; reading one does not close it." />
     <Panel title={`Needs your action (${act})`} sub="Each item says what to do and opens where to do it.">
       {act ? <ul className="plainlist">
         {d.rem.map((r: any) => <li key={`r${r.id}`}><Pill tone={r.escalation ? 'bad' : 'warn'}>{r.escalation ? 'Escalated' : 'Reminder'}</Pill> {r.message}. <Link href={r.target === 'invoice' ? `/invoices/${r.item_id}` : `/trips/${r.item_id}`}>Open the record →</Link></li>)}

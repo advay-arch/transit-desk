@@ -3,7 +3,7 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import { createHash } from 'node:crypto';
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, requireAbility, isSelf } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { effectiveSettings } from './workflow';
@@ -173,7 +173,7 @@ export async function approveSettlement(db: Db, actor: Actor, id: string, o: { b
   if (!st) throw notFound('Settlement not found');
   if (st.status === 'approved') throw conflict('This settlement is already approved');
   if (st.status !== 'prepared') throw conflict('This settlement was cancelled');
-  if (st.prepared_by === actor.employeeId) throw forbidden('A different person must approve a settlement you prepared');
+  if (isSelf(actor, st.prepared_by)) throw forbidden('A different person must approve a settlement you prepared');
   for (const l of (await db.query('select sl.trip_id, t.lr_no from settlement_lrs sl join trips t on t.id=sl.trip_id where sl.settlement_id=$1 and sl.active order by t.lr_no', [id])).rows) { // a stale preview cannot release payment
     const why = await invoiceBlocker(db, l.trip_id);
     if (why) throw conflict(`${l.lr_no} can no longer be settled: ${why}. Cancel this settlement and prepare it again.`);

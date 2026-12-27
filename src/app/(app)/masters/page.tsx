@@ -20,7 +20,7 @@ export default async function MastersHome() {
     for (const g of GROUPS) for (const i of g.items) cards.set(i.entity, { n: (await listRecords(db, a, i.entity, { limit: 1 })).total, write: canWrite(a, i.entity), flagged: i.flag ? (await listRecords(db, a, i.entity, { filter: i.flag.filter, limit: 1 })).total : 0 });
     return { cards, noRate: (await clientsWithoutCurrentRate(db, a)).length };
   });
-  return (<><PageHead title="Masters" desc="Grouped by the work they support. Load parents before dependants; a card's number is the length of the list it opens." />
+  return (<><PageHead title="Masters" desc="Set up in this order: parents first, then what depends on them. Each card shows how many records it opens." />
     {GROUPS.map((g) => <Panel key={g.title} title={g.title} sub={g.sub}>
       <ul className="workcards">{g.items.map((i) => { const c = d.cards.get(i.entity)!; return <li key={i.entity}><Link href={`/masters/${i.entity}`} className="workcard"><strong>{c.n}</strong><span>{MASTERS[i.entity].plural}{c.n === 0 && <> <Pill tone="warn">none yet</Pill></>}</span><span className="go">{c.write ? 'Create and edit' : 'View only'} →</span></Link></li>; })}</ul>
       <div className="scrollx"><table className="stacked"><thead><tr><th>Master</th><th>Needs</th><th>Needs attention</th><th>Bulk entry</th></tr></thead><tbody>

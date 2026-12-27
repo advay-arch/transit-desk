@@ -16,7 +16,7 @@ export default async function Readings({ searchParams }: { searchParams: Promise
     record: can(a, 'reading.record'),
   }));
   if (!d) return <Denied />;
-  return (<><PageHead title="Fixed vehicle readings" desc="Opening and closing readings with private proof." />
+  return (<><PageHead title="Fixed vehicle kms" desc="Opening and closing kilometre readings for fixed vehicles, each with a photo as proof." />
     <p className="muted">One reading per fixed vehicle and date, with opening and closing odometer photos. Kilometres are derived. A correction keeps the earlier entry in history.</p>
     <form className="toolbar" action="/fleet/readings"><select name="vehicle" defaultValue={sp.vehicle ?? ''} aria-label="Vehicle"><option value="">All fixed vehicles</option>{d.vehicles.map((v) => <option key={v.id} value={v.id}>{v.number}</option>)}</select>
       <input type="date" name="from" defaultValue={sp.from} aria-label="From" /><input type="date" name="to" defaultValue={sp.to} aria-label="To" />

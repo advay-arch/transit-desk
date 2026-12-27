@@ -3,7 +3,7 @@
 // None of these records a payment or calls a bank: Finance still records each payment with its UTR (settlement payments, advance sheet payments).
 import { createHash } from 'node:crypto';
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, requireAbility, isSelf, notOwner } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { decryptText } from './crypto';
@@ -130,7 +130,7 @@ export async function approveBankBatch(db: Db, actor: Actor, id: string) {
   requireAbility(actor, 'bank.approve');
   const b = (await db.query('select * from bank_batches where id=$1 for update', [id])).rows[0]; if (!b) throw notFound('Batch not found');
   if (b.status !== 'prepared') throw conflict(`This batch is ${b.status}, not awaiting approval`);
-  if (b.prepared_by === actor.employeeId) throw forbidden('A different Finance user must approve a batch you prepared');
+  if (isSelf(actor, b.prepared_by)) throw forbidden('A different Finance user must approve a batch you prepared');
   const problems = await revalidate(db, actor, b); if (problems.length) throw conflict(`Not approved: ${problems.slice(0, 3).join('; ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''}`);
   await db.query(`update bank_batches set status='approved', approved_by=$2, approved_at=now() where id=$1`, [id, actor.employeeId]);
   await audit(db, actor, { entityType: 'bank_batch', entityId: id, action: 'approve', detail: { batch_no: b.batch_no, frozen_hash: b.frozen_hash } });
@@ -220,7 +220,7 @@ export async function bankAttention(db: Db, actor: Actor, can: (ability: string)
   }
   const batches = (await db.query(`select id, batch_no, status, prepared_by from bank_batches where status in ('prepared','approved','released') order by prepared_at`)).rows;
   for (const b of batches) {
-    if (b.status === 'prepared' && can('bank.approve') && b.prepared_by !== actor.employeeId) out.push({ kind: 'approval', ref: b.batch_no, who: 'Batch', reason: 'Prepared by another Finance user; waiting for your approval', amount_paise: null, href: `/bank/${b.id}`, fix: 'Review and approve' });
+    if (b.status === 'prepared' && can('bank.approve') && notOwner(actor, b.prepared_by)) out.push({ kind: 'approval', ref: b.batch_no, who: 'Batch', reason: 'Prepared by another Finance user; waiting for your approval', amount_paise: null, href: `/bank/${b.id}`, fix: 'Review and approve' });
     if (b.status !== 'released') continue;
     for (const r of (await reconcileBatch(db, actor, b.id)).rows) {
       if (r.state === 'paid') continue;

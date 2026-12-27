@@ -17,7 +17,7 @@ export default async function Archive() {
   if (!d) return <Denied />;
   const rep = (id: string) => d.reports.find((x: any) => x.id === id)?.r;
   return (<>
-    <PageHead title="Archive the financial year" desc="Package the outgoing year on this company's own storage. Finance verifies the archive and backup; the Administrator approves removal. Removal itself is disabled: only a dry run is available." />
+    <PageHead title="Archive the financial year" desc="Save the finished year before 1 April. Finance checks the archive and backup, then the Administrator approves. Nothing is deleted yet: this screen only shows what would be removed." />
     <Panel title="How long records stay online" sub="Default view is the last 15 months; the online window is three financial years. Older records are found here, not deleted from view.">
       <ol className="steps"><li>Records from the last 15 months show in normal lists and reports.</li><li>Up to three financial years stay searchable online.</li><li>An older year is packaged below, verified against a company-local backup, and then retrieved from the archive or the backup: one LR or one ledger at a time, inside your own client scope.</li><li>Unresolved invoices and settlements stay online with their original FY (below).</li></ol>
       <p className="muted">Real removal is disabled in this build. Approving removal and the dry run only show what would be removed.</p></Panel>

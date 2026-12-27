@@ -10,7 +10,7 @@ DB=transit_desk_clean; [ "$MODE" = upgrade ] && DB=transit_desk_upgrade
 STORE=".storage-$MODE"
 export DATABASE_URL="postgres://td_app:td_app_local@localhost:$PGP/$DB" DATABASE_OWNER_URL="postgres://td_owner@localhost:$PGP/$DB" STORAGE_DIR="$STORE"
 export BANK_ENC_KEY="$(printf '44%.0s' $(seq 32))" APP_SECRET="clean-secret-clean-secret-clean-secret-1" SMOKE_BASE="http://localhost:$PORT" ADMIN_EMAIL="$ADMIN"
-export SHOW_DEV_LINKS=false SIGNIN_PASSWORD=false SIGNIN_GOOGLE=false SMTP_HOST= MAIL_ADAPTER= # .env.local must not switch shortcuts on
+export SHOW_DEV_LINKS=false SIGNIN_PASSWORD=false SIGNIN_GOOGLE=false SMTP_HOST= SMTP_USER= SMTP_PASS= S3_ENDPOINT= MAIL_ADAPTER= # .env.local must not switch shortcuts on
 bash scripts/pg-local.sh start >/dev/null
 mk() { psql -h localhost -p "$PGP" -U td_owner -d postgres -tAc "select 1 from pg_database where datname='$1'" | grep -q 1 || psql -h localhost -p "$PGP" -U td_owner -d postgres -c "create database $1" >/dev/null; }
 mk "$DB"; rm -rf "$STORE"

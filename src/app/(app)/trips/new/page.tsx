@@ -8,6 +8,7 @@ import { tripFormAction } from '@/app/actions-p2';
 import { getTrip } from '@/lib/trips';
 import { forbidden } from '@/lib/errors';
 import { podRevenueHold, holdMessage } from '@/lib/podhold';
+import { PageHead } from '@/components/ui';
 
 export default async function NewTrip({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
   const { id } = await searchParams;
@@ -35,8 +36,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
   }
   const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {} }]));
-  return (<><h2>{d.t ? 'Edit requisition' : 'New requisition'}</h2>
-    <p className="muted">Save a draft any time. Submitting checks the vehicle, vendor and your client’s required fields; the final trip number and LR are issued only after review.</p>
+  return (<><PageHead title={d.t ? 'Edit requisition' : 'New requisition'} desc="Ask for a trip. Save a draft any time and finish later. When you submit, your manager reviews it; the trip number and LR are issued only after approval." />
     {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} You can still work on existing requisitions and trips.</div>}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}
       options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name })), vehicles: d.vehicles, routes: d.routes, places: d.places, drivers: d.drivers }}

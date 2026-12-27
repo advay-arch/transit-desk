@@ -1,6 +1,6 @@
 // Phase 3: delivery milestone, POD (soft/hard), final-settlement eligibility, restricted corrections.
 import type { Db } from './db';
-import { type Actor, can, requireAbility } from './access';
+import { type Actor, can, requireAbility, isSelf } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { effectiveSettings } from './workflow';
@@ -101,7 +101,7 @@ export async function clearException(db: Db, actor: Actor, tripId: string, reaso
   const d = (await db.query('select * from deliveries where trip_id=$1 for update', [tripId])).rows[0];
   if (!d || (d.outcome === 'delivered' && !d.exception_kind)) throw conflict('This LR has no delivery exception');
   if (d.outcome === 'failed') throw conflict('A failed delivery cannot be billed');
-  if (d.recorded_by === actor.employeeId) throw forbidden('A different person must clear a delivery exception you recorded');
+  if (isSelf(actor, d.recorded_by)) throw forbidden('A different person must clear a delivery exception you recorded');
   if (!reason.trim()) throw invalid({ reason: 'Give the reason the exception is cleared' });
   await db.query(`update deliveries set exception_cleared_by=$2, exception_cleared_reason=$3, exception_cleared_at=now(), revision=revision+1, updated_at=now() where id=$1`, [d.id, actor.employeeId, reason.trim()]);
   await ev(db, actor, 'trip', t.id, 'delivery_exception_cleared', { reason: reason.trim() });
@@ -214,7 +214,7 @@ export async function decideCorrection(db: Db, actor: Actor, id: string, decisio
   if (!c) throw notFound('Correction not found');
   const t = await issuedTrip(db, actor, c.trip_id, true);
   if (c.status !== 'pending') throw conflict('This correction is already decided');
-  if (c.requested_by === actor.employeeId) throw forbidden('A different person must decide your correction request');
+  if (isSelf(actor, c.requested_by)) throw forbidden('A different person must decide your correction request');
   if (decision === 'reject' && !reason.trim()) throw invalid({ reason: 'Give the reason' });
   if (decision === 'approve') {
     if ((await db.query('select 1 from settlement_lrs where trip_id=$1 and active', [c.trip_id])).rowCount) throw conflict('This LR is in a vendor settlement; cancel the prepared settlement first (an approved one is frozen)');

@@ -1,5 +1,5 @@
 import type { Db } from './db';
-import { type Actor, clientInScope, requireAbility } from './access';
+import { type Actor, clientInScope, requireAbility, isSelf } from './access';
 import { forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { istDate } from './time';
@@ -71,7 +71,7 @@ export async function approveRate(db: Db, actor: Actor, id: string, decision: 'a
   requireAbility(actor, 'rate.approve');
   const r = (await db.query('select * from rate_lines where id=$1 for update', [id])).rows[0];
   if (!r) throw notFound();
-  if (r.created_by === actor.employeeId || r.updated_by === actor.employeeId) throw forbidden('A rate line must be approved by someone other than the person who keyed or last changed it');
+  if (isSelf(actor, r.created_by) || isSelf(actor, r.updated_by)) throw forbidden('A rate line must be approved by someone other than the person who keyed or last changed it');
   if (r.approval_status !== 'pending') throw invalid({ approval: `Rate line is already ${r.approval_status}` });
   if (decision === 'rejected' && !note?.trim()) throw invalid({ reason: 'A reason is required to reject' });
   const u = (await db.query(`update rate_lines set approval_status=$2, approved_by=$3, approved_at=now(), approval_note=$4 where id=$1 returning *`, [id, decision, actor.employeeId, note?.trim() || null])).rows[0];

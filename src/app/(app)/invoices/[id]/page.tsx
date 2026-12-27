@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { CHANNELS, INVOICE_LABEL, getInvoice } from '@/lib/invoices';
 import { formatInr } from '@/lib/money';
 import { istDate } from '@/lib/time';
@@ -11,7 +11,7 @@ import { invoiceStepAction, invoiceSubmitAction, clientDateAction, noteProposeAc
 
 export default async function InvoicePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string }> }) {
   const { id } = await params; const { tab: wantTab } = await searchParams;
-  const d = await runOrDenied(async (db, a) => ({ ...(await getInvoice(db, a, id)), ledger: (await db.query(`select amount_paise::text amt, posted_at from ledger_entries where source_key=$1`, [`inv:${id}`])).rows[0] ?? null, ledgerNet: BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text s from ledger_entries where invoice_id=$1`, [id])).rows[0].s), me: a.employeeId, c: { record: can(a, 'receipt.record'), note: can(a, 'note.propose'), noteReview: can(a, 'note.review'), follow: can(a, 'followup.write') } }));
+  const d = await runOrDenied(async (db, a) => ({ ...(await getInvoice(db, a, id)), ledger: (await db.query(`select amount_paise::text amt, posted_at from ledger_entries where source_key=$1`, [`inv:${id}`])).rows[0] ?? null, ledgerNet: BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text s from ledger_entries where invoice_id=$1`, [id])).rows[0].s), me: isAdmin(a) ? '' : a.employeeId, c: { record: can(a, 'receipt.record'), note: can(a, 'note.propose'), noteReview: can(a, 'note.review'), follow: can(a, 'followup.write') } }));
   if (!d) return <Denied />;
   const i = d.invoice, b = d.balance, today = istDate(new Date());
   const nm = (u?: string | null) => (u ? d.names[u] ?? '—' : '—');

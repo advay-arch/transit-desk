@@ -4,7 +4,7 @@ import { audit, idempotent } from '../audit';
 import { conflict, invalid, notFound } from '../errors';
 import { decryptText, encryptText, maskAccount, sha256 } from '../crypto';
 import { masterDef, parseInput } from './registry';
-import { loadRow, type Row } from './service';
+import { adminGuard, loadRow, type Row } from './service';
 
 /** Vendor placement is a separate action from vendor edits. */
 export async function setPlacement(db: Db, actor: Actor, vendorId: string, status: 'pending' | 'approved' | 'suspended', reason?: string): Promise<Row> {
@@ -14,6 +14,7 @@ export async function setPlacement(db: Db, actor: Actor, vendorId: string, statu
   if (!v) throw notFound();
   if (v.status === 'archived') throw conflict('Archived vendor');
   if (v.placement_status === status) throw conflict(`Placement is already ${status}`);
+  await adminGuard(db, actor, 'vendor', vendorId, ['placement_status']);
   if ((status === 'suspended' || (status === 'pending' && v.placement_status === 'approved')) && !reason?.trim()) throw invalid({ reason: 'A reason is required' });
   const r = await db.query(
     `update vendors set placement_status=$2, placement_reason=$3, placement_by=$4, placement_at=now(), revision=revision+1, updated_by=$4, updated_at=now() where id=$1 returning *`,
@@ -32,6 +33,7 @@ export async function setKyc(db: Db, actor: Actor, vendorId: string, status: 'pe
   if (!v) throw notFound();
   if (v.status === 'archived') throw conflict('Archived vendor');
   if (v.kyc_status === status) throw conflict(`KYC is already ${status}`);
+  await adminGuard(db, actor, 'vendor', vendorId, ['kyc_status']);
   if (status === 'verified') {
     const docs = (await db.query(`select count(*)::int n from attachments where owner_type='vendor' and owner_id=$1 and kind='kyc'`, [vendorId])).rows[0].n;
     if (!docs) throw invalid({ status: 'Upload at least one KYC document before verifying' });
@@ -69,6 +71,7 @@ export async function saveBank(db: Db, actor: Actor, raw: Row, opts: { expectedR
     if (!vendor) throw invalid({ vendor_id: 'Vendor not found' });
     if (vendor.status === 'archived') throw invalid({ vendor_id: 'Vendor is archived' });
     const existing = (await db.query('select * from vendor_banks where vendor_id=$1 for update', [values.vendor_id])).rows[0];
+    await adminGuard(db, actor, 'vendor', values.vendor_id, ['bank']);
     const enc = encryptText(values.account_number);
     const last4 = values.account_number.slice(-4);
     let row: Row; let action: string;

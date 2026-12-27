@@ -2,7 +2,7 @@ import { notFound } from 'next/navigation';
 import { runOrDenied } from '@/lib/server';
 import { EmployeeForm } from '@/components/EmployeeForm';
 import { ActionForm } from '@/components/MasterForm';
-import { saveEmployee, setAccessAction, credentialAction } from '@/app/actions';
+import { saveEmployee, setAccessAction, credentialAction, deleteEmployeeAction } from '@/app/actions';
 import { credentialOf } from '@/lib/credentials';
 import { passwordSignInOn } from '@/lib/signin-methods';
 import { getEmployee } from '@/lib/employees';
@@ -18,7 +18,8 @@ export default async function EditEmployee({ params, searchParams }: { params: P
   return (<><h2>{d.employee.full_name}</h2>{sp.saved && <div className="ok">Saved.</div>}
     <EmployeeForm action={saveEmployee.bind(null, id)} values={{ ...v, finance_direct_limit: d.access?.finance_direct_limit ?? '' }} clients={d.clients} existing />
     <div className="card"><h3 style={{ marginTop: 0 }}>Sign-in</h3><p className="muted">{d.access?.status === 'active' ? <>Access is on. {d.employee.work_email} can sign in with a code sent to that address, or with Google on that address.</> : 'Access is removed. This person cannot sign in and no code is sent.'}</p>
-      <div className="actions">{d.access?.role && d.access.role !== 'administrator' && (d.access.status === 'active' ? <ActionForm action={setAccessAction.bind(null, id, false)} label="Remove access" danger /> : <ActionForm action={setAccessAction.bind(null, id, true)} label="Restore access" />)}</div></div>
+      <div className="actions">{d.access?.role && (d.access.status === 'active' ? <ActionForm action={setAccessAction.bind(null, id, false)} label="Remove access" danger /> : <ActionForm action={setAccessAction.bind(null, id, true)} label="Restore access" />)}
+      <ActionForm action={deleteEmployeeAction.bind(null, id)} label="Delete person" danger><label className="chk"><input type="checkbox" required /> Yes, delete</label></ActionForm></div></div>
     {passwordSignInOn() && d.access?.role && d.access.role !== 'administrator' && <div className="card"><h3 style={{ marginTop: 0 }}>Username and password</h3>
       <p className="muted">{d.cred ? <>Username <strong>{d.cred.username}</strong>, set {formatIst(d.cred.set_at)}. A password cannot be read back, only replaced.</> : 'No username yet. The person can still use an emailed code or Google.'} Only an Administrator can change these. Changing either signs the person out everywhere.</p>
       <ActionForm action={credentialAction.bind(null, id)} label={d.cred ? 'Change username' : 'Issue username and password'}><label className="f">Username<input name="username" defaultValue={d.cred?.username ?? ''} autoCapitalize="none" /></label>{!d.cred && <input type="hidden" name="reset" value="1" />}</ActionForm>

@@ -14,7 +14,7 @@ export default async function People({ searchParams }: { searchParams: Promise<{
   if (!data) notFound(); // clean 404 like /admin, not an error page
   const { rows } = data;
   const list = rows.filter((e) => (sp.show === 'off' ? e.status !== 'active' : sp.show === 'all' || e.status === 'active' || !e.status) && (!q || `${e.full_name} ${e.work_email} ${e.code}`.toLowerCase().includes(q)));
-  return (<><PageHead title="People & access" desc="Only people listed here can sign in, by username and password, emailed code or Google. Removing access ends their open sessions at once; their history stays." action={<Link href="/admin/access/new" className="btn">Add person</Link>} />
+  return (<><PageHead title="People & access" desc="The people who can sign in, each with an emailed code. Removing someone ends their open sessions at once; their history stays." action={<Link href="/admin/access/new" className="btn">Add person</Link>} />
     <AccessTabs current="people" />
     <form className="toolbar" role="search"><input name="q" defaultValue={sp.q} placeholder="Search name, email or code" aria-label="Search people" />
       <select name="show" defaultValue={sp.show ?? ''} aria-label="Show"><option value="">Active</option><option value="off">Access removed</option><option value="all">Everyone</option></select><button>Apply</button></form>

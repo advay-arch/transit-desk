@@ -20,7 +20,7 @@ export default async function Settlements({ searchParams }: { searchParams: Prom
   if (!d) return <Denied />;
   const pv: any = d.preview; const holds = sp.view === 'holds'; const rows = holds ? d.rows.filter((r) => r.hold_reason && r.payment_status !== 'paid') : d.rows;
   return (<>
-    <PageHead title="Vendor settlement" desc="Billing prepares a vendor's month; Finance approves and pays. The non-GST amount can be paid first; GST is payable only after Finance verifies the vendor invoice in GSTR-2B." />
+    <PageHead title="Vendor F&F (full and final)" desc="Final payment to each vendor for a month. Billing prepares it, Finance approves and pays. The amount without GST can be paid first; GST is paid after Finance checks the vendor invoice in GSTR-2B." />
     {d.overdue.length > 0 && <div role="alert" className="card" style={{ borderColor: '#b42318' }}><strong>Overdue vendor balances ({d.overdue.length})</strong>
       <ul>{d.overdue.map((o) => <li key={o.id}><Link href={`/settlements/${o.id}`}>{o.settlement_no}</Link> {o.vendor}: {formatInr(o.overdue_paise)} payable, {o.days_overdue} day(s) past {o.due_date}{o.on_hold && <> · <Pill tone="warn">On hold</Pill> {o.hold_reason}</>}</li>)}</ul></div>}
     <p className="muted">{sp.history === '1' ? <>Showing the current financial year plus the previous two, and anything unresolved. <Link href="/settlements">Back to the latest 15 months</Link></> : <>Showing the latest 15 months and anything unresolved. <Link href="/settlements?history=1">Retrieve History</Link></>}</p>

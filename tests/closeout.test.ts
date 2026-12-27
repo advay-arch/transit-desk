@@ -95,7 +95,7 @@ describe('billing GSTIN, series and notes', () => {
       expect((await num(t2, '2027-03-31')).invoice_no).toBe('INV/2026-27/0002');
       // 1 April: the calendar has rolled but Finance has not closed 2026-27, so the old series keeps going
       expect((await num(t3, '2027-04-01')).invoice_no).toBe('INV/2026-27/0003');
-      await expectAppError(closeFinancialYear(db, a.asha, '2026-27', '', D_('2027-04-02')), 'forbidden'); // Finance closes, not Admin
+      await expectAppError(closeFinancialYear(db, a.ines, '2026-27', '', D_('2027-04-02')), 'forbidden'); // Finance (or Admin) closes, not Billing
       await expectAppError(closeFinancialYear(db, a.finch, '2026-27', '', D_('2027-03-31')), 'conflict', 'not ended'); // cannot close before the year ends
       await closeFinancialYear(db, a.finch, '2026-27', 'Year-end review complete', D_('2027-04-05'));
       await expectAppError(closeFinancialYear(db, a.finch, '2026-27', '', D_('2027-04-06')), 'conflict', 'already closed');

@@ -10,7 +10,7 @@ import { recordReceipt, requestReceiptReversal, decideReceiptReversal, proposeNo
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const plain = (fd: FormData) => Object.fromEntries([...fd.entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
 const done = (paths: string[], message: string): FormState => { for (const p of paths) revalidatePath(p); return { ok: true, message }; };
-const trip = (id: string) => [`/trips/${id}`, '/billing', '/work'];
+const trip = (id: string) => [`/trips/${id}`, '/billing', '/approvals'];
 
 export async function deliveryAction(tripId: string, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => recordDelivery(db, a, tripId, { delivered_at: str(fd, 'delivered_at'), outcome: str(fd, 'outcome'), exception_kind: str(fd, 'exception_kind'), exception_note: str(fd, 'exception_note') })); return done(trip(tripId), 'Delivery recorded'); }
@@ -80,15 +80,15 @@ export async function invoiceCreateAction(_p: FormState, fd: FormData): Promise<
   revalidatePath('/invoices'); revalidatePath('/billing'); redirect(`/invoices/${id}`);
 }
 export async function invoiceStepAction(id: string, step: 'approve' | 'reject', _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => step === 'approve' ? approveInvoice(db, a, id) : rejectInvoice(db, a, id, str(fd, 'reason'))); return done([`/invoices/${id}`, '/invoices', '/billing', '/work'], step === 'approve' ? 'Invoice approved' : 'Invoice rejected; its LRs are free again'); }
+  try { await run((db, a) => step === 'approve' ? approveInvoice(db, a, id) : rejectInvoice(db, a, id, str(fd, 'reason'))); return done([`/invoices/${id}`, '/invoices', '/billing', '/approvals'], step === 'approve' ? 'Invoice approved' : 'Invoice rejected; its LRs are free again'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function invoiceSubmitAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => submitInvoice(db, a, id, { submitted_on: str(fd, 'submitted_on'), channel: str(fd, 'channel'), reference: str(fd, 'reference'), reason: str(fd, 'reason') })); return done([`/invoices/${id}`, '/billing', '/work'], 'Submission recorded'); }
+  try { await run((db, a) => submitInvoice(db, a, id, { submitted_on: str(fd, 'submitted_on'), channel: str(fd, 'channel'), reference: str(fd, 'reference'), reason: str(fd, 'reason') })); return done([`/invoices/${id}`, '/billing', '/approvals'], 'Submission recorded'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function clientDateAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => recordClientDate(db, a, id, str(fd, 'client_recorded_on'), str(fd, 'reason'))); return done([`/invoices/${id}`, '/billing', '/work', '/collections'], 'Client-recorded date saved; the due date is now set'); }
+  try { await run((db, a) => recordClientDate(db, a, id, str(fd, 'client_recorded_on'), str(fd, 'reason'))); return done([`/invoices/${id}`, '/billing', '/approvals', '/collections'], 'Client-recorded date saved; the due date is now set'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function noteProposeAction(invoiceId: string, _p: FormState, fd: FormData): Promise<FormState> {

@@ -1,4 +1,4 @@
 import { isNeonAuthEnabled } from './neon-auth';
-/** Email code is the sign-in path. Password and Google are off unless the owner turns them on (SIGNIN_PASSWORD=true, SIGNIN_GOOGLE=true). */
+/** The emailed code is the only way in. Google only identifies the person and then leads to the code screen; it is on whenever Neon Auth is configured (SIGNIN_GOOGLE=false switches it off). Password is off unless SIGNIN_PASSWORD=true. */
 export const passwordSignInOn = (env = process.env) => env.SIGNIN_PASSWORD === 'true';
-export const googleSignInOn = (env = process.env) => env.SIGNIN_GOOGLE === 'true' && isNeonAuthEnabled();
+export const googleSignInOn = (env = process.env) => env.SIGNIN_GOOGLE !== 'false' && isNeonAuthEnabled();

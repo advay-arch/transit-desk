@@ -29,7 +29,7 @@ export default async function Ledger({ searchParams }: { searchParams: Promise<R
   const rows = v ? v.entries.map((e) => { run += BigInt(e.amount); return { e, run }; }) : [];
   const period = v ? (v.mode === 'period' ? `Period ${v.from ?? 'start'} to ${v.to ?? 'today'}: every entry in it is shown.` : sp.history === '1' ? 'Current financial year plus the previous two, and anything unresolved.' : 'Latest 15 months and anything unresolved.') : '';
   return (<>
-    <PageHead title="Ledger" desc="Pick a client or vendor and a period. Opening balance plus movements gives the closing balance. Open an entry to see the invoice, receipt, TDS certificate, settlement or adjustment behind it." />
+    <PageHead title={party === 'vendor' ? 'Vendor and advance ledger' : 'Client ledger'} desc="Choose a client or vendor and a period. Opening balance plus movements gives the closing balance. Click any line to see the invoice, receipt, TDS certificate or settlement behind it." />
     <form className="toolbar" action="/ledger" role="search" aria-label="Find a ledger">
       <select name="party" defaultValue={party} aria-label="Party type">{d.client && <option value="client">Client</option>}{d.vendor && <option value="vendor">Vendor</option>}</select>
       <input name="find" defaultValue={sp.find} placeholder="Search name" aria-label="Search party name" />

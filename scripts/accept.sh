@@ -7,7 +7,7 @@ PORT="${ACCEPT_PORT:-3103}"; PGP="${TD_PG_PORT:-54329}"; DB=transit_desk_accept
 export DATABASE_URL="postgres://td_app:td_app_local@localhost:$PGP/$DB"
 export DATABASE_OWNER_URL="postgres://td_owner@localhost:$PGP/$DB"
 export STORAGE_DIR=".storage-accept" BANK_ENC_KEY="$(printf '33%.0s' $(seq 32))" APP_SECRET="accept-secret-accept-secret-accept-secret" MAIL_ADAPTER=test SMOKE_BASE="http://localhost:$PORT"
-export SHOW_DEV_LINKS=false SIGNIN_PASSWORD=false SIGNIN_GOOGLE=false SMTP_HOST= # .env.local would otherwise switch the dev shortcut on
+export SHOW_DEV_LINKS=false SIGNIN_PASSWORD=false SIGNIN_GOOGLE=false SMTP_HOST= SMTP_USER= SMTP_PASS= S3_ENDPOINT= # .env.local would otherwise switch the dev shortcut on
 bash scripts/pg-local.sh start >/dev/null
 psql -h localhost -p "$PGP" -U td_owner -d postgres -tAc "select 1 from pg_database where datname='$DB'" | grep -q 1 || psql -h localhost -p "$PGP" -U td_owner -d postgres -c "create database $DB" >/dev/null
 rm -rf .storage-accept

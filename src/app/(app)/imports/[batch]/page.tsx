@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { run } from '@/lib/server';
-import { can, requireAbility } from '@/lib/access';
+import { can, requireAbility, isAdmin } from '@/lib/access';
 import { ApproveBatch } from '@/components/ImportPanel';
 import { MASTERS } from '@/lib/masters/registry';
 import { formatIst } from '@/lib/time';
@@ -24,7 +24,7 @@ export default async function Batch({ params }: { params: Promise<{ batch: strin
       const rows = (await db.query('select row_no, ok, errors, action, legacy_id, entity_id from import_rows where batch_id=$1 order by row_no', [batch])).rows;
       const src = (await db.query(`select id from attachments where owner_type='import_batch' and owner_id=$1 and kind='import_source' limit 1`, [batch])).rows[0];
       const linked = rows.filter((r) => r.entity_id).length;
-      return { b, rows, src, linked, canApprove: can(a, 'import.approve'), me: a.employeeId };
+      return { b, rows, src, linked, canApprove: can(a, 'import.approve'), me: isAdmin(a) ? '' : a.employeeId };
     });
   } catch (e) { if (e instanceof AppError && (e.code === 'not_found' || e.code === 'forbidden')) notFound(); throw e; }
   const n = (a: string) => d.rows.filter((r) => r.action === a).length;
@@ -37,7 +37,7 @@ export default async function Batch({ params }: { params: Promise<{ batch: strin
       <tr><th>Uploaded</th><td>{formatIst(d.b.created_at)} by {d.b.creator}</td></tr>
       <tr><th>Status</th><td>{d.b.status}{committed && <> — committed {formatIst(d.b.committed_at)} by {d.b.committer}</>}</td></tr>
       <tr><th>Source hash</th><td><code>{d.b.source_hash}</code></td></tr>
-      <tr><th>Approval</th><td>{d.b.requires_approval ? (committed ? <>Approved by Finance and applied {formatIst(d.b.committed_at)}</> : d.canApprove && d.b.created_by !== d.me ? <ApproveBatch batchId={d.b.id} /> : 'Uploaded by Invoicing: waiting for Finance Head approval. Nothing is written until then.') : 'Not required for this uploader'}</td></tr>
+      <tr><th>Approval</th><td>{d.b.requires_approval ? (committed ? <>Approved by Finance and applied {formatIst(d.b.committed_at)}</> : d.canApprove && d.b.created_by !== d.me ? <ApproveBatch batchId={d.b.id} ready={d.b.valid_rows} blocked={d.b.error_rows} /> : 'Uploaded by Invoicing: waiting for Finance Head or Administrator approval. Nothing is written until then.') : 'Not required for this uploader'}</td></tr>
       <tr><th>Rows</th><td>{d.b.total_rows}: {n('create')} new · {n('update')} update · {n('unchanged')} unchanged · {d.b.error_rows} blocked</td></tr>
       <tr><th>Reconciliation</th><td>{committed ? (d.linked === expected ? <span className="badge good">{d.linked} of {expected} changed rows linked to a record</span> : <span className="badge bad">{d.linked} linked, {expected} expected — investigate</span>) : 'Not committed yet: nothing has been written.'}</td></tr></tbody></table></div>
     <h3>Row mapping</h3>

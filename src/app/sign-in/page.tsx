@@ -2,7 +2,6 @@ import { redirect } from 'next/navigation';
 import { LoginForm } from './LoginForm';
 import { googleSignInOn, passwordSignInOn } from '@/lib/signin-methods';
 import { currentSession } from '@/lib/server';
-import { signOut } from '../actions';
 
 export default async function Login({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const sp = await searchParams;
@@ -14,7 +13,6 @@ export default async function Login({ searchParams }: { searchParams: Promise<Re
     <p className="muted">Sign in with the work email your Administrator added. People who have not been added, or whose access was removed, cannot sign in.</p>
     {sp.invalid && <div className="err">That link is invalid, already used or expired. Sign in with a code instead, or ask an Administrator.</div>}
     {sp.expired && <div className="err">Your session ended. Please sign in again.</div>}
-    {sp.unauthorized && <div className="err">That Google account is not an active person in Transit Desk. Ask an Administrator to add it, or sign in with the email they added. <form action={signOut} style={{ display: 'inline' }}><button className="secondary" type="submit">Use a different account</button></form></div>}
-    <LoginForm googleEnabled={googleEnabled} emailEnabled={emailEnabled} passwordEnabled={passwordEnabled} />
+    <LoginForm googleInvalid={sp.google === 'invalid'} startEmail={sp.otp} startDev={sp.dev} googleEnabled={googleEnabled} emailEnabled={emailEnabled} passwordEnabled={passwordEnabled} />
   </main>;
 }

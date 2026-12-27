@@ -22,7 +22,7 @@ export default async function Advances({ searchParams }: { searchParams: Promise
   const deciding = d.rows.filter((r) => ['finance_review', 'pending_manager', 'pending_admin', 'pending_finance'].includes(r.status)).length;
   const tabs: [string, string, number | null][] = [['advances', 'Advances', d.rows.length], ...(sp.status ? [] : [['nolr', 'LRs without an advance', d.eligible.length] as [string, string, number]]), ...(hasSheets ? [['sheets', 'Sheets', d.batches.length] as [string, string, number]] : [])];
   const qs = (o: Record<string, string>) => `/advances?${new URLSearchParams({ ...(sp.q ? { q: sp.q } : {}), ...(sp.status ? { status: sp.status } : {}), ...o })}`;
-  return (<><PageHead title="Advances" desc="Each row says who the decision is waiting on. Bank and diesel are always shown apart; open the LR for the evidence." />
+  return (<><PageHead title="Advance approval" desc="Advances to vendors for issued LRs. Each row shows whose decision it is waiting on. Open the LR to see the evidence." />
     <Stats items={[{ label: 'Awaiting a decision', value: deciding }, { label: 'Approved, not on a sheet', value: approved.length }, ...(hasSheets ? [{ label: 'Sheets open', value: d.batches.filter((b) => b.status !== 'paid').length }] : [])]} />
     <form className="toolbar" role="search" action="/advances"><input name="q" defaultValue={sp.q} placeholder="LR, hard-copy ref or vendor" aria-label="Search advances" />
       <select name="status" defaultValue={sp.status ?? ''} aria-label="Status"><option value="">All statuses</option>{Object.entries(ADVANCE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select><button>Apply</button>{(sp.q || sp.status) && <Link href="/advances">Clear</Link>}</form>

@@ -1,0 +1,53 @@
+import Link from 'next/link';
+import { runOrDenied } from '@/lib/server';
+import { Denied } from '@/components/Denied';
+import { calendarEvents, calendarMonth } from '@/lib/calendar';
+import { addDays } from '@/lib/delivery';
+import { istDate } from '@/lib/time';
+import { PageHead } from '@/components/ui';
+import { TimeBoard } from '@/components/TimeBoard';
+import { can } from '@/lib/access';
+import { listTrips } from '@/lib/trips';
+import { listAdvances } from '@/lib/advances';
+import { queueRows, type QueueKey } from '@/lib/reports';
+import { overdueAlerts } from '@/lib/overdue';
+import { archivePrompt } from '@/lib/archive';
+import { HomeAlerts } from '@/components/HomeAlerts';
+
+const shift = (m: string, n: number) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
+
+export default async function TimeDashboard({ searchParams }: { searchParams: Promise<{ month?: string; view?: string }> }) {
+  const sp = await searchParams; const today = istDate(new Date());
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? '') ? sp.month! : today.slice(0, 7);
+  const view = sp.view === 'grid' || sp.view === 'agenda' ? sp.view : 'auto';
+  const d = await runOrDenied(async (db, a) => ({ ...(await calendarMonth(db, a, month, today)), near: await calendarEvents(db, a, addDays(today, -90), addDays(today, 7), today),
+    // The same scoped counts as the lists they open, in the order the work moves.
+    archive: await archivePrompt(db, a, today),
+    alerts: await (async () => (await overdueAlerts(db, a, today)))(),
+    flow: await (async () => {
+      const f: { label: string; href: string; n: number | null }[] = []; const trips = async (label: string, status: string) => f.push({ label, href: `/trips?status=${status}`, n: (await listTrips(db, a, { status, limit: 1 })).total });
+      const q = async (k: QueueKey, label: string) => f.push({ label, href: `/billing?view=${k}`, n: (await queueRows(db, a, k, today)).length });
+      await trips('Requisitions to review', 'requisition_submitted'); await trips('Trips to approve and issue LR', 'trip_submitted');
+      if (can(a, 'advance.view')) { let n = 0; for (const s of ['finance_review', 'pending_manager', 'pending_admin', 'pending_finance']) n += (await listAdvances(db, a, { status: s })).length; f.push({ label: 'Advances to decide', href: '/advances', n }); }
+      if (can(a, 'report.counts')) { await q('pod', 'Waiting for POD'); await q('ready', 'Ready to invoice'); await q('blocked', 'Blocked from invoicing'); await q('approval', 'Invoices to approve'); }
+      if (can(a, 'settlement.view')) f.push({ label: 'Vendor F&F', href: '/settlements', n: null });
+      if (can(a, 'bank.view')) f.push({ label: 'Bank payment', href: '/bank', n: null });
+      const al = await overdueAlerts(db, a, today);  if (al.sections.receipts) f.push({ label: 'Overdue receipts', href: '/overdue', n: al.receipts.length });
+      return f;
+    })() }));
+  if (!d) return <Denied />;
+  const title = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const q = (m: string, v = sp.view) => `/time?month=${m}${v ? `&view=${v}` : ''}`;
+  return (<>
+    <HomeAlerts alerts={d.alerts} archive={d.archive} />
+    <PageHead title="Dashboard" desc="Where work stands, then what is late, due today and coming up. Click anything to open it." />
+    {d.flow.length > 0 && <section aria-labelledby="flow-h" className="flow"><h3 id="flow-h" className="sectionhead">Where work stands <small>in the order a trip moves</small></h3>
+      <ol>{d.flow.map((x) => <li key={x.label}><Link href={x.href}>{x.n !== null && <strong className={x.n ? undefined : 'zero'}>{x.n}</strong>}<span>{x.label}</span></Link></li>)}</ol></section>}
+    <TimeBoard key={month} month={month} today={today} view={view} events={d.events} near={d.near}>
+      <div className="toolbar timebar" role="navigation" aria-label="Month and view"><div className="seg"><Link href={q(shift(month, -1))} aria-label="Previous month">←</Link><strong aria-live="polite">{title}</strong><Link href={q(shift(month, 1))} aria-label="Next month">→</Link></div><Link className="btn secondary" href={q(today.slice(0, 7))}>Today</Link>
+        <div className="seg views" aria-label="View">{[['auto', 'Automatic'], ['grid', 'Month'], ['agenda', 'Agenda']].map(([k, l]) => <Link key={k} href={q(month, k === 'auto' ? undefined : k)} aria-current={view === k ? 'page' : undefined}>{l}</Link>)}</div></div>
+    </TimeBoard>
+    <p className="meta">“Planned” and “Expected” are forecasts (expected = trip date + the route’s transit days, shown only until a delivery is recorded). “Delivered (actual)” is a recorded date. Deadlines come from the POD and credit-day rules.</p>
+    {d.missingDate && <div className={d.missingDate.count ? 'next' : 'card'} role="status"><strong>{d.missingDate.count}</strong> sent invoice{d.missingDate.count === 1 ? '' : 's'} with no client-booked date. They have no due date, so they are not on the calendar. <Link href={d.missingDate.href}>Open the missing-date queue →</Link></div>}
+  </>);
+}

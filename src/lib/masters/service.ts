@@ -1,5 +1,5 @@
 import type { Db } from '../db';
-import { type Actor, requireAbility, requireClientScope, clientInScope, can } from '../access';
+import { type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
 import { MASTERS, masterDef, parseInput, type MasterDef } from './registry';
@@ -77,6 +77,17 @@ async function entityRules(db: Db, actor: Actor, def: MasterDef, merged: Row, ex
   return e;
 }
 
+/** Admin's word is final: an Administrator edit locks those fields; anyone else changing them is refused. */
+export async function adminGuard(db: Db, actor: Actor, entity: string, id: string, fields: string[]) {
+  if (!fields.length) return;
+  if (isAdmin(actor)) {
+    await db.query(`insert into admin_locks (org_id, entity_type, entity_id, field, locked_by) select $1,$2,$3,f,$5 from unnest($4::text[]) f on conflict do nothing`, [actor.orgId, entity, id, fields, actor.employeeId]);
+    return;
+  }
+  const held = (await db.query('select field from admin_locks where entity_type=$1 and entity_id=$2 and field = any($3)', [entity, id, fields])).rows.map((r) => r.field as string);
+  if (held.length) throw invalid(Object.fromEntries(held.map((f) => [f, 'Set by the Administrator. Only the Administrator can change it.'])), 'The Administrator has set this; only the Administrator can change it');
+}
+
 export async function createRecord(db: Db, actor: Actor, entity: string, raw: Row, opts: { requestId?: string; supersedes?: string; fixedId?: string; approvedImport?: boolean } = {}): Promise<Row & { replayed?: boolean }> {
   const def = masterDef(entity);
   if (!opts.approvedImport) requireAbility(actor, def.writeAbility); // approvedImport: set only by commitImport after a Finance approval
@@ -114,6 +125,7 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
       if (e.code === '23505') throw invalid(uniqueFieldError(def, e), 'A record with this key already exists');
       throw e;
     }
+    if (def.entity === 'rate_line' && isAdmin(actor)) row = (await db.query(`update rate_lines set approval_status='approved', approved_by=$2, approved_at=now() where id=$1 returning *`, [row.id, actor.employeeId])).rows[0];
     await snapshot(db, actor, def, row);
     await audit(db, actor, { entityType: def.entity, entityId: row.id, action: 'create', to: row.status, revision: row.revision, requestId: opts.requestId,
       scope: row.client_id ? { clientId: row.client_id } : def.entity === 'client' ? { clientId: row.id } : {}, detail: { supersedes: opts.supersedes ?? null } });
@@ -144,7 +156,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     if (Object.keys(errors).length) throw invalid(errors);
     Object.assign(errors, await checkRefs(db, def, values, existing));
     Object.assign(errors, await entityRules(db, actor, def, merged, existing));
-    if (def.entity === 'rate_line' && new Date(existing.activation_at) <= new Date()) {
+    if (def.entity === 'rate_line' && !isAdmin(actor) && new Date(existing.activation_at) <= new Date()) { // issued trips keep their own stored quote
       for (const k of Object.keys(values)) {
         if (FROZEN_AFTER_ACTIVATION_EXCEPT.has(k)) continue;
         if (changed(existing[k], values[k])) errors[k] = 'This rate line is active. Create a revision (new rate line) instead of editing price or applicability.';
@@ -155,6 +167,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const k of Object.keys(values)) if (changed(existing[k], values[k])) changes[k] = { from: existing[k] ?? null, to: values[k] };
     if (!Object.keys(changes).length) return existing;
+    await adminGuard(db, actor, def.entity, id, Object.keys(changes));
     const cols = Object.keys(changes);
     const params: any[] = [id, ...cols.map((c) => (typeof values[c] === 'object' && !(values[c] instanceof Date) && !Array.isArray(values[c]) && values[c] !== null ? JSON.stringify(values[c]) : values[c])), actor.employeeId];
     let row: Row;
@@ -166,6 +179,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
       if (e.code === '23505') throw invalid(uniqueFieldError(def, e), 'A record with this key already exists');
       throw e;
     }
+    if (def.entity === 'rate_line' && isAdmin(actor)) row = (await db.query(`update rate_lines set approval_status='approved', approved_by=$2, approved_at=now() where id=$1 returning *`, [id, actor.employeeId])).rows[0];
     await snapshot(db, actor, def, row, opts.reason);
     await audit(db, actor, { entityType: def.entity, entityId: id, action: 'update', reason: opts.reason, revision: row.revision, requestId: opts.requestId,
       scope: scopeOf(def, row), detail: { changes: redact(changes) } });
@@ -179,13 +193,29 @@ export async function setArchived(db: Db, actor: Actor, entity: string, id: stri
   const existing = await loadRow(db, def, id, true);
   if (!existing) throw notFound();
   scopeCheck(actor, def, existing);
-  if (archive && (!reason || !reason.trim())) throw invalid({ reason: 'A reason is required to archive' });
+  if (archive && !isAdmin(actor) && (!reason || !reason.trim())) throw invalid({ reason: 'A reason is required to block' });
   const target = archive ? 'archived' : 'active';
   if (existing.status === target) throw conflict(`Record is already ${target}`);
+  await adminGuard(db, actor, def.entity, id, ['status']);
   const r = await db.query(`update ${def.table} set status=$2, revision=revision+1, updated_by=$3, updated_at=now() where id=$1 returning *`, [id, target, actor.employeeId]);
   await snapshot(db, actor, def, r.rows[0], reason);
   await audit(db, actor, { entityType: def.entity, entityId: id, action: archive ? 'archive' : 'restore', from: existing.status, to: target, reason, revision: r.rows[0].revision, scope: scopeOf(def, r.rows[0]) });
   return r.rows[0];
+}
+
+/** Permanent delete, Administrator only. A record that other records depend on is refused: block it instead. */
+export async function deleteRecord(db: Db, actor: Actor, entity: string, id: string): Promise<void> {
+  const def = masterDef(entity);
+  if (!isAdmin(actor)) throw forbidden('Only the Administrator can delete records');
+  const row = await loadRow(db, def, id, true);
+  if (!row) throw notFound();
+  const used = `${def.label} is used by other records, so it cannot be deleted. Block it instead: it disappears from every picker and keeps its history.`;
+  if (def.entity === 'client' && (await db.query(`select 1 from employee_access_revisions where $1 = any(assigned_client_ids) or manager_scope_value = $1::text limit 1`, [id])).rowCount) throw conflict(used);
+  await db.query('savepoint del');
+  try { await db.query(`delete from ${def.table} where id=$1`, [id]); }
+  catch (e: any) { await db.query('rollback to savepoint del'); if (e.code === '23503') throw conflict(used); throw e; }
+  await db.query('delete from admin_locks where entity_type=$1 and entity_id=$2', [def.entity, id]);
+  await audit(db, actor, { entityType: def.entity, entityId: id, action: 'delete', scope: scopeOf(def, row), detail: { name: String(row[def.nameField] ?? '') } });
 }
 
 function scopeOf(def: MasterDef, row: Row) {

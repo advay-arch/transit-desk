@@ -4,7 +4,7 @@ import { seriesFy } from './invoices';
 import { nextSeq } from './trips';
 import { effectiveSettings } from './workflow';
 import type { Db } from './db';
-import { type Actor, clientInScope, requireAbility } from './access';
+import { type Actor, clientInScope, requireAbility, isSelf } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { isValidDate, istDate } from './time';
 import { rupeesToPaise } from './money';
@@ -99,7 +99,7 @@ export async function decideReceiptReversal(db: Db, actor: Actor, receiptId: str
   const r = (await db.query('select * from receipts where id=$1 for update', [receiptId])).rows[0];
   if (!r || !clientInScope(actor, r.client_id)) throw notFound('Receipt not found');
   if (r.status !== 'reversal_pending') throw conflict('No reversal is waiting for a decision on this receipt');
-  if (r.reversal_requested_by === actor.employeeId) throw forbidden('A different person must decide the reversal you requested');
+  if (isSelf(actor, r.reversal_requested_by)) throw forbidden('A different person must decide the reversal you requested');
   if (decision === 'reject') { const u = (await db.query(`update receipts set status='active' where id=$1 returning *`, [receiptId])).rows[0]; await ev(db, actor, 'receipt', receiptId, 'reversal_rejected', { reason }); return u; }
   for (const al of (await db.query('update receipt_allocations set reversed=true where receipt_id=$1 and not reversed returning *', [receiptId])).rows)
     await postLedger(db, actor, { party: 'client', partyId: r.client_id, type: 'receipt', amount: BigInt(al.bank_paise) + BigInt(al.tds_paise), key: `rcpt:${al.id}:rev`, invoiceId: al.invoice_id });
@@ -188,7 +188,7 @@ export async function reviewNote(db: Db, actor: Actor, id: string, decision: 'ap
   const n = (await db.query('select * from notes where id=$1 for update', [id])).rows[0];
   if (!n || !clientInScope(actor, n.client_id)) throw notFound('Note not found');
   if (n.status !== 'proposed') throw conflict(`This note is already ${n.status}`);
-  if (n.proposed_by === actor.employeeId) throw forbidden('A different person must decide a note you proposed');
+  if (isSelf(actor, n.proposed_by)) throw forbidden('A different person must decide a note you proposed');
   if (decision === 'reject' && !reason.trim()) throw invalid({ reason: 'Give the reason' });
   if (decision === 'approve' && n.kind === 'credit') {
     await db.query('select 1 from invoices where id=$1 for update', [n.invoice_id]);

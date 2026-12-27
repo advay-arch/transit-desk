@@ -132,7 +132,7 @@ const journey = (name: string, fn: () => Promise<string | void>) => J.push([name
 journey('Work queue: every total opens the list it counts (same scope, count, filter), as five roles', async () => {
   const seen: string[] = [];
   for (const code of ['hari', 'finch', 'omar', 'north', 'asha']) {
-    const p = await as(code); await go(p, '/work');
+    const p = await as(code); await go(p, '/approvals');
     if (await p.locator('details.later').count()) await p.locator('details.later > summary').click(); // zero-count queues are collapsed; open them so every total is checked
     const rows = await p.locator('main .workcard, main .plainlist li').evaluateAll((els) => els.map((el) => el.classList.contains('workcard') ? { label: el.querySelector('span')!.textContent!.trim(), href: el.getAttribute('href')!, n: Number(el.querySelector('strong')!.textContent) } : { label: el.querySelector('a')!.textContent!.trim(), href: el.querySelector('a')!.getAttribute('href')!, n: Number(el.querySelector('.badge')!.textContent) }));
     assert(rows.length > 0, `${code}: no Work rows rendered`);
@@ -149,7 +149,7 @@ journey('Work queue: every total opens the list it counts (same scope, count, fi
       assert(!/Not permitted/.test(t), `${code}/${r.label}: destination refused`);
       if (r.n === 0 && r.href.startsWith('/trips?')) assert(/No trips match/.test(t), `${code}/${r.label}: empty total must show the empty state`);
       seen.push(`${code}:${r.n}`);
-      await p.goBack(); await p.locator('main h2', { hasText: 'Work' }).first().waitFor();
+      await p.goBack(); await p.locator('main h2', { hasText: 'Approvals' }).first().waitFor();
     }
   }
   // filter retention: open a filtered trip, use the page's own Back link, and the filter is still applied
@@ -251,10 +251,10 @@ journey('Record tabs and mobile menu: tabs are URL deep links, each role sees on
   await fin.goto(`/trips/${lr}?tab=nonsense`, { waitUntil: 'domcontentloaded' }); assert(await fin.locator('nav[aria-label="Trip sections"] a[aria-current=page]').innerText() === 'Overview', 'unknown tab did not fall back to Overview');
   const omar = await as('omar'); await omar.goto(`/trips/${lr}?tab=billing`, { waitUntil: 'domcontentloaded' }); await omar.locator('main h2').first().waitFor();
   assert(!/Client invoice|Vendor settlement|Billing GSTIN/.test(await body(omar)), 'Executive was shown billing detail through a tab deep link');
-  const m = await as('finch', 390); await go(m, '/work');
+  const m = await as('finch', 390); await go(m, '/approvals');
   const toggle = m.getByRole('button', { name: 'Menu' }); assert(await toggle.getAttribute('aria-expanded') === 'false', 'menu starts open');
-  assert(!(await m.getByRole('link', { name: 'Trips', exact: true }).isVisible()), 'menu links visible while the menu is closed');
-  await toggle.click(); await m.getByRole('link', { name: 'Trips', exact: true }).click(); await m.waitForURL(/\/trips$/);
+  assert(!(await m.getByRole('link', { name: 'Current FY Trips', exact: true }).isVisible()), 'menu links visible while the menu is closed');
+  await toggle.click(); await m.getByRole('button', { name: 'Operations' }).click(); await m.getByRole('link', { name: 'Current FY Trips', exact: true }).click(); await m.waitForURL(/\/trips\?from=/);
   await m.waitForFunction(() => document.querySelector('.menu-toggle')?.getAttribute('aria-expanded') === 'false', null, { timeout: 3000 }).catch(() => { throw new Error('menu did not close after navigating'); });
   await m.getByRole('button', { name: 'Menu' }).click(); await m.keyboard.press('Escape'); assert(await m.getByRole('button', { name: 'Menu' }).getAttribute('aria-expanded') === 'false', 'Escape did not close the menu');
   await m.locator('details.acct > summary').click(); await m.getByRole('button', { name: 'Sign out' }).waitFor();
@@ -262,7 +262,7 @@ journey('Record tabs and mobile menu: tabs are URL deep links, each role sees on
 });
 
 journey('Changed pages: landmarks, one current tab, labelled controls, keyboard reach (screen-reader basics via the accessibility tree)', async () => {
-  const pages: [string, string, string][] = [['finch', '/', 'Work'], ['finch', '/calendar', 'Calendar'], ['ines', '/calendar?view=agenda', 'Calendar'], ['finch', '/advances', 'Advances'], ['finch', '/advances?view=sheets', 'Advances'], ['ines', '/billing?view=blocked', 'POD & billing'], ['ines', '/invoices', 'Client invoices'], ['ines', '/invoices/new', 'Create invoice'], ['hari', `/trips/${FIX.trip.lrA}?tab=advances`, 'TD-000001'], ['asha', '/work', 'Work'], ['finch', '/bank', 'Bank payments'], ['finch', '/bank?tab=batches', 'Bank payments'], ['asha', '/bank?tab=types', 'Bank payments'], ['finch', '/tally', 'Tally export'], ['finch', '/tally?tab=exports', 'Tally export'], ['asha', '/tally?tab=cancelled', 'Tally export'], ['asha', '/ledger', 'Ledger'], ['finch', '/ledger?party=vendor', 'Ledger'], ['finch', '/reports', 'Reports'], ['rohan', '/reports', 'Reports']];
+  const pages: [string, string, string][] = [['finch', '/', 'Dashboard'], ['finch', '/approvals', 'Approvals'], ['finch', '/time', 'Dashboard'], ['ines', '/time?view=agenda', 'Dashboard'], ['finch', '/advances', 'Advance approval'], ['finch', '/advances?view=sheets', 'Advance approval'], ['ines', '/billing?view=blocked', 'POD & billing'], ['ines', '/invoices', 'Client invoicing'], ['ines', '/invoices/new', 'Create invoice'], ['hari', `/trips/${FIX.trip.lrA}?tab=advances`, 'TD-000001'], ['asha', '/approvals', 'Approvals'], ['finch', '/bank', 'Bank payment'], ['finch', '/bank?tab=batches', 'Bank payment'], ['asha', '/bank?tab=types', 'Bank payment'], ['finch', '/tally', 'Tally export'], ['finch', '/tally?tab=exports', 'Tally export'], ['asha', '/tally?tab=cancelled', 'Tally export'], ['asha', '/ledger', 'ledger'], ['finch', '/ledger?party=vendor', 'ledger'], ['finch', '/reports', 'Reports'], ['rohan', '/reports', 'Reports']];
   for (const [who, path, h2] of pages) {
     const p = await as(who); await p.goto(path, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor();
     const tree = await p.locator('body').ariaSnapshot();
@@ -282,7 +282,7 @@ journey('Keyboard, skip link and 390 px layout', async () => {
   assert(await p.evaluate(() => (document.activeElement as HTMLInputElement | null)?.ariaLabel) === 'Search trips', 'search box not reachable by keyboard');
   await p.keyboard.type('HARD-2027-001'); await p.keyboard.press('Enter'); await p.waitForURL(/q=HARD-2027-001/); await p.getByText('1 trip(s)').waitFor();
   const narrow = await as('finch', 390); const bad: string[] = [];
-  for (const path of ['/work', '/trips', `/trips/${FIX.trip.lrA}`, '/advances', '/fleet/readings', '/trips/new']) { await go(narrow, path); if (await narrow.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) bad.push(path); }
+  for (const path of ['/approvals', '/trips', `/trips/${FIX.trip.lrA}`, '/advances', '/fleet/readings', '/trips/new']) { await go(narrow, path); if (await narrow.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1)) bad.push(path); }
   assert(!bad.length, `horizontal overflow at 390 px: ${bad.join(', ')}`);
 });
 
@@ -431,12 +431,12 @@ journey('Whole chain, one record: advance returned → same-LR re-confirmation �
   await go(finch, '/bank?tab=batches'); { const bl = finch.locator('main table').last().locator('tbody tr').first().locator('a').first(); await Promise.all([finch.waitForURL(/\/bank\/[0-9a-f-]{36}$/), bl.click()]); await finch.locator('main h2').first().waitFor(); }
   const burl = finch.url().replace(BASE, ''); const bid = burl.split('/').pop()!;
   await go(casey, burl); await act(casey, 'Approve batch');
-  assert((await asha.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await ines.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await omar.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403, 'a role without bank.download got the file');
+  assert((await ines.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await omar.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403, 'a role without bank.download got the file');
   { const dl = await casey.request.get(`${BASE}/api/bank/${bid}/download`); assert(dl.status() === 200 && /NOT FOR BANK UPLOAD/.test(await dl.text()), 'the Finance download failed'); }
   await go(finch, '/bank'); { const row = finch.locator('main table tbody tr', { hasText: stNo }).filter({ hasText: 'Awaiting payment' }); assert(await row.count() === 1 && await row.locator(`a[href="${stUrl}"]`).count() === 1, 'a generated file is not shown as awaiting payment with a link to record it'); }
   await go(finch, burl); assert(/File generated/.test(await body(finch)) && money(await finch.locator('main .stats div', { hasText: 'Payment recorded' }).locator('strong').innerText()) === 0, 'generating the file already looks like a payment');
   for (const p of [omar, hari, ines]) { await p.goto('/bank', { waitUntil: 'domcontentloaded' }); assert(!(await p.locator('main table').count()) && !/Needs attention|Payable lines/.test(await p.locator('main').innerText()), 'a role without bank access saw the Bank page'); }
-  await go(asha, '/bank'); assert(!(await btn(asha, 'Prepare batch for approval').count()) && !/\b\d{9,18}\b/.test(await body(asha)), 'Admin was offered batch preparation or saw a full account number');
+  await go(asha, '/bank'); assert(!/\b\d{9,18}\b/.test(await body(asha)), 'the bank list shows a full account number');
   await go(finch, stUrl);
   const full = /full: ([\d.]+)/.exec(await finch.locator('form:has([name=utr])').first().innerText())![1]; const netUtr = `CHNNET${U()}`;
   await act(finch, 'Record non-GST payment', { utr: netUtr, paid_on: day(0), amount: full });
@@ -543,10 +543,9 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
   const stUrl = ines.url().replace(BASE, ''); const stNo = (await ines.locator('main h2').first().innerText()).replace(/^Settlement\s+/, '').trim();
   await go(finch, stUrl); await act(finch, 'Approve and freeze');
-  // denied: Billing and Operations never see the batch page; Admin sees it but has no controls
+  // denied: Billing and Operations never see the batch page
   await go(ines, '/bank'); assert(!/Prepare batch for approval/.test(await body(ines)) && !(await ines.locator('table').count()), 'Billing saw the HDFC page');
   await go(omar, '/tally'); assert(!(await omar.locator('table').count()), 'Operations saw Tally');
-  await go(asha, '/bank'); assert(!(await btn(asha, 'Prepare batch for approval').count()), 'Admin was offered batch preparation');
   // maker prepares only this settlement's freight line
   await go(finch, '/bank'); assert(/SYNTHETIC HDFC TEMPLATE/.test(await body(finch)), 'synthetic label missing');
   const boxes = finch.locator('input[name=line]'); for (let i = 0; i < await boxes.count(); i++) { const b = boxes.nth(i); if (await b.isEnabled()) await b.uncheck(); }
@@ -563,11 +562,11 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   await go(casey, burl); await act(casey, 'Approve batch'); assert(/approved/.test(await body(casey)), 'batch not approved');
   // download: Finance only; Admin is refused; the file is synthetic and carries no payment
   const did = burl.split('/').pop()!;
-  assert((await asha.request.get(`${BASE}/api/bank/${did}/download`)).status() === 403, 'Admin downloaded the bank file');
+  assert((await asha.request.get(`${BASE}/api/bank/${did}/download`)).status() === 200, 'the Administrator could not download the bank file');
   assert((await ines.request.get(`${BASE}/api/bank/${did}/download`)).status() === 403, 'Billing downloaded the bank file');
   const dl = await casey.request.get(`${BASE}/api/bank/${did}/download`); assert(dl.status() === 200 && /NOT FOR BANK UPLOAD/.test(await dl.text()), 'the Finance download failed');
   assert((await casey.request.get(`${BASE}/api/bank/${did}/download`)).status() === 200, 'a repeat download failed'); // replay
-  await go(asha, burl); assert(/awaiting payment/.test(await body(asha)) && !/Generate file and download|Download file/.test(await body(asha)), 'Admin review page wrong');
+  await go(asha, burl); assert(/awaiting payment/.test(await body(asha)), 'Admin review page wrong');
   // recording the payment is a separate step, then the batch reconciles
   await go(finch, stUrl); const full = /full: ([\d.]+)/.exec(await finch.locator('form:has([name=utr])').first().innerText())![1];
   await act(finch, 'Record non-GST payment', { utr: `BRHDF${U()}`, paid_on: day(0), amount: full });
@@ -576,8 +575,8 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   await go(finch, `/tally?from=${day(0)}&to=${day(0)}`); assert(/SYNTHETIC mapping/.test(await body(finch)), 'synthetic label missing on Tally');
   await actStay(finch, 'Generate synthetic export'); await go(finch, '/tally?tab=exports'); const ex = finch.locator('table').last().locator('a').first(); await Promise.all([finch.waitForURL(/\/tally\/[0-9a-f-]{36}$/), ex.click()]); await finch.locator('main h2').first().waitFor();
   const eurl = finch.url().replace(BASE, ''); const eid = eurl.split('/').pop()!; const vouchers = (await finch.locator('table tbody tr td:first-child').allInnerTexts()).map((x) => x.trim()).filter((x) => /^TLY-/.test(x));
-  assert(vouchers.length >= 2, 'too few vouchers'); await go(asha, eurl); assert(!(await btn(asha, 'Record import result').count()), 'Admin could record the import result');
-  assert((await asha.request.get(`${BASE}/api/tally/${eid}/download`)).status() === 403, 'Admin downloaded the Tally file');
+  assert(vouchers.length >= 2, 'too few vouchers'); await go(asha, eurl);
+  assert((await asha.request.get(`${BASE}/api/tally/${eid}/download`)).status() === 200, 'the Administrator could not download the Tally file');
   const results = `${vouchers[0]}, accepted, TALLY-${U()}\n${vouchers[1]}, rejected, Ledger not found in the test company`;
   const rec = (txt: string) => actStay(finch, 'Record import result', { company: 'SYN Test Co', evidence_ref: `LOG-${U()}`, results: txt });
   await go(finch, eurl); await rec(results); await go(finch, eurl); assert(/accepted · TALLY-/.test(await body(finch)) && /rejected · Ledger not found/.test(await body(finch)), 'outcomes not shown');
@@ -598,17 +597,16 @@ journey('CSV import: old trips (bad file blocked, good file committed, replay sa
   const finch = await as('finch'); await go(finch, '/imports');
   const up = async (master: string, name: string, text: string) => {
     await finch.locator('select[name=master]').selectOption(master);
-    await finch.locator('input[name=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
-    await finch.getByRole('button', { name: 'Preview', exact: true }).click();
-    await finch.locator('[role=status], .err').first().waitFor();
+    await Promise.all([finch.waitForResponse((r) => r.request().method() === 'POST'), finch.locator('input[name=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(text) })]);
+    await finch.locator('.drop strong', { hasNotText: 'Checking' }).waitFor(); await finch.waitForTimeout(500);
   };
   const H = 'lr_no,trip_date,client_name,vendor_name,vehicle_no,from_place,to_place,tonnes,freight_rupees,vendor_cost_rupees,advance_rupees,status,legacy_id';
   const tag = `BR${Date.now()}`;
   await up('historic_trips', 'bad.csv', `${H}\n${tag}-1,2026-03-14,Old Client,,,,,,abc,,,,\n${tag}-2,2099-01-01,Old Client,,,,,,,,,,`);
-  assert(/blocked/.test(await body(finch)) && /Row 2/.test(await body(finch)), 'bad rows not reported');
-  assert(await finch.getByRole('button', { name: 'Commit import' }).isDisabled(), 'commit enabled with problem rows');
+  assert(/with problems/.test(await body(finch)) && /Row in your file/.test(await body(finch)), 'bad rows not reported');
+  assert((await finch.getByRole('button', { name: /^Import \d/ }).count()) === 0, 'commit offered with problem rows');
   await up('historic_trips', 'good.csv', `${H}\n${tag}-1,2026-03-14,Old Client,Old Vendor,DL01AB1,Delhi,Jaipur,25.5,48000,41000,15000,delivered,A1\n${tag}-2,2026-03-15,Old Client,,,,,,,,,,`);
-  await finch.getByRole('button', { name: 'Commit import' }).click(); await finch.getByText(/Imported 2 new/).waitFor();
+  await finch.getByRole('button', { name: 'Import 2 records' }).click(); await finch.getByText(/Imported 2 new/).waitFor();
   await go(finch, `/history?q=${tag}`); assert((await finch.locator('main tbody tr').count()) === 2 && /48,000\.00/.test(await body(finch)), 'old trips not listed');
   await go(finch, '/imports'); await up('opening_balances', 'ob.csv', 'party_type,party_name,as_on_date,amount_rupees,note\nclient,Nobody Ltd,2026-11-30,100,');
   assert(/not found/.test(await body(finch)), 'unknown party not reported');
@@ -622,14 +620,14 @@ journey('Daily trip CSV: bad file blocked with row errors, good file becomes dra
   const tag = `DLYB${Date.now()}`; const base = { trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', route_name: 'R1', tonnes: '10' };
   const up = async (name: string, rows: string[]) => {
     await omar.locator('select[name=master]').selectOption('daily_trips');
-    await omar.locator('input[name=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from([cols.join(','), ...rows].join('\n')) });
-    await omar.getByRole('button', { name: 'Preview', exact: true }).click(); await omar.locator('[role=status], .err').first().waitFor();
+    await Promise.all([omar.waitForResponse((r) => r.request().method() === 'POST'), omar.locator('input[name=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from([cols.join(','), ...rows].join('\n')) })]);
+    await omar.locator('.drop strong', { hasNotText: 'Checking' }).waitFor(); await omar.waitForTimeout(500);
   };
   await up('bad.csv', [line({ ...base, hard_lr_ref: `${tag}-1`, consignee: `Site 1 ${tag}`, client_name: 'Nobody Ltd' }), line({ ...base, hard_lr_ref: `${tag}-2`, consignee: `Site 2 ${tag}`, tonnes: '0' })]);
-  assert(/blocked/.test(await body(omar)) && /Row 2/.test(await body(omar)), 'bad rows not reported');
-  assert(await omar.getByRole('button', { name: 'Commit import' }).isDisabled(), 'commit enabled with problem rows');
+  assert(/with problems/.test(await body(omar)) && /Row in your file/.test(await body(omar)), 'bad rows not reported');
+  assert((await omar.getByRole('button', { name: /^Import \d/ }).count()) === 0, 'commit offered with problem rows');
   await up('good.csv', [line({ ...base, hard_lr_ref: `${tag}-1`, consignee: `Site 1 ${tag}` }), line({ ...base, hard_lr_ref: `${tag}-2`, consignee: `Site 2 ${tag}` })]);
-  await omar.getByRole('button', { name: 'Commit import' }).click(); await omar.getByText(/Imported 2 new/).waitFor();
+  await omar.getByRole('button', { name: 'Import 2 records' }).click(); await omar.getByText(/Imported 2 new/).waitFor();
   await go(omar, `/trips?q=${tag}`); assert(/Requisition draft/.test(await body(omar)) && !/TD-\d{6}/.test(await body(omar)), 'imported trips are not drafts without an LR');
   await go(omar, '/imports'); await up('again.csv', [line({ ...base, hard_lr_ref: `${tag}-9`, consignee: `Site 1 ${tag}` })]);
   assert(/already exists/.test(await body(omar)), 'edited re-upload not caught');
@@ -768,13 +766,13 @@ journey('Dashboard: every card opens the exact list it counts; blockers, overdue
   const cardsOf = (p: Page) => p.evaluate(() => [...document.querySelectorAll('a.workcard')].map((a) => ({ n: Number(a.querySelector('strong')?.textContent), label: a.querySelectorAll('span')[0]?.textContent ?? '', href: a.getAttribute('href')!, cls: a.className, carousel: !!a.closest('.carousel') })));
   const rowsAt = async (p: Page, href: string) => { await p.goto(href, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor(); return p.evaluate(() => { const t = document.querySelector('main table'); if (!t) return null; return [...t.querySelectorAll('tbody tr')].filter((r) => !r.querySelector('td[colspan]')).length; }); };
   for (const who of ROLES6) for (const w of [1280, 390]) {
-    const p = await as(who, w); await go(p, '/');
+    const p = await as(who, w); await go(p, '/approvals');
     const cards = await cardsOf(p); cardsSeen += cards.length;
     for (const c of cards) { if (/blocker|overdue|hold|approval/.test(c.cls) && c.carousel) bad.push(`${who}: "${c.label}" is inside the carousel`); if (!c.href.startsWith('/')) bad.push(`${who}: card without a link`); }
     assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} dashboard scrolls sideways at ${w}px`);
     if (await p.locator('.carousel').count()) { const next = p.getByRole('button', { name: /Summaries: next cards/ }); assert(await next.isVisible(), `${who}: carousel has no visible next control`); await next.click(); await p.getByRole('button', { name: /Summaries: previous cards/ }).focus(); assert(await p.locator('.carousel-track').evaluate((e) => e.getAttribute('tabindex') === '0'), 'carousel track is not keyboard reachable'); }
     assert((await body(p)).includes('Needs your action'), `${who}: next actions are not first`);
-    const firstH3 = await p.locator('main h3').first().innerText(); assert(/Needs your action/.test(firstH3), `${who}: "${firstH3}" comes before Needs your action`);
+    const firstH3 = await p.locator('main h3:not(.overlay h3)').first().innerText(); assert(/Needs your action/.test(firstH3), `${who}: "${firstH3}" comes before Needs your action`);
     if (w !== 1280) continue;
     for (const c of cards) {
       const n = await rowsAt(p, c.href); if (n === null || /^\/(masters|admin)/.test(c.href)) continue; compared++;
@@ -783,8 +781,8 @@ journey('Dashboard: every card opens the exact list it counts; blockers, overdue
     }
   }
   assert(!bad.length, bad.join(' | ')); assert(compared > 10, `only ${compared} cards were compared`);
-  const fin = await as('finch'); await go(fin, '/'); const t = await body(fin); assert(/Overdue client receipts|Vendor settlements on hold|Awaiting Finance approval|Pending POD|POD pending/i.test(t), 'Finance dashboard lacks its summary cards');
-  const omar = await as('omar'); await go(omar, '/'); assert(!/Overdue client receipts|Vendor settlements on hold/.test(await body(omar)), 'Operations Executive was shown finance cards');
+  const fin = await as('finch'); await go(fin, '/approvals'); const t = await body(fin); assert(/Overdue client receipts|Vendor settlements on hold|Awaiting Finance approval|Pending POD|POD pending/i.test(t), 'Finance dashboard lacks its summary cards');
+  const omar = await as('omar'); await go(omar, '/approvals'); assert(!/Overdue client receipts|Vendor settlements on hold/.test(await body(omar)), 'Operations Executive was shown finance cards');
   return `${cardsSeen} cards, ${compared} drill-downs compared`;
 });
 
@@ -795,7 +793,7 @@ journey('Calendar: dates match source records, expected and actual are labelled,
   const evs = (p: Page) => p.evaluate(() => [...document.querySelectorAll('.cal-agendawrap a.ev')].map((a) => ({ date: a.getAttribute('data-date')!, kind: a.getAttribute('data-kind')!, href: a.getAttribute('href')!, text: a.textContent ?? '' })));
   const idOf = (h: string) => /([0-9a-f-]{36})/.exec(h)![1];
   for (const m of [month, shiftMonth(month, -1), shiftMonth(month, 1)]) {
-    const fin = await as('finch'); await go(fin, `/calendar?month=${m}&view=agenda`);
+    const fin = await as('finch'); await go(fin, `/time?month=${m}&view=agenda`);
     const got = new Set((await evs(fin)).map((e) => key({ ...e, id: idOf(e.href) })));
     const first = `${m}-01`; const inM = `between '${first}' and (date_trunc('month', date '${first}') + interval '1 month - 1 day')::date`;
     const want = new Set<string>();
@@ -811,12 +809,12 @@ journey('Calendar: dates match source records, expected and actual are labelled,
   }
   // a sent invoice without a client-booked date is counted in the missing-date queue and never placed on a day
   const noDate = await src(`select id, invoice_no from invoices where status='approved' and submitted_on is not null and client_recorded_on is null limit 1`);
-  const fin2 = await as('finch'); await go(fin2, `/calendar?month=${month}&view=agenda`); const ct = await body(fin2);
+  const fin2 = await as('finch'); await go(fin2, `/time?month=${month}&view=agenda`); const ct = await body(fin2);
   if (noDate.length) { assert(/with no client-booked date/.test(ct) && !(await evs(fin2)).some((e) => e.href.includes(noDate[0].id)), 'a missing-date invoice appears on the calendar or the queue link is missing'); assert((await fin2.locator('a[href="/billing?view=clientdate"]').count()) >= 1, 'no link to the missing-date queue'); }
   assert(/Expected delivery/.test(ct) && /Delivered \(actual\)/.test(ct) && /forecasts/.test(ct), 'expected and actual are not labelled');
   // six roles: both views, no overflow, links open source records the role can read
   for (const who of ROLES6) for (const w of [1280, 390]) {
-    const p = await as(who, w); await go(p, `/calendar?month=${month}`);
+    const p = await as(who, w); await go(p, `/time?month=${month}`);
     assert(await p.locator(w === 390 ? '.cal-agendawrap' : '.calgrid').first().isVisible(), `${who}: wrong default view at ${w}px`);
     assert(await p.locator(w === 390 ? '.calgrid' : '.cal-agendawrap').first().isHidden(), `${who}: both views visible at ${w}px`);
     if (w === 390) assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} calendar scrolls sideways at 390px`);
@@ -871,6 +869,11 @@ journey('Gate 1: Admin adds an employee with role, client scope and reporting ma
   try {
     assert(await pg.locator('#username').count() === 0 && !/Sign in with Google/.test(await pg.locator('main').innerText()), 'password or Google sign-in is offered although switched off');
     assert(await pg.getByRole('button', { name: 'Email me a code' }).isVisible(), 'email code is not the lead sign-in');
+    // Google only identifies the person: an unknown Google account gets the pop-up, an added one lands on the code screen.
+    await pg.goto('/sign-in?google=invalid'); await pg.getByRole('alertdialog', { name: 'Invalid credentials' }).waitFor(); await pg.getByRole('button', { name: 'OK' }).click();
+    assert(await pg.getByRole('alertdialog').count() === 0, 'the invalid-credentials pop-up did not close');
+    await pg.goto(`/sign-in?otp=${encodeURIComponent(email)}`); await pg.locator('#code').waitFor(); assert(/Google confirmed this email/.test(await pg.locator('main').innerText()), 'the code screen did not follow Google');
+    await pg.goto('/sign-in');
     // an address nobody added: the same reply, and no mail
     const stranger = `nobody${Date.now()}@example.test`; const n0 = mails(stranger).length; const reply1 = await ask(pg, stranger); assert(mails(stranger).length === n0, 'a code was sent to an unauthorised address');
     await pg.goto('/sign-in'); const reply2 = await ask(pg, email); assert(reply1 === reply2, 'the reply reveals whether the address is authorised'); assert(mails(email).length === 1, 'no code reached the new employee test inbox');
@@ -881,7 +884,7 @@ journey('Gate 1: Admin adds an employee with role, client scope and reporting ma
     if (c2 !== c1) { await pg.locator('#code').fill(c1); await pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await pg.locator('[role=alert]').first().waitFor(); }
     await pg.waitForTimeout(400); // the form clears itself after a refused code
     await pg.locator('#code').fill(c2); await pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await pg.waitForURL((u) => !/sign-in/.test(u.pathname), { timeout: 5000 }).catch(async () => { await pg.screenshot({ path: ".tmp/gate1.png" }); throw new Error(`code sign-in did not complete url=${pg.url()} (c1=${c1} c2=${c2} files=${mails(email).length}): ${(await pg.locator('main').innerText()).replace(/\s+/g, ' ').slice(0, 300)}`); });
-    await pg.goto('/', { waitUntil: 'domcontentloaded' }); await pg.locator('main h2').first().waitFor(); assert(/^Work$/.test((await pg.locator('main h2').first().innerText()).trim()), 'the employee did not land in their work queue');
+    await pg.goto('/', { waitUntil: 'domcontentloaded' }); await pg.locator('main h2').first().waitFor(); assert(/^Dashboard$/.test((await pg.locator('main h2').first().innerText()).trim()), 'the employee did not land in their work queue');
     assert((await pg.locator('nav a[href="/admin"]').count()) === 0, 'an Executive sees the Admin menu');
     // the used code cannot be used again, in a fresh session
     const r = await open(); try { await r.pg.getByLabel('Work email').fill(email); await r.pg.getByRole('button', { name: 'Email me a code' }).click(); await r.pg.locator('#code').fill(c2); await r.pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await r.pg.locator('[role=alert]').first().waitFor(); assert(/sign-in/.test(r.pg.url()), 'a used code signed in again'); } finally { await r.ctx.close(); }

@@ -17,7 +17,14 @@ export interface Calendar { events: CalEvent[]; missingDate: { count: number; hr
 
 /** month is YYYY-MM. */
 export async function calendarMonth(db: Db, actor: Actor, month: string, asOf: string): Promise<Calendar> {
-  const from = `${month}-01`; const to = lastDay(month);
+  const events = await calendarEvents(db, actor, `${month}-01`, lastDay(month), asOf);
+  // An invoice with no client-booked date has no due date: it is counted for its queue, never placed on a day.
+  const missing = can(actor, 'report.counts') ? (await queueRows(db, actor, 'clientdate', asOf)).length : null;
+  return { events, missingDate: missing === null ? null : { count: missing, href: '/billing?view=clientdate' } };
+}
+
+/** Every dated event between two ISO dates (inclusive) that this actor may see. */
+export async function calendarEvents(db: Db, actor: Actor, from: string, to: string, asOf: string): Promise<CalEvent[]> {
   const inRange = (d: string | null | undefined): d is string => !!d && d >= from && d <= to;
   const events: CalEvent[] = [];
   const p: unknown[] = []; const w = tripScope(actor, p);
@@ -39,9 +46,6 @@ export async function calendarMonth(db: Db, actor: Actor, month: string, asOf: s
   if (can(actor, 'settlement.view') && !actor.assignedClientIds.length && actor.role !== 'operations_manager') {
     for (const s of await listSettlements(db, actor)) if (s.status === 'approved' && s.payment_status !== 'paid' && inRange(s.due_date ? String(s.due_date).slice(0, 10) : null)) events.push({ date: String(s.due_date).slice(0, 10), kind: 'vendor_due', title: s.settlement_no, detail: `${s.vendor_name}${s.hold_reason ? ' · on hold' : ''}`, href: `/settlements/${s.id}` });
   }
-  // An invoice with no client-booked date has no due date: it is counted for its queue, never placed on a day.
-  const missing = can(actor, 'report.counts') ? (await queueRows(db, actor, 'clientdate', asOf)).length : null;
-  events.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title));
-  return { events, missingDate: missing === null ? null : { count: missing, href: '/billing?view=clientdate' } };
+  return events.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title));
 }
 function lastDay(month: string) { const [y, m] = month.split('-').map(Number); return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`; }

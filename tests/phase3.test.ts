@@ -179,7 +179,7 @@ describe('post-delivery adjustments', () => {
       await expectAppError(payExtra(db, a.finch, x.id, pay), 'conflict'); // Admin has not approved the unreimbursed extra
       await expectAppError(approveExtra(db, a.finch, x.id, 'ok'), 'forbidden');
       await approveExtra(db, a.asha, x.id, 'Owner accepts the cost');
-      await expectAppError(payExtra(db, a.asha, x.id, pay), 'forbidden'); // Admin approves, Finance pays
+      await expectAppError(payExtra(db, a.ines, x.id, pay), 'forbidden'); // Billing cannot pay
       const p1 = await payExtra(db, a.finch, x.id, pay); const p2 = await payExtra(db, a.finch, x.id, pay);
       expect(p2.id).toBe(p1.id);
       await expectAppError(payExtra(db, a.finch, x.id, { ...pay, amount: '600' }), 'conflict'); // same key, different money

@@ -1,7 +1,7 @@
 // Balance resolutions: the only way, besides a receipt, to clear an overdue invoice balance without payment. Finance proposes with evidence,
 // a different Administrator approves. The adjustment lowers the balance and posts its own ledger entry, shown separately from receipts and notes.
 import type { Db } from './db';
-import { type Actor, can, requireAbility } from './access';
+import { type Actor, can, requireAbility, isSelf } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { rupeesToPaise } from './money';
@@ -35,7 +35,7 @@ export async function decideResolution(db: Db, actor: Actor, id: string, decisio
   const r = (await db.query('select * from balance_resolutions where id=$1 for update', [id])).rows[0]; if (!r) throw notFound('Adjustment not found');
   const inv = await loadInvoice(db, actor, r.invoice_id);
   if (r.status !== 'proposed') throw conflict(`This adjustment is already ${r.status}`);
-  if (r.proposed_by === actor.employeeId) throw forbidden('A different person must decide an adjustment you proposed');
+  if (isSelf(actor, r.proposed_by)) throw forbidden('A different person must decide an adjustment you proposed');
   if (decision === 'reject' && !reason.trim()) throw invalid({ reason: 'Give the reason' });
   if (decision === 'approve') {
     const b = await invoiceBalance(db, r.invoice_id); if (BigInt(r.amount_paise) > b.outstanding) throw conflict('The balance is now lower than this adjustment');

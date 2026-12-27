@@ -1,5 +1,5 @@
 import type { Db } from './db';
-import { type Actor, requireAbility, loadActor } from './access';
+import { type Actor, requireAbility, loadActor, isSelf } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 
@@ -44,7 +44,7 @@ export async function decideEdit(db: Db, actor: Actor, id: string, decision: 'ap
   requireAbility(actor, 'editrequest.decide');
   const er = (await db.query('select * from edit_requests where id=$1 for update', [id])).rows[0];
   if (!er) throw notFound();
-  if (er.requested_by === actor.employeeId) throw forbidden('The requester cannot approve their own edit request');
+  if (isSelf(actor, er.requested_by)) throw forbidden('The requester cannot approve their own edit request');
   if (er.decision !== 'pending') throw conflict(`Request is already ${er.decision}`);
   if (decision === 'rejected' && !reason?.trim()) throw invalid({ reason: 'A reason is required to reject' });
   const r = await db.query(
