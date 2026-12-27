@@ -160,10 +160,14 @@ describe('client scope, org isolation, revocation and effective dates', () => {
       await expectAppError(updateEmployee(db, a, FIX.emp.hari, { role: 'administrator' }, { accessChange: true }), 'validation', 'role');
     });
   });
-  it('work email and code are read-only on an existing employee', async () => {
+  it('an Administrator can change another person\u2019s work email, but not code or their own email, and never to a taken address', async () => {
     await as(FIX.emp.asha, async (db, a) => {
-      await expectAppError(updateEmployee(db, a, FIX.emp.hari, { work_email: 'new@example.test' }), 'validation', 'work_email');
-      await updateEmployee(db, a, FIX.emp.hari, { work_email: 'hari@example.test', full_name: 'Hari Head II' });
+      await expectAppError(updateEmployee(db, a, FIX.emp.hari, { work_email: 'not-an-email' }), 'validation', 'work_email');
+      await expectAppError(updateEmployee(db, a, FIX.emp.hari, { work_email: 'asha@example.test' }), 'validation', 'work_email');
+      await expectAppError(updateEmployee(db, a, FIX.emp.asha, { work_email: 'asha2@example.test' }), 'validation', 'work_email');
+      await expectAppError(updateEmployee(db, a, FIX.emp.hari, { code: 'NEWCODE' }), 'validation', 'code');
+      await updateEmployee(db, a, FIX.emp.hari, { work_email: ' Hari.New@Example.test ', full_name: 'Hari Head II' });
+      expect((await db.query('select work_email from employees where id=$1', [FIX.emp.hari])).rows[0].work_email).toBe('hari.new@example.test');
     });
   });
   it('bank account numbers are masked unless the user is authorised Finance or Administrator', async () => {

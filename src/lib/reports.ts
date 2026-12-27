@@ -3,16 +3,17 @@ import type { Db } from './db';
 import { type Actor, can, requireAbility } from './access';
 import { clientScope, tripScope } from './scope';
 import { addDays, daysBetween } from './delivery';
-import { invoiceBalance, fyOf } from './invoices';
+import { invoiceBalance, fyOf, lrBlockers } from './invoices';
 
-export type QueueKey = 'delivery' | 'pod' | 'ready' | 'approval' | 'submission' | 'clientdate';
+export type QueueKey = 'delivery' | 'pod' | 'ready' | 'blocked' | 'approval' | 'submission' | 'clientdate';
 export const QUEUES: Record<QueueKey, { label: string; hint: string; basis: string; unit: 'lr' | 'invoice' }> = {
   delivery: { label: 'Delivery to record', hint: 'Issued LRs with no delivery milestone', basis: 'Age from trip date', unit: 'lr' },
   pod: { label: 'POD pending', hint: 'Delivered or dispatched LRs without an accepted POD', basis: 'Age from actual delivery date (trip date when delivery is missing)', unit: 'lr' },
-  ready: { label: 'POD accepted, awaiting invoice', hint: 'Accepted POD, not on an active invoice', basis: 'Age from POD acceptance date', unit: 'lr' },
-  approval: { label: 'Invoices pending approval', hint: 'Prepared, waiting for an independent approver', basis: 'Age from invoice preparation', unit: 'invoice' },
+  ready: { label: 'Ready to invoice', hint: 'Passes every invoicing check (issued, advance cleared or confirmed not needed, required POD accepted) and is not on an active invoice', basis: 'Age from POD acceptance date', unit: 'lr' },
+  blocked: { label: 'Blocked', hint: 'Issued LRs not yet invoiceable; each row gives the one reason to fix first and opens the place to fix it', basis: 'Age from POD acceptance, else delivery, else trip date', unit: 'lr' },
+  approval: { label: 'Awaiting Finance approval', hint: 'Prepared, waiting for an independent approver', basis: 'Age from invoice preparation', unit: 'invoice' },
   submission: { label: 'Invoices pending submission', hint: 'Approved, no actual send date recorded', basis: 'Age from invoice preparation', unit: 'invoice' },
-  clientdate: { label: 'Sent, client date missing', hint: 'Sent, but the date the client recorded it is not entered, so there is no due date', basis: 'Age from the send date', unit: 'invoice' },
+  clientdate: { label: 'Awaiting client-booked date', hint: 'Sent, but the date the client recorded it is not entered, so there is no due date', basis: 'Age from the send date', unit: 'invoice' },
 };
 /** Owner-approved bands (P3-12). Start dates per queue are labelled on screen and are validated in dashboard UAT. */
 export const BANDS: { key: string; label: string; min: number; max: number }[] = [
@@ -20,9 +21,12 @@ export const BANDS: { key: string; label: string; min: number; max: number }[] =
 ];
 export const bandOf = (age: number) => BANDS.find((b) => Math.max(0, age) >= b.min && Math.max(0, age) <= b.max)!.key;
 /** SLAs are not defined by the owner except POD (the due date). Others show "not configured" rather than a guess. */
-export const SLA_DAYS: Record<QueueKey, number | null> = { delivery: null, pod: null, ready: null, approval: null, submission: null, clientdate: null };
+export const SLA_DAYS: Record<QueueKey, number | null> = { delivery: null, pod: null, ready: null, blocked: null, approval: null, submission: null, clientdate: null };
 
 export interface QRow { id: string; kind: 'lr' | 'invoice'; ref: string; sub: string | null; client_id: string; client_name: string; route: string | null; age: number; baseDate: string; basis: string; revenue: string | null; lrCount: number; overdue: boolean | null; note: string | null; href: string }
+
+/** The trip tab where a blocking reason is fixed (advance → Advances; POD or delivery → Dispatch & POD). */
+export const blockerTab = (reason: string) => /advance|Trip Approval was reopened/i.test(reason) ? 'advances' : /POD|delivery/i.test(reason) ? 'dispatch' : 'overview';
 
 export async function queueRows(db: Db, actor: Actor, q: QueueKey, asOf: string): Promise<QRow[]> {
   requireAbility(actor, 'report.counts');
@@ -32,17 +36,20 @@ export async function queueRows(db: Db, actor: Actor, q: QueueKey, asOf: string)
     const w = tripScope(actor, p); w.push(`t.status='issued'`);
     if (q === 'delivery') w.push('d.id is null');
     if (q === 'pod') w.push(`(pod.id is null or pod.status <> 'accepted')`);
-    if (q === 'ready') { w.push(`pod.status='accepted'`, `not exists (select 1 from invoice_lrs il where il.trip_id=t.id and il.active)`); }
-    const rows = (await db.query(`select t.id, t.lr_no, t.hard_lr_ref, t.trip_date, t.client_id, c.name client_name, r.name route_name, (t.quote->'components'->>'revenue') revenue,
-        d.delivery_date, d.outcome, d.exception_kind, d.exception_cleared_by, pod.status pod_status, pod.due_date, pod.qualifying_received_date, pod.accepted_date, pod.base_source
+    if (q === 'ready') w.push(`pod.status='accepted'`);
+    if (q === 'ready' || q === 'blocked') w.push(`not exists (select 1 from invoice_lrs il where il.trip_id=t.id and il.active)`);
+    let rows = (await db.query(`select t.id, t.lr_no, t.hard_lr_ref, t.trip_date, t.client_id, c.name client_name, r.name route_name, (t.quote->'components'->>'revenue') revenue,
+        d.delivery_date, d.outcome, d.exception_kind, d.exception_cleared_by, pod.status pod_status, pod.due_date, pod.qualifying_received_date, pod.accepted_date, pod.base_source, to_jsonb(t) trip_row
       from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id left join deliveries d on d.trip_id=t.id left join pod_records pod on pod.trip_id=t.id
       where ${w.join(' and ')} order by t.lr_no`, p)).rows;
+    const held = new Map<string, string>(); // the same check invoice creation uses, so the queue shows exactly why an LR cannot be billed
+    if (q === 'ready' || q === 'blocked') { for (const x of rows) { const why = await lrBlockers(db, x.trip_row); if (why.length) held.set(x.id, why[0] + (why.length > 1 ? ` (+${why.length - 1} more)` : '')); } rows = rows.filter((x) => held.has(x.id) === (q === 'blocked')); }
     return rows.map((x) => {
-      const base = q === 'delivery' ? x.trip_date : q === 'pod' ? (x.delivery_date ?? x.trip_date) : x.accepted_date;
+      const base = q === 'delivery' ? x.trip_date : q === 'pod' ? (x.delivery_date ?? x.trip_date) : (x.accepted_date ?? (q === 'blocked' ? x.delivery_date ?? x.trip_date : null));
       const src = q === 'pod' ? (x.delivery_date ? 'actual delivery date' : 'trip date (delivery missing)') : q === 'delivery' ? 'trip date' : 'POD acceptance date';
-      const blocked = q === 'ready' && x.outcome && (x.outcome !== 'delivered' || x.exception_kind) && !x.exception_cleared_by ? 'Delivery exception not cleared' : null;
+      const blocked = q === 'blocked' ? held.get(x.id) ?? null : null;
       return { id: x.id, kind: 'lr' as const, ref: x.lr_no, sub: x.hard_lr_ref, client_id: x.client_id, client_name: x.client_name, route: x.route_name, age: daysBetween(base, asOf), baseDate: base, basis: src,
-        revenue: money ? x.revenue : null, lrCount: 1, overdue: q === 'pod' ? (x.due_date ? x.due_date < asOf : null) : SLA_DAYS[q] === null ? null : daysBetween(base, asOf) > SLA_DAYS[q]!, note: blocked ?? (q === 'pod' && !x.due_date ? 'POD policy missing' : q === 'pod' && !x.delivery_date ? 'Delivery date missing; due date is a forecast' : null), href: `/trips/${x.id}` };
+        revenue: money ? x.revenue : null, lrCount: 1, overdue: q === 'pod' ? (x.due_date ? x.due_date < asOf : null) : SLA_DAYS[q] === null ? null : daysBetween(base, asOf) > SLA_DAYS[q]!, note: blocked ?? (q === 'pod' && !x.due_date ? 'POD policy missing' : q === 'pod' && !x.delivery_date ? 'Delivery date missing; due date is a forecast' : null), href: `/trips/${x.id}${blocked ? `?tab=${blockerTab(blocked)}` : ''}` };
     });
   }
   const w = clientScope(actor, p, 'i.client_id');
@@ -127,9 +134,9 @@ export async function salesReport(db: Db, actor: Actor, month: string, asOf: str
   const ytd = await one(fyStart(to), to); const priorYtd = await one(shiftYear(fyStart(to), -1), shiftYear(to, -1));
   const growth = prior.sales === 0n ? null : pct(cur.sales - prior.sales, prior.sales < 0n ? -prior.sales : prior.sales);
   const pt: unknown[] = [from, to]; const wt = tripScope(actor, pt);
-  const byClient = (await db.query(`select c.name label, count(*)::int n from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id where t.status='issued' and t.trip_date between $1 and $2 ${wt.length ? 'and ' + wt.join(' and ') : ''} group by c.name order by c.name`, pt)).rows;
+  const byClient = (await db.query(`select c.id, c.name label, count(*)::int n from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id where t.status='issued' and t.trip_date between $1 and $2 ${wt.length ? 'and ' + wt.join(' and ') : ''} group by c.id, c.name order by c.name`, pt)).rows;
   const pv: unknown[] = [from, to]; const wv = tripScope(actor, pv);
-  const byVendor = (await db.query(`select v.name label, count(*)::int n from trips t join routes r on r.id=t.route_id join vendors v on v.id=t.billing_vendor_id where t.status='issued' and t.trip_date between $1 and $2 ${wv.length ? 'and ' + wv.join(' and ') : ''} group by v.name order by v.name`, pv)).rows;
+  const byVendor = (await db.query(`select v.id, v.name label, count(*)::int n from trips t join routes r on r.id=t.route_id join vendors v on v.id=t.billing_vendor_id where t.status='issued' and t.trip_date between $1 and $2 ${wv.length ? 'and ' + wv.join(' and ') : ''} group by v.id, v.name order by v.name`, pv)).rows;
   const rec = await receivables(db, actor, asOf);
   const overdue = rec.filter((r) => r.days_past_due !== null && r.days_past_due > 0).reduce((s, r) => s + BigInt(r.outstanding), 0n);
   const showMargin = can(actor, 'report.margin');

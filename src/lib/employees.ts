@@ -87,13 +87,19 @@ async function addRevision(db: Db, actor: Actor, employeeId: string, a: Awaited<
   return seq;
 }
 
-/** Work email is read-only on an existing employee: any attempt to change it is rejected. */
+/** An Administrator may change a person's work email. Their open sessions end (sign-in is tied to the email); you cannot change your own, so a typo can never lock the Administrator out. */
 export async function updateEmployee(db: Db, actor: Actor, id: string, raw: EmployeeInput, opts: { accessChange?: boolean } = {}) {
   requireAbility(actor, 'employee.manage');
   const emp = (await db.query('select * from employees where id=$1 for update', [id])).rows[0];
   if (!emp) throw notFound();
   const e: FieldErrors = {};
-  if (raw.work_email !== undefined && raw.work_email.trim().toLowerCase() !== emp.work_email) e.work_email = 'Work email cannot be changed';
+  const newEmail = raw.work_email?.trim().toLowerCase();
+  const emailChanged = newEmail !== undefined && newEmail !== emp.work_email;
+  if (emailChanged) {
+    if (!EMAIL_RE.test(newEmail)) e.work_email = 'Enter a valid work email';
+    else if (id === actor.employeeId) e.work_email = 'You cannot change your own sign-in email';
+    else if ((await db.query('select 1 from employees where work_email=$1', [newEmail])).rowCount) e.work_email = 'Already in use by another person';
+  }
   if (raw.code !== undefined && raw.code.trim() !== emp.code) e.code = 'Employee code cannot be changed';
   if (raw.mobile && !PHONE_RE.test(raw.mobile)) e.mobile = 'Enter a valid 10-digit mobile number';
   if (raw.full_name !== undefined && !raw.full_name.trim()) e.full_name = 'Required';
@@ -104,8 +110,19 @@ export async function updateEmployee(db: Db, actor: Actor, id: string, raw: Empl
     a = await validateAccess(db, { ...cur, ...raw }, cur ? { role: cur.role } : undefined);
     Object.assign(e, a.e);
     if (id === actor.employeeId && a.status === 'inactive') e.status = 'You cannot deactivate your own access';
+    // the last active Administrator cannot be demoted or switched off, whoever asks
+    if (cur?.role === 'administrator' && cur.status === 'active' && (a.role !== 'administrator' || a.status === 'inactive')) {
+      const others = (await db.query(`select count(*)::int n from employees e join lateral (select role, status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) x on true where e.id <> $1 and x.role='administrator' and x.status='active'`, [id])).rows[0].n;
+      if (!others) e.role = 'This is the last active Administrator. Add another Administrator first.';
+    }
   }
   if (Object.keys(e).length) throw invalid(e);
+  if (emailChanged) {
+    try { await db.query('update employees set work_email=$2 where id=$1', [id, newEmail]); }
+    catch (err: any) { if (err.code === '23505') throw invalid({ work_email: 'Already in use by another person' }); throw err; }
+    await db.query('select auth_revoke_sessions($1)', [id]);
+    await audit(db, actor, { entityType: 'employee', entityId: id, action: 'email_change', from: emp.work_email, to: newEmail });
+  }
   await db.query('update employees set full_name=coalesce($2,full_name), mobile=$3, department=$4, designation=$5 where id=$1',
     [id, raw.full_name?.trim() ?? null, raw.mobile ?? emp.mobile, raw.department ?? emp.department, raw.designation ?? emp.designation]);
   let seq: number | undefined;

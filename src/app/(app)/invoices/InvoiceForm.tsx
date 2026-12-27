@@ -24,17 +24,19 @@ export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, tod
         <label className="f">Invoice date<input type="date" name="invoice_date" defaultValue={kept?.invoice_date ?? today} max={today} required />{err('invoice_date')}</label>
         <p className="muted">The invoice number is issued from the Billing Settings series when Finance approves it.</p>
       </div>
+      <p className="muted"><button type="button" className="secondary sm" onClick={() => setSel(new Set(sel.size ? [] : lrs.slice(0, max).map((l) => l.id)))}>{sel.size ? 'Clear selection' : `Select first ${Math.min(max, lrs.length)}`}</button> {lrs.length} LR{lrs.length === 1 ? '' : 's'} ready for this client.</p>
       <table><thead><tr><th><span className="sr-only">Select</span></th><th>LR</th><th>Hard copy</th><th>Billing GSTIN</th><th>Trip date</th><th>POD accepted</th><th className="num">LR revenue</th><th className="num">Approved extras</th></tr></thead><tbody>
         {lrs.map((l) => <tr key={l.id}><td><input type="checkbox" name="trip_ids" value={l.id} checked={sel.has(l.id)} aria-label={`Select ${l.lr_no}`} onChange={(e) => { const n = new Set(sel); if (e.target.checked) n.add(l.id); else n.delete(l.id); setSel(n); }} /></td><td>{l.lr_no}</td><td>{l.hard_lr_ref}</td><td>{l.billing_gstin ?? '—'}</td><td>{l.trip_date}</td><td>{l.accepted_date}</td><td className="num">{formatInr(l.base)}</td><td className="num">{BigInt(l.adjustments) > 0n ? formatInr(l.adjustments) : '—'}</td></tr>)}
         {!lrs.length && <tr><td colSpan={8} className="muted">No LR for this client is ready: it needs an accepted POD, a saved price and no active invoice.</td></tr>}</tbody></table>
       {err('trip_ids')}
-      <table style={{ maxWidth: 420, marginTop: 12 }}><tbody>
-        <tr><td>Selected LRs</td><td className="num">{rows.length} of max {max}</td></tr>
-        <tr><td>Pre-GST base</td><td className="num">{formatInr(base)}</td></tr>
-        <tr><td>GST {gstPct ?? '—'}% ({gstSource})</td><td className="num">{tax === null ? '—' : formatInr(tax)}</td></tr>
-        <tr className="total"><td>Gross</td><td className="num">{tax === null ? '—' : formatInr(base + tax)}</td></tr></tbody></table>
       {gstins.size > 1 && <div className="blocker" role="alert">These LRs are billed under different GSTINs. One invoice carries one client and one billing GSTIN: select LRs with the same GSTIN.</div>}
-      <div className="actions"><button type="submit" disabled={pending || !rows.length || gstPct === null || gstins.size > 1}>{pending ? 'Creating…' : 'Create invoice for approval'}</button></div>
+      <div className="reviewbar" role="region" aria-label="Invoice review totals" aria-live="polite">
+        <span className="tot">Selected LRs<strong>{rows.length} of max {max}</strong></span>
+        <span className="tot">Pre-GST base<strong>{formatInr(base)}</strong></span>
+        <span className="tot">GST {gstPct ?? '—'}% ({gstSource})<strong>{tax === null ? '—' : formatInr(tax)}</strong></span>
+        <span className="tot">Gross<strong>{tax === null ? '—' : formatInr(base + tax)}</strong></span>
+        <div className="actions"><button type="submit" disabled={pending || !rows.length || gstPct === null || gstins.size > 1}>{pending ? 'Creating…' : 'Create invoice for approval'}</button></div>
+      </div>
     </form>
   );
 }

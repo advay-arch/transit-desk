@@ -9,6 +9,7 @@ import { conflict, forbidden, invalid, notFound } from './errors';
 import { effectiveSettings } from './workflow';
 import { nextSeq } from './trips';
 import { postLedger } from './ledger';
+import { invoiceBlocker } from './clearance';
 import { payable, needsAdmin } from './adjustments';
 import { addDays, nextOpenMonth } from './delivery';
 import { istDate, isValidDate, fyOf } from './time';
@@ -31,7 +32,7 @@ export interface Line {
   vendor_cost_paise: bigint; extras_paise: bigint; recoveries_paise: bigint; advance_bank_paise: bigint; advance_diesel_paise: bigint; extras_paid_paise: bigint;
   balance_paise: bigint; eligible_month: string; rolled_from_month: string | null; utrs: string[];
 }
-export interface Exclusion { trip_id: string; lr_no: string; code: string; reason: string }
+export interface Exclusion { trip_id: string; lr_no: string; code: string; reason: string; settlement_id?: string | null }
 
 /** One LR's vendor-side money, from the same facts the trip settlement inputs show. */
 async function lrMoney(db: Db, t: Row) {
@@ -59,7 +60,7 @@ async function collect(db: Db, vendorId: string, month: string, selfId: string |
     where t.billing_vendor_id=$1 and t.status='issued' and t.lr_no is not null
       and (coalesce(p.service_month, to_char(t.trip_date,'YYYY-MM'))=$2 or p.eligible_month=$2 or p.rolled_from_month=$2) order by t.lr_no`, [vendorId, month])).rows;
   const lines: Line[] = []; const excluded: Exclusion[] = [];
-  const ex = (r: Row, code: string, reason: string) => excluded.push({ trip_id: r.id, lr_no: r.lr_no, code, reason });
+  const ex = (r: Row, code: string, reason: string) => excluded.push({ trip_id: r.id, lr_no: r.lr_no, code, reason, ...(code === 'already_settled' ? { settlement_id: r.settlement_id } : {}) });
   for (const r of rows) {
     if (r.settlement_id && r.settlement_id !== selfId) { ex(r, 'already_settled', r.sstatus === 'approved' ? `Already settled in ${r.settlement_no} (${r.smonth})` : `Already in prepared settlement ${r.settlement_no}`); continue; }
     if (r.pod_status !== 'accepted') { ex(r, 'pod_pending', `POD ${r.pod_status ? `is "${r.pod_status}"` : 'has not been recorded'}: a vendor LR is settled only after the POD is accepted`); continue; }
@@ -68,6 +69,8 @@ async function collect(db: Db, vendorId: string, month: string, selfId: string |
       ex(r, 'moved_later', r.late ? `Late POD (received ${r.qdate}, due ${r.due}): eligible in ${r.eligible_month}` : `Month ${r.rolled_from_month ?? month} is closed: moved to the next open month ${r.eligible_month}`); continue;
     }
     if (r.eligible_month < month) { ex(r, 'earlier_month', `Eligible since ${r.eligible_month} and not yet settled: settle that month`); continue; }
+    const inv = await invoiceBlocker(db, r.id); // client side first: an issued invoice that has posted to the client ledger. Collections stay separate.
+    if (inv) { ex(r, 'invoice_pending', inv); continue; }
     const m = await lrMoney(db, r);
     if (m.cost === null) { ex(r, 'no_cost', 'No approved vendor cost on this LR'); continue; }
     const ben = m.beneficiary ? (await db.query('select name from vendors where id=$1', [m.beneficiary])).rows[0]?.name ?? null : null;
@@ -171,6 +174,10 @@ export async function approveSettlement(db: Db, actor: Actor, id: string, o: { b
   if (st.status === 'approved') throw conflict('This settlement is already approved');
   if (st.status !== 'prepared') throw conflict('This settlement was cancelled');
   if (st.prepared_by === actor.employeeId) throw forbidden('A different person must approve a settlement you prepared');
+  for (const l of (await db.query('select sl.trip_id, t.lr_no from settlement_lrs sl join trips t on t.id=sl.trip_id where sl.settlement_id=$1 and sl.active order by t.lr_no', [id])).rows) { // a stale preview cannot release payment
+    const why = await invoiceBlocker(db, l.trip_id);
+    if (why) throw conflict(`${l.lr_no} can no longer be settled: ${why}. Cancel this settlement and prepare it again.`);
+  }
   const c = await compute(db, st.vendor_id, st.month, rupeeText(st.onboarding_recovery_paise), id);
   if (c.errors.length) throw invalid({ settlement: c.errors.join('; ') });
   if (c.hash !== st.calc_hash) throw conflict('Inputs changed since this settlement was prepared (a payment, extra, POD or vendor setting moved). Cancel it and prepare again');

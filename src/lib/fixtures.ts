@@ -249,6 +249,10 @@ async function seedPhase3(D: any, mode: 'delivered' | 'full') {
   await reviewAdjustment(D, finch, extra.id, 'approve', '', { basis: 'client_approval', ref: 'CLIENT-MAIL-SYN-1' });
   const dmg = await proposeAdjustment(D, ines, FIX.trip.lrA, { category: 'damage', client_effect: 'credit', client_amount: '500', vendor_effect: 'recovery', vendor_amount: '500', payer: 'vendor', liable: 'vendor', reason: 'Damaged bags (synthetic)', evidence_ref: 'DMG-SYN-1', request_key: 'fx-damage' });
   await reviewAdjustment(D, finch, dmg.id, 'approve');
+  // LR-B's accepted advance is paid before it is invoiced: an unpaid required advance blocks invoicing.
+  const advB = (await D.query('select id from advances where trip_id=$1', [FIX.trip.lrB])).rows[0];
+  const sheetB = await createBatch(D, finch, { sheetDate: '2027-02-05', advanceIds: [advB.id] }, D_('2027-02-05')); await verifyBatch(D, casey, sheetB.id, 'verify');
+  await recordPayment(D, finch, sheetB.id, { vendorId: FIX.vendor.roadFleet, utr: 'SYNTHUTR0002', paidOn: istDate(new Date()), amount: '5400.00' }, new Date());
   // One draft is rejected and releases the LR; the real invoice is LR-A + LR-B (12,500 + 8,000 + 1,000 = 21,500 base).
   const bad = await createInvoice(D, ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-09', trip_ids: [FIX.trip.lrA] }, D_('2027-02-09'));
   await rejectInvoice(D, casey, bad.id, 'Synthetic rejection: LR-B belongs on the same invoice');

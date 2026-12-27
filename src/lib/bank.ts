@@ -162,7 +162,7 @@ export async function reconcileBatch(db: Db, actor: Actor, id: string) {
   requireAbility(actor, 'bank.view');
   const b = (await db.query('select * from bank_batches where id=$1', [id])).rows[0]; if (!b) throw notFound('Batch not found');
   const ls = await frozenLines(db, id);
-  const rows = [] as { ref: string; source: string; leg: string; beneficiary: string; amount_paise: string; diesel_paise: string; utr: string | null; state: string; warning: string | null; lrs: any[] }[];
+  const rows = [] as { settlement_id: string | null; advance_batch_id: string | null; beneficiary_id: string; ref: string; source: string; leg: string; beneficiary: string; amount_paise: string; diesel_paise: string; utr: string | null; state: string; warning: string | null; lrs: any[] }[];
   for (const l of ls) {
     let paid: any; let warning: string | null = null;
     if (l.settlement_id) {
@@ -172,7 +172,7 @@ export async function reconcileBatch(db: Db, actor: Actor, id: string) {
       paid = (await db.query(`select amount_paise, vendor_id beneficiary_id, utr from advance_payments where batch_id=$1 and vendor_id=$2 and status='recorded' and kind='bank'`, [l.advance_batch_id, l.beneficiary_id])).rows[0];
     }
     const ben = (await db.query('select name from vendors where id=$1', [l.beneficiary_id])).rows[0].name;
-    rows.push({ ref: l.bank_ref, source: l.settlement_no ?? l.adv_no, leg: l.leg, beneficiary: ben, amount_paise: String(l.amount_paise), diesel_paise: String(l.diesel_paise), utr: paid?.utr ?? null, warning, lrs: l.lrs,
+    rows.push({ settlement_id: l.settlement_id ?? null, advance_batch_id: l.advance_batch_id ?? null, beneficiary_id: l.beneficiary_id, ref: l.bank_ref, source: l.settlement_no ?? l.adv_no, leg: l.leg, beneficiary: ben, amount_paise: String(l.amount_paise), diesel_paise: String(l.diesel_paise), utr: paid?.utr ?? null, warning, lrs: l.lrs,
       state: !paid ? 'awaiting_payment' : (BigInt(paid.amount_paise) === BigInt(l.amount_paise) && paid.beneficiary_id === l.beneficiary_id ? 'paid' : 'mismatch') });
   }
   const sum = (s: string) => rows.filter((r) => r.state === s).reduce((x, r) => x + BigInt(r.amount_paise), 0n); const lineTotal = rows.reduce((x, r) => x + BigInt(r.amount_paise), 0n);
@@ -193,3 +193,42 @@ export async function cancelBankBatch(db: Db, actor: Actor, id: string, reason: 
   await db.query('update bank_batch_lines set active=false where batch_id=$1', [id]);
   await audit(db, actor, { entityType: 'bank_batch', entityId: id, action: 'cancel', from: b.status, reason: reason.trim(), detail: { batch_no: b.batch_no, was_released: b.status === 'released' } });
 }
+
+/** What a batch can carry today. Shown on the Bank page so nobody expects a payment type that is not there. */
+export const BANK_PAYMENT_TYPES = [
+  { type: 'Vendor settlement, freight (net of TDS and recoveries)', supported: true, note: 'Approved settlement with no hold and an unpaid base amount.' },
+  { type: 'Vendor settlement, GST leg', supported: true, note: 'Only after the vendor invoice is verified in GSTR-2B.' },
+  { type: 'Advance sheet, bank part', supported: true, note: 'A verified sheet whose LRs are on no approved settlement. The diesel part is not a bank payment and is left out of the total.' },
+  { type: 'Single trip advance outside a verified sheet', supported: false, note: 'Excluded for now: put it on an advance sheet and verify the sheet.' },
+  { type: 'Client refunds, payroll, other payees', supported: false, note: 'Not supported.' },
+] as const;
+
+export interface BankAttentionItem { kind: 'hold' | 'invalid' | 'awaiting' | 'mismatch' | 'gst_wait' | 'approval'; ref: string; who: string; reason: string; amount_paise: string | null; href: string | null; fix: string }
+/** One list of everything Finance must look at on the Bank page, each with the reason and the record that resolves it. Links are given only when the viewer can open the target. */
+export async function bankAttention(db: Db, actor: Actor, can: (ability: string) => boolean): Promise<BankAttentionItem[]> {
+  requireAbility(actor, 'bank.view');
+  const out: BankAttentionItem[] = []; const stl = (id: string) => can('settlement.view') ? `/settlements/${id}` : null;
+  const held = (await db.query(`select s.id, s.settlement_no, s.hold_reason, (s.base_payable_paise + s.gst_paise)::text amt, v.name from vendor_settlements s join vendors v on v.id=s.beneficiary_id where s.status='approved' and s.hold_reason is not null order by s.settlement_no`)).rows;
+  for (const h of held) out.push({ kind: 'hold', ref: h.settlement_no, who: h.name, reason: h.hold_reason, amount_paise: h.amt, href: stl(h.id), fix: 'Open settlement' });
+  const gst = (await db.query(`select s.id, s.settlement_no, s.gst_paise::text amt, v.name from vendor_settlements s join vendors v on v.id=s.beneficiary_id where s.status='approved' and s.hold_reason is null and s.gst_paise > 0
+      and not exists (select 1 from settlement_gst_verifications g where g.settlement_id=s.id) and not exists (select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='gst') order by s.settlement_no`)).rows;
+  for (const g of gst) out.push({ kind: 'gst_wait', ref: g.settlement_no, who: g.name, reason: 'GST leg cannot be batched until the vendor invoice is verified in GSTR-2B', amount_paise: g.amt, href: stl(g.id), fix: 'Verify GST' });
+  const pv = await previewBankBatch(db, actor);
+  for (const l of pv.lines) {
+    const own = l.problems.filter((p) => !p.startsWith('Already in batch'));
+    if (own.length) out.push({ kind: 'invalid', ref: `${l.ref} · ${l.leg === 'gst' ? 'GST' : l.leg === 'advance' ? 'Advance' : 'Freight'}`, who: l.beneficiary, reason: own.join('; '), amount_paise: l.amount_paise, href: l.beneficiary_id ? `/masters/vendor/${l.beneficiary_id}` : null, fix: 'Open beneficiary' });
+  }
+  const batches = (await db.query(`select id, batch_no, status, prepared_by from bank_batches where status in ('prepared','approved','released') order by prepared_at`)).rows;
+  for (const b of batches) {
+    if (b.status === 'prepared' && can('bank.approve') && b.prepared_by !== actor.employeeId) out.push({ kind: 'approval', ref: b.batch_no, who: 'Batch', reason: 'Prepared by another Finance user; waiting for your approval', amount_paise: null, href: `/bank/${b.id}`, fix: 'Review and approve' });
+    if (b.status !== 'released') continue;
+    for (const r of (await reconcileBatch(db, actor, b.id)).rows) {
+      if (r.state === 'paid') continue;
+      const href = r.settlement_id ? stl(r.settlement_id) : r.advance_batch_id && can('advance.view') ? `/advances/${r.advance_batch_id}` : null;
+      out.push({ kind: r.state === 'mismatch' ? 'mismatch' : 'awaiting', ref: `${r.source} · ${b.batch_no}`, who: r.beneficiary, reason: r.state === 'mismatch' ? `Recorded payment differs from the batch line (UTR ${r.utr ?? 'none'})` : r.warning ?? 'File generated; no payment recorded yet', amount_paise: r.amount_paise, href, fix: r.state === 'mismatch' ? 'Check payment' : 'Record payment with UTR' });
+    }
+  }
+  return out;
+}
+
+export const BATCH_LABEL: Record<string, string> = { prepared: 'Prepared · awaiting a second Finance user', approved: 'Approved · file not yet generated', released: 'File generated · payments recorded separately', cancelled: 'Cancelled', generated: 'File generated' };

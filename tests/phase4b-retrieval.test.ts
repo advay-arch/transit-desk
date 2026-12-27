@@ -10,7 +10,7 @@ import { createInvoice, approveInvoice, submitInvoice, recordClientDate } from '
 import { recordReceipt } from '../src/lib/collections';
 import { prepareArchive, verifyArchive, approveRemoval, cleanupDryRun, retrieveLr, retrieveLedger } from '../src/lib/archive';
 import { saveAttachment } from '../src/lib/files';
-import { listTrips } from '../src/lib/trips';
+import { closeTrip, getTrip, listTrips } from '../src/lib/trips';
 import { listReceipts } from '../src/lib/collections';
 import { listPods, ledgerView } from '../src/lib/history';
 import { FIX, inOrg, expectAppError } from './helpers';
@@ -21,7 +21,7 @@ beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), 'td-p4b2-')); process
 afterAll(async () => { if (prev === undefined) delete process.env.STORAGE_DIR; else process.env.STORAGE_DIR = prev; await rm(dir, { recursive: true, force: true }); });
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF');
 
-async function lr(db: Db, a: A, tag: string) { await settings(db, a); const t = await advanced(db, a, tag); await pod(db, a, t.id, '2027-01-21', '2027-01-22'); return t.id as string; }
+async function lr(db: Db, a: A, tag: string) { await settings(db, a); const t = await advanced(db, a, tag); await pod(db, a, t.id, '2027-01-21', '2027-01-22', '2027-01-22', false); return t.id as string; }
 async function invoiced(db: Db, a: A, trip: string) {
   const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-10', trip_ids: [trip] }, D_('2027-02-10'));
   await approveInvoice(db, a.casey, inv.id, D_('2027-02-10')); await submitInvoice(db, a.ines, inv.id, { submitted_on: '2027-02-10', channel: 'email', reference: 'M1' }, D_('2027-02-10'));
@@ -30,8 +30,10 @@ async function invoiced(db: Db, a: A, trip: string) {
 }
 /** Fully resolves an invoice by an approved adjustment (proposed by Finance, approved by the Administrator). */
 const adjustAll = async (db: Db, a: A, inv: { id: string; gross_paise: string }) => { const r = await proposeResolution(db, a.finch, inv.id, { kind: 'contra', amount: (Number(inv.gross_paise) / 100).toFixed(2), reason: 'Contra against client credit', evidence_ref: 'CONTRA-1' }); await decideResolution(db, a.asha, r.id, 'approve'); };
-const pay = (db: Db, a: A, inv: { id: string; gross_paise: string }, key: string) => { const amt = (Number(inv.gross_paise) / 100).toFixed(2);
-  return recordReceipt(db, a.finch, { client_id: FIX.client.buildco, received_date: '2027-03-01', bank: amt, tds: '', bank_ref: `UTR-${key}`, tds_ref: '', request_key: key, allocations: [{ invoice_id: inv.id, bank: amt }] }, D_('2027-03-01')); };
+const pay = (db: Db, a: A, inv: { id: string; gross_paise: string }, key: string) => {
+  const amt = (Number(inv.gross_paise) / 100).toFixed(2);
+  return recordReceipt(db, a.finch, { client_id: FIX.client.buildco, received_date: '2027-03-01', bank: amt, tds: '', bank_ref: `UTR-${key}`, tds_ref: '', request_key: key, allocations: [{ invoice_id: inv.id, bank: amt }] }, D_('2027-03-01'));
+};
 
 describe('history windows across trips, PODs, receipts and ledger', () => {
   it('the default hides old settled items but keeps unresolved ones; Retrieve History widens it; a period report stays complete', async () => {
@@ -43,6 +45,7 @@ describe('history windows across trips, PODs, receipts and ledger', () => {
       await recordBasePayment(db, a.finch, st.id, { utr: 'WINPAY0000001', paidOn: '2027-02-05', amount: rs(row.b) }, D_('2027-02-06'));
       await verifyVendorGst(db, a.finch, st.id, { vendor_invoice_no: 'VI-W', vendor_invoice_date: '2027-02-06', vendor_gstin: '07AAAAV0001C1Z1', gstr2b_period: '2027-02', gst_amount: rs(row.g) });
       await recordGstPayment(db, a.finch, st.id, { utr: 'WINPAY0000002', paidOn: '2027-02-07', amount: rs(row.g) }, D_('2027-02-08'));
+      await closeTrip(db, a.finch, paidT); await closeTrip(db, a.finch, paidT); expect((await db.query("select 1 from trip_events where trip_id=$1 and kind='closed'", [paidT])).rowCount).toBe(1); expect((await getTrip(db, a.finch, paidT)).next.label).toBe('Trip closed'); expect((await getTrip(db, a.omar, paidT)).next.label).toBe('Trip closed');
       const asOf = '2028-09-01'; // trip date 2027-01 is older than 15 months, still inside the online window
       const ofDefault = async () => (await listTrips(db, a.finch, { window: { asOf, history: false } })).rows.map((t: any) => t.id);
       const def = await ofDefault(); expect(def).toContain(openT); expect(def).not.toContain(paidT); // settled and old: hidden; unresolved: kept
@@ -79,7 +82,7 @@ describe('archive retrieval, from the archive and from its backup copy', () => {
         const r = await retrieveLr(db, a.finch, run.id, lrNo, which);
         expect(r.trip.id).toBe(t); expect(r.pod).toBeTruthy(); expect(r.delivery).toBeTruthy(); expect(r.proofs).toHaveLength(1); expect(Buffer.from(r.proofs[0].bytes).equals(PDF)).toBe(true); expect(r.advances).toBeDefined();
         const l = await retrieveLedger(db, a.finch, run.id, 'client', FIX.client.buildco, which);
-        expect(l.entries.map((e: any) => e.entry_type)).toEqual(['balance_adjustment']); expect(l.payments).toHaveLength(1); expect(l.adjustments.map((x: any) => x.entry_type ?? 'note')).toContain('balance_adjustment');
+        expect(l.entries.map((e: any) => e.entry_type)).toEqual(expect.arrayContaining(['invoice', 'balance_adjustment'])); expect(l.payments).toHaveLength(1); expect(l.adjustments.map((x: any) => x.entry_type ?? 'note')).toContain('balance_adjustment');
         const vl = await retrieveLedger(db, a.finch, run.id, 'vendor', V.roadFleet, which); expect(vl.entries.length).toBeGreaterThan(0); expect(vl.payments).toHaveLength(1);
       }
       expect((await db.query('select (select count(*) from trips)::int t, (select count(*) from ledger_entries)::int l, (select count(*) from attachments)::int a')).rows[0]).toEqual(n0); // nothing written back
@@ -87,6 +90,12 @@ describe('archive retrieval, from the archive and from its backup copy', () => {
       await expectAppError(retrieveLr(db, a.omar, run.id, lrNo), 'forbidden');
       await expectAppError(retrieveLedger(db, a.rohan, run.id, 'client', FIX.client.buildco), 'forbidden');
       await expectAppError(retrieveLedger(db, a.ines, run.id, 'vendor', FIX.vendor.roadFleet), 'forbidden');
+      // a Finance-level user scoped to a different client cannot recover this client's LR, proofs or ledger from either copy
+      const otherScope = { ...a.finch, assignedClientIds: [FIX.client.clientB] } as typeof a.finch;
+      for (const which of ['archive', 'backup'] as const) {
+        await expectAppError(retrieveLr(db, otherScope, run.id, lrNo, which), 'not_found');
+        await expectAppError(retrieveLedger(db, otherScope, run.id, 'client', FIX.client.buildco, which), 'forbidden');
+      }
       await expectAppError(retrieveLr(db, a.finch, run.id, 'NO-SUCH-LR'), 'not_found');
       // a damaged backup copy is refused, the archive itself still reads
       await writeFile(join(backup, 'pods.json'), '[]');
@@ -100,19 +109,19 @@ describe('balances survive year-end archival (dry run only)', () => {
   it('reconciles before and after, proposes opening-balance carry-forwards linked to the archive, is idempotent, and refuses missing or altered files', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const t = await lr(db, a, 'LRC00001'); const inv = await invoiced(db, a, t); await pay(db, a, inv, 'c-1');
-      const inv2 = await invoiced(db, a, await lr(db, a, 'LRC00002')); await adjustAll(db, a, inv2); const g2 = BigInt(inv2.gross_paise); // resolved by adjustment: its ledger entry does not net to zero
+      const inv2 = await invoiced(db, a, await lr(db, a, 'LRC00002')); await adjustAll(db, a, inv2); const g2 = BigInt(inv2.gross_paise); // resolved by adjustment: the invoice (+) and the adjustment (-) now net to zero in the client ledger
       const run = await prepareArchive(db, a.finch, '2026-27', D_('2027-03-10')); const backup = join(dir, 'bk-c'); await cp(run.package_dir, backup, { recursive: true });
       await verifyArchive(db, a.finch, run.id, { backup_ref: 'BK-C', backup_confirmed: true, backup_dir: backup });
       await approveRemoval(db, a.asha, run.id, { note: 'ok', confirm: 'REMOVE 2026-27' });
       const bal = async () => (await db.query(`select coalesce(sum(amount_paise),0)::text v from ledger_entries where party_type='client' and party_id=$1`, [FIX.client.buildco])).rows[0].v;
       const b0 = await bal(); const rep = await cleanupDryRun(db, a.finch, run.id);
       const p = rep.reconciliation.parties.find((x: any) => x.party === `client:${FIX.client.buildco}`)!;
-      expect(p.removed_net_paise).toBe((-g2).toString()); expect(p.reconciled).toBe(true); expect(p.balance_before_paise).toBe(b0); expect(p.balance_after_paise).toBe(b0);
+      expect(p.removed_net_paise).toBe('0'); expect(g2 > 0n).toBe(true); expect(p.reconciled).toBe(true); expect(p.balance_before_paise).toBe(b0); expect(p.balance_after_paise).toBe(b0);
       expect(rep.reconciliation.all_reconciled).toBe(true); expect(rep.checks.balances_reconciled).toBe(true);
-      expect(rep.opening_balance_proposals).toEqual([expect.objectContaining({ party_type: 'client', original_fy: '2026-27', amount_paise: (-g2).toString(), status: 'proposed', archive_ref: expect.stringContaining('2026-27#') })]);
+      expect(rep.opening_balance_proposals).toEqual([]); // a fully resolved invoice leaves nothing to carry forward
       expect(await bal()).toBe(b0); // nothing deleted or changed
       await cleanupDryRun(db, a.finch, run.id); // rerun
-      expect((await db.query('select count(*)::int n from archive_opening_balances where archive_id=$1', [run.id])).rows[0].n).toBe(1);
+      expect((await db.query('select count(*)::int n from archive_opening_balances where archive_id=$1 and amount_paise <> 0', [run.id])).rows[0].n).toBe(0);
       await expectAppError(cleanupDryRun(db, a.finch, run.id, { dryRun: false }), 'forbidden', /disabled/);
       // the carry-forward is readable from the archive ledger, with the adjustment shown separately
       const l = await retrieveLedger(db, a.finch, run.id, 'client', FIX.client.buildco, 'backup');
@@ -159,7 +168,7 @@ describe('dashboard, drill-down, export and ledger agree on who sees vendor paya
 describe('vendor balances survive year-end archival (dry run only)', () => {
   it('a vendor with a payment and an adjustment reconciles before and after, proposes one carry-forward linked to the original FY, and a rerun adds none', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); await settings(db, a); const t = await advanced(db, a, 'LRV00001'); await pod(db, a, t.id, '2027-01-21', '2027-01-22');
+      const a = await actors(db); await settings(db, a); const t = await advanced(db, a, 'LRV00001'); await pod(db, a, t.id, '2027-01-21', '2027-01-22', '2027-01-22', false);
       const inv = await invoiced(db, a, t.id); await pay(db, a, inv, 'v-1');
       const st = await prepareSettlement(db, a.ines, { vendor_id: V.roadFleet, month: '2027-01' }, D_('2027-02-01')); await approveSettlement(db, a.finch, st.id, {}, D_('2027-02-02'));
       const row = (await db.query('select base_payable_paise b, gst_paise g from vendor_settlements where id=$1', [st.id])).rows[0]; const rs = (x: string) => (Number(x) / 100).toFixed(2);

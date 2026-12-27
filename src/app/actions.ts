@@ -4,7 +4,9 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { COOKIE, acceptToken, cookieValue, endSession, requestSignIn, verifyCode } from '@/lib/auth';
 import { getNeonAuth, isNeonAuthEnabled } from '@/lib/neon-auth';
-import { appBaseUrl, mailConfig, sendCode, sendLink } from '@/lib/mailer';
+import { setReportingManager } from '@/lib/trips';
+import { appBaseUrl, mailConfig, mailMode, sendCode, sendLink } from '@/lib/mailer';
+import { passwordSignInOn } from '@/lib/signin-methods';
 import { run, toState, type FormState } from '@/lib/server';
 import { masterDef } from '@/lib/masters/registry';
 import { formToRaw } from '@/lib/form';
@@ -14,6 +16,7 @@ import { approveRate } from '@/lib/rates';
 import { addChargePolicy, addPumpDiscount } from '@/lib/dated';
 import { CHARGES } from '@/lib/masters/registry';
 import { markRead } from '@/lib/notify';
+import { requestHelp, setCredential, signInWithPassword } from '@/lib/credentials';
 import { createEmployee, inviteEmployee, updateEmployee } from '@/lib/employees';
 import { saveSettings, type SettingGroup } from '@/lib/workflow';
 import { reviewDiesel, submitDiesel } from '@/lib/fuel';
@@ -23,9 +26,9 @@ import { commitAny, previewAny } from '@/lib/history-import';
 async function origin() { const h = await headers(); return `${h.get('x-forwarded-proto') ?? 'http'}://${h.get('host')}`; }
 
 export async function signIn(_p: FormState, fd: FormData): Promise<FormState> {
-  const mailReady = (() => { try { return !!mailConfig(); } catch { return false; } })();
+  const mailReady = (() => { try { return !!mailConfig() || mailMode() === 'test'; } catch { return false; } })();
   // A dead end that looks like success is the worst failure: say plainly when this server cannot send a code at all (true for every address, so it reveals nothing about accounts).
-  if (!mailReady && process.env.SHOW_DEV_LINKS !== 'true') return { ok: false, message: 'This server is not set up to send email, so a code cannot be sent. Use Google sign-in, or ask an Administrator.' };
+  if (!mailReady && process.env.SHOW_DEV_LINKS !== 'true') return { ok: false, message: 'This server is not set up to send email, so a code cannot be sent. Ask an Administrator.' };
   const email = String(fd.get('email') ?? '').trim().toLowerCase(); const r = await requestSignIn(email);
   if (r.code) await sendCode(email, r.code);
   // Same reply whether or not a code was sent. Staging has no SMTP: the code is shown only when SHOW_DEV_LINKS=true and one was issued.
@@ -36,6 +39,24 @@ export async function verifySignIn(_p: FormState, fd: FormData): Promise<FormSta
   if (!s) return { ok: false, message: 'That code is wrong, expired or already used. Check the latest email, or ask for a new code.' };
   (await cookies()).set(COOKIE, cookieValue(s.sessionId), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600 });
   redirect('/');
+}
+export async function passwordSignIn(_p: FormState, fd: FormData): Promise<FormState> {
+  if (!passwordSignInOn()) return { ok: false, message: 'Password sign-in is not switched on. Sign in with an emailed code.' };
+  const s = await signInWithPassword(String(fd.get('username') ?? ''), String(fd.get('password') ?? ''));
+  if (!s) return { ok: false, message: 'The username or password is wrong, or sign-in is paused for a few minutes after too many tries. Use "I cannot sign in" to ask an Administrator.' };
+  (await cookies()).set(COOKIE, cookieValue(s.sessionId), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600 });
+  redirect('/');
+}
+export async function helpRequestAction(_p: FormState, fd: FormData): Promise<FormState> {
+  await requestHelp(String(fd.get('who') ?? ''), String(fd.get('note') ?? ''));
+  return { ok: true, message: 'If that name or email belongs to an active person, the Administrators have been told and will contact you.' };
+}
+export async function credentialAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
+  try {
+    const r = await run((db, a) => setCredential(db, a, id, { username: String(fd.get('username') ?? '') || undefined, resetPassword: fd.get('reset') === '1' }));
+    revalidatePath(`/admin/access/${id}`);
+    return { ok: true, message: r.tempPassword ? `Username ${r.username}. Temporary password, shown once: ${r.tempPassword}. Give it to the person directly. They are signed out everywhere.` : `Username is now ${r.username}. They are signed out everywhere.` };
+  } catch (e) { return toState(e); }
 }
 export async function acceptLink(fd: FormData) {
   const s = await acceptToken(String(fd.get('token') ?? ''));
@@ -108,7 +129,7 @@ export async function saveEmployee(id: string | null, _p: FormState, fd: FormDat
     finance_direct_limit: g('finance_direct_limit'), reason: g('reason') || undefined };
   let target: string;
   try {
-    const out = await run(async (db, a) => id ? updateEmployee(db, a, id, input, { accessChange: true }).then(() => ({ id })) : createEmployee(db, a, input));
+    const out = await run(async (db, a) => id ? updateEmployee(db, a, id, input, { accessChange: true }).then(() => ({ id })) : createEmployee(db, a, input).then(async (o) => { const m = g('reporting_manager_id'); if (m) await setReportingManager(db, a, o.id, m, true); return o; }));
     target = `/admin/access/${out.id}?saved=1`;
   } catch (e) { return toState(e, Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v)]))); }
   revalidatePath('/admin/access'); redirect(target);
@@ -156,7 +177,7 @@ export async function importPreview(_p: FormState, fd: FormData): Promise<FormSt
     revalidatePath('/imports');
     const n = (a: string) => r.rows.filter((x) => x.action === a).length;
     const dup = r.rows.filter((x) => !x.ok && x.errors.some((m) => /already exists/i.test(m))).length;
-    return { ok: true, message: `${r.replayed ? 'This exact file was already uploaded. ' : ''}${r.total} rows: ${n('create')} new, ${n('update')} update, ${n('unchanged')} unchanged, ${dup} duplicate of existing, ${r.errors - dup} blocked.`, batchId: r.batchId, requiresApproval: r.requiresApproval && r.status !== 'committed', problems: r.rows.filter((x) => !x.ok).map((x) => `Row ${x.rowNo}: ${x.errors.join('; ')}`) };
+    return { ok: true, message: `${r.replayed ? 'This exact file was already uploaded. ' : ''}${r.total} rows: ${n('create')} new, ${n('update')} update, ${n('unchanged')} unchanged, ${dup} duplicate of existing, ${r.errors - dup} blocked.${r.errors > 0 ? ' A file with any blocked row imports nothing: fix the rows (Row N, column, reason) and upload it again.' : ''}`, batchId: r.batchId, requiresApproval: r.requiresApproval && r.status !== 'committed', problems: r.rows.filter((x) => !x.ok).map((x) => `Row ${x.rowNo}: ${x.errors.join('; ')}`) };
   } catch (e) { return toState(e); }
 }
 export async function importCommit(batchId: string, _p: FormState): Promise<FormState> {

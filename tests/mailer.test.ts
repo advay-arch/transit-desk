@@ -36,4 +36,16 @@ describe('mailer (SMTP, no third-party package)', () => {
     process.env.SMTP_PORT = '1'; expect(await sendLink('a@b.example', 'invite', 'http://x')).toBe(false);
     for (const k of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'MAIL_FROM']) { if (save[k] === undefined) delete process.env[k]; else process.env[k] = save[k]; }
   });
+  it('the test adapter writes to an outbox only when no SMTP host is set; a real host always wins; production-clean env writes nothing', async () => {
+    const { mkdtemp, readdir, readFile, rm } = await import('node:fs/promises'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+    const { sendCode, mailMode } = await import('../src/lib/mailer');
+    const dir = await mkdtemp(join(tmpdir(), 'td-mail-')); const save = { ...process.env };
+    try {
+      process.env.STORAGE_DIR = dir; delete process.env.SMTP_HOST; delete process.env.MAIL_ADAPTER;
+      expect(mailMode()).toBeNull(); expect(await sendCode('a@b.example', '123456')).toBe(false); await expect(readdir(join(dir, 'mail-outbox'))).rejects.toThrow(); // nothing configured: nothing written
+      process.env.MAIL_ADAPTER = 'test'; expect(mailMode()).toBe('test'); expect(await sendCode('a@b.example', '123456')).toBe(true);
+      const f = await readdir(join(dir, 'mail-outbox')); expect(f).toHaveLength(1); expect(JSON.parse(await readFile(join(dir, 'mail-outbox', f[0]), 'utf8')).to).toBe('a@b.example');
+      process.env.SMTP_HOST = '127.0.0.1'; expect(mailMode()).toBe('smtp');
+    } finally { for (const k of ['STORAGE_DIR', 'SMTP_HOST', 'MAIL_ADAPTER']) { if (save[k] === undefined) delete process.env[k]; else process.env[k] = save[k]; } await rm(dir, { recursive: true, force: true }); }
+  });
 });

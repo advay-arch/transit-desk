@@ -119,7 +119,7 @@ async function main() {
   const bina = await cookieFor('bina');
   check('another organisation gets 404 for our file', (await get(`/api/attachments/${meta.id}`, bina)).status === 404);
   check('Admin overview opens for Administrator only; Finance sees nothing of it',
-    (await (await get('/admin', cookies.asha)).text()).includes('Admin overview') && !(await (await get('/admin', cookies.finch)).text()).includes('Setup progress'));
+    (await (await get('/admin', cookies.asha)).text()).includes('Set up the business') && !(await (await get('/admin', cookies.finch)).text()).includes('Set up the business'));
   for (const u of ['/bank', '/tally', '/settlements', '/invoices', '/collections', '/ledger', '/overdue', '/pods', '/billing', '/reports', '/archive', '/advances', '/trips']) {
     const h = await (await get(u, cookies.finch)).text();
     check(`${u} prints no "undefined" or "[object Object]"`, !/>undefined<|\bundefined\b(?![\w.(-])[^<]{0,3}<|\[object Object\]/.test(h.replace(/<script[\s\S]*?<\/script>/g, '')));
@@ -140,19 +140,19 @@ async function main() {
     const okPage = res.status === 200 && !/Something went wrong|Not permitted/.test(html);
     check(`Phase 2 ${roles[r as keyof typeof roles]} GET ${path} ${who.includes(r) ? 'renders' : 'is refused'}`, who.includes(r) ? okPage : !okPage || res.status >= 400);
   }
-  const money = async (r: string) => (await (await get(`/trips/${lrA}`, cookies[r])).text());
+  const money = async (r: string) => (await (await get(`/trips/${lrA}?tab=all`, cookies[r])).text());
   check('Operations Executive does not see revenue or margin', !/12,500\.00|2,500\.00/.test(await money('omar')));
   check('Finance sees quote components and the paid advance', /12,500\.00/.test(await money('finch')) && /SYNTHUTR0001/.test(await money('finch')));
-  const batchId = (await (await get('/advances', cookies.finch)).text()).match(/\/advances\/([0-9a-f-]{36})/)?.[1] ?? '';
+  const batchId = (await (await get('/advances?view=sheets', cookies.finch)).text()).match(/\/advances\/([0-9a-f-]{36})/)?.[1] ?? '';
   check('Finance sees the sheet link', batchId.length === 36);
-  const sheet = await get(`/advances/${batchId}`, cookies.finch); const sheetHtml = await sheet.text();
+  const sheet = await get(`/advances/${batchId}?tab=all`, cookies.finch); const sheetHtml = await sheet.text();
   check('sheet shows masked payee only', sheet.status === 200 && /\*\*\*\*0001/.test(sheetHtml) && !sheetHtml.includes('000011110001'));
   const xl = await get(`/api/advances/${batchId}/export`, cookies.finch);
   check('Finance export is xlsx', xl.status === 200 && (xl.headers.get('content-type') ?? '').includes('spreadsheetml'));
   for (const r of ['ines', 'hari', 'omar', 'north']) check(`${roles[r as keyof typeof roles]} export is 403`, (await get(`/api/advances/${batchId}/export`, cookies[r])).status === 403);
   check('anonymous export is 401', (await get(`/api/advances/${batchId}/export`)).status === 401);
   const rohan = await cookieFor('rohan');
-  const rt = await (await get(`/trips/${lrA}`, rohan)).text();
+  const rt = await (await get(`/trips/${lrA}?tab=all`, rohan)).text();
   check('Invoicing scoped to Client B gets no BuildCo trip', /Not permitted/.test(rt) && !rt.includes('HARD-2027-001') && !(await (await get('/trips', rohan)).text()).includes('HARD-2027-001'));
   const pr = (await get(`/fleet/readings`, cookies.hari)); const prHtml = await pr.text();
   const proofId = prHtml.match(/\/api\/attachments\/([0-9a-f-]{36})/)?.[1] ?? '';

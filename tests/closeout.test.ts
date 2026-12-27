@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { loadActor } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
-import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip } from '../src/lib/trips';
+import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, confirmZeroAdvance } from '../src/lib/trips';
 import { recordDelivery, recordPod, reviewPod, getDelivery, eligibilityHandoff, addDays } from '../src/lib/delivery';
 import { submitInvoice, createInvoice, approveInvoice, rejectInvoice, setBillingGstin, setClientGst, fyOf, invoiceBalance, closeFinancialYear } from '../src/lib/invoices';
 import { proposeNote, reviewNote, recordReceipt } from '../src/lib/collections';
@@ -25,6 +25,7 @@ async function podOn(db: Db, a: A, tripDate: string, del: string, rec: string) {
   const t = await issued(db, a, tripDate);
   await recordDelivery(db, a.ines, t.id, { delivered_at: `${del}T10:00` }, D_(rec));
   await recordPod(db, a.ines, t.id, { reference: 'P', physical_received_date: rec }, D_(rec));
+  await confirmZeroAdvance(db, a.finch, t.id, 'No advance on this synthetic LR'); // invoicing needs a cleared advance
   return { t, r: await reviewPod(db, a.ines, t.id, 'accept', '', { acceptedDate: rec }, D_(rec)) };
 }
 const forfeits = async (db: Db, id: string) => (await db.query('select * from vendor_forfeitures where trip_id=$1', [id])).rows;
@@ -171,7 +172,7 @@ describe('Phase 4 handoff example reconciles', () => {
       await recordReceipt(db, a.finch, { client_id: FIX.client.buildco, received_date: '2027-02-20', bank: '10000', tds: '1000', bank_ref: 'UTR-H1', tds_ref: 'TDS-H1', request_key: 'h-1', allocations: [{ invoice_id: inv.id, bank: '10000', tds: '1000' }] }, D_('2027-02-20'));
       const bal = await invoiceBalance(db, inv.id);
       expect(bal.outstanding).toBe(gross - 50000n - bank - tds); // gross - credit - bank - TDS
-      const ledger = await listLedger(db, 'client', FIX.client.buildco); expect(ledger.reduce((n, r) => n + BigInt(r.amount), 0n)).toBe(-50000n); // only the note posts; receipts stay in the bank feed
+      const ledger = await listLedger(db, 'client', FIX.client.buildco); expect(ledger.reduce((n, r) => n + BigInt(r.amount), 0n)).toBe(bal.outstanding); // the client ledger balance equals the invoice's outstanding: invoice, credit note and receipts all post
       const row = (await eligibilityHandoff(db, a.hari)).find((r) => r.trip_id === t.id)!;
       expect(row).toMatchObject({ vendor_fnf_forfeited: false, service_month: '2027-01' });
       expect((await db.query(`select coalesce(sum(bank_paise),0)::bigint b, coalesce(sum(tds_paise),0)::bigint t from receipt_allocations where invoice_id=$1 and not reversed`, [inv.id])).rows[0]).toEqual({ b: '1000000', t: '100000' });

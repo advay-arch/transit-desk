@@ -48,9 +48,17 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
   const title = row[def.nameField] && def.fields.find((f) => f.key === def.nameField)?.type !== 'ref' ? row[def.nameField] : def.label;
   const kinds = entity === 'vendor' ? [{ value: 'kyc', label: 'KYC document' }, { value: 'bank_proof', label: 'Bank proof (Finance only)' }, { value: 'contract', label: 'Contract' }, { value: 'other', label: 'Other' }]
     : entity === 'vehicle' ? [{ value: 'vehicle_document', label: 'Vehicle document' }, { value: 'odometer', label: 'Odometer proof' }, { value: 'other', label: 'Other' }] : [{ value: 'contract', label: 'Signed agreement' }, { value: 'other', label: 'Other' }];
+  const soon = istDate(new Date(Date.now() + 30 * 86400e3)); const docs = [row.insurance_valid_to, row.permit_valid_to, row.fitness_valid_to].filter(Boolean).map((x: any) => String(x).slice(0, 10)).sort()[0];
+  const todo: string[] = [];
+  if (entity === 'vendor') { if (row.placement_status !== 'approved') todo.push(`Placement is ${row.placement_status}: no trip can be placed with this vendor`); if (row.kyc_status !== 'verified') todo.push(`KYC is ${row.kyc_status}`); if (!d.bank) todo.push('No bank details: it cannot appear on a bank batch'); }
+  if (entity === 'vehicle' && docs && docs <= soon) todo.push(`A document ${docs < istDate(new Date()) ? 'expired' : 'expires'} on ${docs}`);
+  if (entity === 'route' && row.transit_days === null) todo.push('No delivery TAT: forecast dates fall back to the trip date');
+  if (entity === 'rate_line' && row.approval_status !== 'approved') todo.push(`Approval is ${row.approval_status}: not used for quotes yet`);
   return (<>
     <p><Link href={back}>← Back to list</Link></p>
     <h2>{title} {archived && <span className="badge bad">archived</span>} {entity === 'vendor' && <span className={`badge ${row.placement_status === 'approved' ? 'good' : 'warn'}`}>placement: {row.placement_status}</span>}</h2>
+    <nav className="tabs" aria-label="On this page"><a href="#values">Current values</a>{['vendor', 'rate_line', 'client', 'petrol_pump'].includes(entity) && <a href="#approvals">Approvals and dated rules</a>}<a href="#history">History</a></nav>
+    {todo.length > 0 && <div className="blocker" role="status"><strong>Before this is usable:</strong><ul>{todo.map((t) => <li key={t}>{t}</li>)}</ul></div>}
     {sp.saved && <div className="ok" role="status">Saved.</div>}{sp.uploaded && <div className="ok" role="status">File uploaded.</div>}{sp.error && <div className="err">{sp.error}</div>}
     {archived && <div className="card">This record is archived and read-only. It stays visible for history but cannot be selected on new records. Restore it to edit.</div>}
     {entity === 'client' && <p><Link href={`/clients/${id}/rates`}>View / set client rates →</Link></p>}
@@ -62,10 +70,12 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       <p className="muted">{row.approval_status === 'approved' ? 'This rate can be used for quotes.' : 'Only approved rates are used for quotes. Any change to a rate line sends it back for approval.'}{row.approval_note ? ` Note: ${row.approval_note}` : ''}</p>
       {row.approval_status === 'pending' && d.canApproveRate ? (row.created_by === d.me || row.updated_by === d.me ? <p className="muted">You keyed or last changed this line, so someone else must approve it.</p> : <><ActionForm action={rateApprovalAction.bind(null, id, 'approved')} label="Approve" /><ActionForm action={rateApprovalAction.bind(null, id, 'rejected')} label="Reject" danger><input name="reason" placeholder="Reason (required)" aria-label="Rejection reason" /></ActionForm></>) : null}</div>}
     {entity === 'rate_line' && !archived && d.allowed && <p><Link href={`/masters/rate_line/new?supersedes=${id}`}>Create a revision of this rate line →</Link> <span className="muted">(active lines are frozen; a revision preserves the old price)</span></p>}
+    <span id="values" />
     <MasterForm def={publicDef(def)} values={toFormValues(def, row)} action={saveMaster.bind(null, entity, id)} refOptions={d.options} revision={row.revision} editing readOnly={!d.allowed || archived} />
     {d.allowed && <div className="card">{archived
       ? <ActionForm action={archiveAction.bind(null, entity, id, false)} label="Restore" />
       : <ActionForm action={archiveAction.bind(null, entity, id, true)} label="Archive" danger><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm>}</div>}
+    <span id="approvals" />
     {entity === 'vendor' && <div className="card"><h3 style={{ marginTop: 0 }}>Placement approval</h3>
       {d.canPlace ? <ActionForm action={placementAction.bind(null, id)} label="Set placement">
         <select name="status" defaultValue={row.placement_status} aria-label="Placement status"><option value="pending">Pending</option><option value="approved">Approved</option><option value="suspended">Suspended</option></select>
@@ -95,7 +105,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
         <select name="account_type" aria-label="Account type">{['current', 'savings', 'cash_credit', 'overdraft', 'other'].map((t) => <option key={t} value={t}>{t.replace('_', ' ')}</option>)}</select></ActionForm>
         : <p className="muted">Bank details are maintained by Finance Head only; numbers are masked for everyone else.</p>}</div>}
     {['vendor', 'vehicle', 'client', 'rate_line'].includes(entity) && <Attachments ownerType={entity} ownerId={id} items={d.files} kinds={kinds} canUpload={d.allowed && !archived} />}
-    <h3>Change history</h3>
+    <h3 id="history">Change history</h3>
     <table><thead><tr><th>When (IST)</th><th>Who</th><th>Action</th><th>Rev</th><th>Reason</th></tr></thead><tbody>
       {d.hist.map((h, i) => <tr key={i}><td>{formatIst(h.at)}</td><td>{h.full_name ?? 'system'}</td><td>{h.action}{h.from_state ? ` ${h.from_state}→${h.to_state}` : ''}</td><td>{h.revision}</td><td>{h.reason ?? ''}</td></tr>)}</tbody></table></>);
 }

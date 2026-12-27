@@ -7,6 +7,7 @@ import { TripForm } from '@/components/TripForm';
 import { tripFormAction } from '@/app/actions-p2';
 import { getTrip } from '@/lib/trips';
 import { forbidden } from '@/lib/errors';
+import { podRevenueHold, holdMessage } from '@/lib/podhold';
 
 export default async function NewTrip({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
   const { id } = await searchParams;
@@ -21,7 +22,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
       routes: (await q(`select r.id, r.name, o.name origin, d.name destination from routes r join places o on o.id=r.origin_place_id join places d on d.id=r.destination_place_id where r.status='active' order by r.name`)) as any[],
       places: (await q(`select id, name, state extra from places where status='active' order by name`)) as any[],
       drivers: (await q(`select id, name from drivers where status='active' order by name`)) as any[],
-      canMissing: true,
+      canMissing: true, actor: a, hold: id ? null : await podRevenueHold(db, a.orgId),
     };
   });
   if (!d) return <Denied />;
@@ -36,6 +37,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
   const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {} }]));
   return (<><h2>{d.t ? 'Edit requisition' : 'New requisition'}</h2>
     <p className="muted">Save a draft any time. Submitting checks the vehicle, vendor and your client’s required fields; the final trip number and LR are issued only after review.</p>
+    {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} You can still work on existing requisitions and trips.</div>}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}
       options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name })), vehicles: d.vehicles, routes: d.routes, places: d.places, drivers: d.drivers }}
       clientRules={clientRules} labels={{ mandatory: Object.fromEntries(MANDATORY.map((m) => [m.key, m.label])), charges: Object.fromEntries(CHARGES.map((c) => [c.key, c.label])) }} /></>);

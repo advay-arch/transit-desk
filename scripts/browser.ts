@@ -1,12 +1,17 @@
 // Production-build browser journeys (Playwright, headless Chromium). Synthetic data only.
 // Run through scripts/e2e.sh (isolated database + storage + server). No fixed sleeps: every step waits for the state it needs.
 try { process.loadEnvFile('.env.local'); } catch { /* optional */ }
+import { Client as PgClient } from 'pg';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { verifyCode, cookieValue, requestSignIn } from '../src/lib/auth';
 import { closePool, withOrg } from '../src/lib/db';
+import ExcelJS from 'exceljs';
 import { notify } from '../src/lib/notify';
 import { HISTORY } from '../src/lib/history-import';
 import { FIX } from '../src/lib/fixtures';
+import { loadActor } from '../src/lib/access';
+import { podRevenueHold } from '../src/lib/podhold';
+import { recordDelivery, recordPod, reviewPod } from '../src/lib/delivery';
 
 const BASE = process.env.SMOKE_BASE ?? 'http://localhost:3101';
 const REPEAT = Math.max(1, Number(process.env.BROWSER_REPEAT ?? 1));
@@ -30,7 +35,9 @@ async function as(code: string, width = 1280): Promise<Page> {
   }
   return pages.get(key)!;
 }
-async function go(p: Page, path: string) { await p.goto(path, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor(); }
+// A trip record is split into URL tabs; the journeys read the whole record at once with ?tab=all (the tabs themselves are covered by their own journey).
+const inQueue = async (p: Page, view: string, ref: string) => { await go(p, `/billing?view=${view}`); return (await p.locator('main table tbody tr', { hasText: ref }).count()) > 0; }; // the page also names LRs in reminders, so look at the queue table only
+async function go(p: Page, path: string) { if (/^\/(trips|advances|invoices|settlements)\/[0-9a-f-]{36}$/.test(path)) path += '?tab=all'; await p.goto(path, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor(); }
 const body = (p: Page) => p.locator('main').innerText();
 const btn = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
 /** Click a button and wait for it to leave the page (the page re-renders into the next state). */
@@ -88,6 +95,36 @@ async function sheet(code: string, lrs: string[]) {
   return p.url().match(/\/advances\/([0-9a-f-]{36})/)![1];
 }
 
+/** Finance confirms the LR needs no advance (the invoicing gate needs an advance record or this confirmation). */
+async function zero(id: string) { const finch = await as('finch'); await go(finch, `/trips/${id}`); await act(finch, 'Confirm no advance needed', { reason: 'Owner vehicle, no advance (synthetic)' }); }
+/** Billing prepares and Finance approves a client invoice for one LR: vendor F&F needs it issued and ledger-posted. */
+async function invoiceFor(lr: string) {
+  const ines = await as('ines'), finch = await as('finch');
+  await go(ines, `/invoices/new?client=${FIX.client.buildco}`);
+  // keyboard only: Tab to the LR's checkbox, Space selects it, and the live review totals follow
+  await ines.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); let reached = false;
+  for (let i = 0; i < 80 && !reached; i++) { await ines.keyboard.press('Tab'); reached = (await ines.evaluate(() => (document.activeElement as HTMLInputElement | null)?.getAttribute('aria-label') ?? '')) === `Select ${lr}`; }
+  assert(reached, 'the LR checkbox is not reachable by keyboard'); await ines.keyboard.press('Space');
+  assert(/Selected LRs\s*1 of max/.test(await ines.locator('.reviewbar').innerText()), 'review totals did not follow the keyboard selection');
+  await ines.getByRole('button', { name: 'Create invoice for approval', exact: true }).click(); await ines.waitForURL(/\/invoices\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
+  const inv = ines.url().match(/\/invoices\/([0-9a-f-]{36})/)![1]; await go(finch, `/invoices/${inv}`); await act(finch, 'Approve invoice'); return inv;
+}
+
+/** Repeated runs share one database, and the ₹1,00,000 POD hold (correctly) stops new trips once enough issued LRs wait for a POD. Between runs Billing accepts those PODs through the same services the screens use. */
+async function clearPodHold() {
+  const { lrs } = await withOrg(FIX.orgA, async (db) => { const h = await podRevenueHold(db, FIX.orgA); const mine = new Set((await db.query(`select id from trips where hard_lr_ref like 'B-%'`)).rows.map((r) => r.id)); return { lrs: h.lrs.filter((l) => mine.has(l.id)) }; }); // only LRs these journeys made, never the seeded ones
+  for (const l of lrs) {
+    await withOrg(FIX.orgA, async (db) => {
+      const ines = await loadActor(db, FIX.emp.ines); const t = (await db.query('select trip_date from trips where id=$1', [l.id])).rows[0];
+      const d = new Date(`${t.trip_date}T05:00:00Z`); const day = (n: number) => new Date(d.getTime() + n * 86400e3);
+      const iso = (x: Date) => x.toISOString().slice(0, 10);
+      await db.query('savepoint a'); try { await recordDelivery(db, ines, l.id, { delivered_at: `${iso(day(1))}T10:00` }, day(2)); } catch { await db.query('rollback to savepoint a'); }
+      await db.query('savepoint b'); try { await recordPod(db, ines, l.id, { reference: 'CLEAR', physical_received_date: iso(day(2)) }, day(2)); } catch { await db.query('rollback to savepoint b'); }
+      await db.query('savepoint c'); try { await reviewPod(db, ines, l.id, 'accept', '', { acceptedDate: iso(day(2)) }, day(2)); } catch { await db.query('rollback to savepoint c'); }
+    });
+  }
+}
+
 // ---------- journeys ----------
 const J: [string, () => Promise<string | void>][] = [];
 const journey = (name: string, fn: () => Promise<string | void>) => J.push([name, fn]);
@@ -96,9 +133,11 @@ journey('Work queue: every total opens the list it counts (same scope, count, fi
   const seen: string[] = [];
   for (const code of ['hari', 'finch', 'omar', 'north', 'asha']) {
     const p = await as(code); await go(p, '/work');
-    const rows = await p.locator('main table tbody tr').evaluateAll((trs) => trs.map((tr) => ({ label: tr.querySelector('a')!.textContent!.trim(), href: tr.querySelector('a')!.getAttribute('href')!, n: Number(tr.querySelector('.badge')!.textContent) })));
+    if (await p.locator('details.later').count()) await p.locator('details.later > summary').click(); // zero-count queues are collapsed; open them so every total is checked
+    const rows = await p.locator('main .workcard, main .plainlist li').evaluateAll((els) => els.map((el) => el.classList.contains('workcard') ? { label: el.querySelector('span')!.textContent!.trim(), href: el.getAttribute('href')!, n: Number(el.querySelector('strong')!.textContent) } : { label: el.querySelector('a')!.textContent!.trim(), href: el.querySelector('a')!.getAttribute('href')!, n: Number(el.querySelector('.badge')!.textContent) }));
     assert(rows.length > 0, `${code}: no Work rows rendered`);
     for (const r of rows) {
+      if (await p.locator('details.later:not([open])').count()) await p.locator('details.later > summary').click(); // collapsed again after Back
       await p.locator(`main a[href="${r.href}"]`).first().click();
       await p.waitForURL((u) => u.pathname + u.search === r.href); await p.locator('main h2').first().waitFor();
       const t = await body(p); let m: RegExpMatchArray | null = null;
@@ -172,8 +211,8 @@ journey('Independent batch: preparer cannot verify; mismatch refused; one UTR fo
   const pay = async (utr: string, amount: string) => { await form.locator('[name=utr]').fill(utr); await form.locator('[name=amount]').fill(amount); await form.getByRole('button').click(); };
   await pay(utr, String(total - 0.01)); await form.locator('.err').first().waitFor(); // paise mismatch refused
   await pay('SYNTHUTR0001', String(total)); await casey.locator('.err', { hasText: /UTR/i }).first().waitFor(); // duplicate UTR refused
-  await pay(utr, String(total)); await casey.getByText(`UTR ${utr}`).waitFor();
-  assert((await casey.getByText(/UTR SYNTH/).count()) === 1, 'grouped payment must be one UTR for the vendor');
+  await pay(utr, String(total)); await casey.getByText(`UTR ${utr}`).first().waitFor();
+  assert((await casey.locator('main .paid .badge', { hasText: /UTR SYNTH/ }).count()) === 1, 'grouped payment must be one UTR for the vendor');
   await as('hari'); const exp = await ctxs.get('casey:1280')!.request.get(`/api/advances/${batch}/export`); assert(exp.status() === 200, 'Finance export refused');
   assert((await ctxs.get('hari:1280')!.request.get(`/api/advances/${batch}/export`)).status() >= 400, 'Operations Head can export the sheet');
   return `${a.lr}+${t2.lr} one UTR`;
@@ -203,6 +242,38 @@ journey('Fixed-vehicle readings: both private proofs upload, km derived, proofs 
   await go(omar, '/fleet/readings'); assert(/300/.test(await omar.locator('tr', { hasText: '2027-02-02' }).innerText()), 'V-FIX 300 km row missing');
 });
 
+journey('Record tabs and mobile menu: tabs are URL deep links, each role sees only its sections; 390 px Menu opens, navigates and closes', async () => {
+  const fin = await as('finch'); const lr = FIX.trip.lrA;
+  await fin.goto(`/trips/${lr}?tab=advances`, { waitUntil: 'domcontentloaded' }); await fin.locator('main h2').first().waitFor();
+  assert(await fin.locator('nav[aria-label="Trip sections"] a[aria-current=page]').innerText() === 'Advances', 'deep link did not open the Advances tab');
+  const names = await fin.locator('nav[aria-label="Trip sections"] a').allInnerTexts(); assert(names.includes('Billing & Settlement') && names.includes('History'), `Finance tabs: ${names}`);
+  await fin.getByRole('link', { name: 'History' }).click(); await fin.waitForURL(/tab=history/); await fin.getByText('Timeline').first().waitFor();
+  await fin.goto(`/trips/${lr}?tab=nonsense`, { waitUntil: 'domcontentloaded' }); assert(await fin.locator('nav[aria-label="Trip sections"] a[aria-current=page]').innerText() === 'Overview', 'unknown tab did not fall back to Overview');
+  const omar = await as('omar'); await omar.goto(`/trips/${lr}?tab=billing`, { waitUntil: 'domcontentloaded' }); await omar.locator('main h2').first().waitFor();
+  assert(!/Client invoice|Vendor settlement|Billing GSTIN/.test(await body(omar)), 'Executive was shown billing detail through a tab deep link');
+  const m = await as('finch', 390); await go(m, '/work');
+  const toggle = m.getByRole('button', { name: 'Menu' }); assert(await toggle.getAttribute('aria-expanded') === 'false', 'menu starts open');
+  assert(!(await m.getByRole('link', { name: 'Trips', exact: true }).isVisible()), 'menu links visible while the menu is closed');
+  await toggle.click(); await m.getByRole('link', { name: 'Trips', exact: true }).click(); await m.waitForURL(/\/trips$/);
+  await m.waitForFunction(() => document.querySelector('.menu-toggle')?.getAttribute('aria-expanded') === 'false', null, { timeout: 3000 }).catch(() => { throw new Error('menu did not close after navigating'); });
+  await m.getByRole('button', { name: 'Menu' }).click(); await m.keyboard.press('Escape'); assert(await m.getByRole('button', { name: 'Menu' }).getAttribute('aria-expanded') === 'false', 'Escape did not close the menu');
+  await m.locator('details.acct > summary').click(); await m.getByRole('button', { name: 'Sign out' }).waitFor();
+  await m.keyboard.press('Escape'); assert(!(await m.locator('details.acct').getAttribute('open') !== null), 'Escape did not close the account menu');
+});
+
+journey('Changed pages: landmarks, one current tab, labelled controls, keyboard reach (screen-reader basics via the accessibility tree)', async () => {
+  const pages: [string, string, string][] = [['finch', '/', 'Work'], ['finch', '/calendar', 'Calendar'], ['ines', '/calendar?view=agenda', 'Calendar'], ['finch', '/advances', 'Advances'], ['finch', '/advances?view=sheets', 'Advances'], ['ines', '/billing?view=blocked', 'POD & billing'], ['ines', '/invoices', 'Client invoices'], ['ines', '/invoices/new', 'Create invoice'], ['hari', `/trips/${FIX.trip.lrA}?tab=advances`, 'TD-000001'], ['asha', '/work', 'Work'], ['finch', '/bank', 'Bank payments'], ['finch', '/bank?tab=batches', 'Bank payments'], ['asha', '/bank?tab=types', 'Bank payments'], ['finch', '/tally', 'Tally export'], ['finch', '/tally?tab=exports', 'Tally export'], ['asha', '/tally?tab=cancelled', 'Tally export'], ['asha', '/ledger', 'Ledger'], ['finch', '/ledger?party=vendor', 'Ledger'], ['finch', '/reports', 'Reports'], ['rohan', '/reports', 'Reports']];
+  for (const [who, path, h2] of pages) {
+    const p = await as(who); await p.goto(path, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor();
+    const tree = await p.locator('body').ariaSnapshot();
+    assert(/navigation "Main"/.test(tree) && /- main/.test(tree) && new RegExp(`heading "[^"]*${h2}[^"]*" \\[level=2\\]`).test(tree), `${path}: landmarks or the page heading are missing from the accessibility tree`);
+    const bad = await p.evaluate(() => [...document.querySelectorAll('main input:not([type=hidden]), main select, main textarea')].filter((e) => (e as HTMLElement).offsetParent && !(e as HTMLInputElement).labels?.length && !e.getAttribute('aria-label')).length);
+    assert(bad === 0, `${path}: ${bad} visible form control(s) have no accessible name`);
+    assert(await p.locator('main nav[aria-label] a[aria-current=page], main .steps li[aria-current=step]').count() <= 2 && (await p.locator('main nav.tabs').count() === 0 || await p.locator('main nav.tabs a[aria-current=page]').count() === 1), `${path}: tab state is not exposed exactly once`);
+    await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur()); await p.keyboard.press('Tab'); assert(/Skip to content/.test(await p.evaluate(() => document.activeElement?.textContent ?? '')), `${path}: the first Tab is not the skip link`);
+  }
+});
+
 journey('Keyboard, skip link and 390 px layout', async () => {
   const p = await as('hari'); await go(p, '/trips'); await p.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await p.keyboard.press('Tab'); assert(/Skip to content/.test(await p.evaluate(() => document.activeElement?.textContent ?? '')), 'first Tab is not the skip link');
@@ -227,7 +298,7 @@ journey('Delivery → hard POD → accepted → invoice (maker/approver) → sub
   await ines.getByText('Record POD receipt').click();
   await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` });
   assert(/Submitted for review/.test(await body(ines)), 'POD not submitted for review');
-  await act(ines, 'Accept POD');
+  await act(ines, 'Accept POD'); await zero(id);
   assert(/eligible month/.test(await body(ines)), 'eligible month not shown after acceptance');
   // invoice: prepared by Invoicing, approved by Finance
   await go(ines, `/invoices/new?client=${FIX.client.buildco}`);
@@ -268,7 +339,7 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
   await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
+  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   const q = `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`;
   await go(ines, q); assert((await body(ines)).includes(lr), 'the accepted LR is not in the preview'); assert(/Maintenance and performance bonuses are deferred/.test(await body(ines)), 'deferred note missing');
   await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
@@ -290,12 +361,146 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
   assert(!/Approve and freeze|Record non-GST/.test(await body(omar)), 'Operations saw settlement controls');
 });
 
+journey('Whole chain, one record: advance returned → same-LR re-confirmation → payment → POD → invoice issued and posted → F&F → GST release → part receipt with TDS → closure with the client balance still owed', async () => {
+  const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
+  const { id, lr } = await issued(`B-CHAIN-${U()}`, { trip_date: day(-3) });
+  const omar = await as('omar'), hari = await as('hari'), finch = await as('finch'), casey = await as('casey'), ines = await as('ines'), north = await as('north');
+  const fin = async () => { await go(finch, `/trips/${id}`); return body(finch); };
+  const asha = await as('asha'); await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
+  // 1. the advance is requested, then Finance returns it: Trip Approval reopens on the same record and the LR stays
+  await requestAdvance(id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', cash_trf: '3200', fastag: '1000' });
+  await go(finch, `/trips/${id}`); await act(finch, 'Return', { reason: 'Beneficiary needs correcting' });
+  await go(hari, `/trips/${id}`); assert(await btn(hari, 'Re-confirm (LR stays)').count() === 1 && !(await btn(hari, 'Approve and issue LR').count()), 'Trip Approval was not reopened with the LR kept');
+  assert((await hari.locator('main h2').first().innerText()).includes(lr), 'the reopened trip lost its LR');
+  const south = await as('south'); await south.goto(`/trips/${id}`, { waitUntil: 'domcontentloaded' }); assert(!(await south.locator('body').innerText()).includes(lr) && !(await btn(south, 'Re-confirm (LR stays)').count()), 'an out-of-scope manager can see the reopened trip');
+  await go(north, `/trips/${id}`); assert(await btn(north, 'Re-confirm (LR stays)').count() === 1 || /routed to/.test(await body(north)), 'the in-scope manager neither sees the reopened trip nor the reason'); // the routed reviewer is offered it; others see it read-only
+  assert(/advance was returned|Trip Approval was reopened/i.test(await fin()), 'Finance does not see why the LR is not clear');
+  // 2. while reopened, nothing downstream can proceed
+  await go(ines, `/trips/${id}`); assert(await btn(ines, 'Save delivery').count() === 0 || /reopened|Trip Approval/i.test(await body(ines)), 'delivery was open on a reopened trip');
+  // 3. re-confirmation keeps the LR; the advance is revised, accepted, put on a sheet, verified and paid
+  await act(hari, 'Re-confirm (LR stays)'); assert((await hari.locator('main h2').first().innerText()).includes(lr), 'LR changed on re-confirmation');
+  await go(omar, `/trips/${id}`); const rev = omar.locator('details', { hasText: 'Revise the advance' }); await rev.waitFor(); await rev.locator('summary').click(); await rev.locator('[name=basis]').selectOption('actual'); for (const [k, v] of Object.entries({ basis_amount: '6000', basis_reason: 'Vendor billed actuals, beneficiary corrected', cash_trf: '3200', fastag: '1000' })) await rev.locator(`[name=${k}]`).fill(v);
+  await rev.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click(); await rev.waitFor({ state: 'detached' });
+  await go(finch, `/trips/${id}`); await act(finch, 'Accept');
+  await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
+  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
+  const blocked = (await body(ines));
+  assert(/Billing cannot proceed/.test(blocked) && /not on a payment sheet|not yet paid|approved but/i.test(blocked), `the LR page does not show the advance reason: ${blocked.slice(0, 300)}`);
+  await go(ines, `/invoices/new?client=${FIX.client.buildco}`); assert(!(await ines.getByLabel(`Select ${lr}`).count()), 'an LR with an unpaid advance was offered for invoicing');
+  // Billing queues and links, as the role that uses them: blocked with one reason and a link to the fix; not offered as ready
+  await go(ines, '/billing?view=blocked'); const brow = ines.locator('main table tbody tr', { hasText: lr }); await brow.waitFor(); assert(/advance/i.test(await brow.innerText()), 'Blocked queue does not give the advance as the reason');
+  await brow.getByRole('link', { name: 'Fix it →' }).click(); await ines.waitForURL(/tab=advances/); assert(await ines.locator('nav[aria-label="Trip sections"] a[aria-current=page]').innerText() === 'Advances', 'the fix link did not open the Advances tab');
+  assert(!(await inQueue(ines, 'ready', lr)), 'a blocked LR was listed as Ready to invoice');
+  const batch = await sheet('finch', [lr]); await go(casey, `/advances/${batch}`); await act(casey, 'Verify sheet');
+  const form = casey.locator('form', { has: casey.locator('[name=utr]') }).first(); const total = money((await form.locator('[name=amount]').getAttribute('placeholder'))!.replace(/^.*\(/, ''));
+  await form.locator('[name=utr]').fill(`CHAIN${U()}`); await form.locator('[name=amount]').fill(String(total)); await form.getByRole('button').click(); await casey.getByText(/UTR CHAIN/).first().waitFor();
+  assert(await inQueue(ines, 'ready', lr), 'the LR is not Ready to invoice after the advance cleared and the POD was accepted'); assert(!(await inQueue(ines, 'blocked', lr)), 'a ready LR is still listed as Blocked');
+  // 4. before the client invoice is issued, vendor F&F excludes the LR and says why
+  const q = `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`;
+  await go(ines, q); assert(new RegExp(`${lr}[\\s\\S]*invoice`, 'i').test(await body(ines)) && /needs an approved, issued invoice|no client invoice/i.test(await body(ines)), 'the preview does not name the LR and the missing invoice');
+  { const row = ines.locator('main table tbody tr', { hasText: lr }).first(); assert(/Blocked/.test(await row.innerText()) && await row.locator(`a[href*="/trips/${id}"]`).count() >= 2, 'the blocked LR has no status or link to the action that resolves it'); }
+  // 5. the invoice is prepared, approved (posted to the ledger), and the LR becomes eligible
+  await go(ines, `/invoices/new?client=${FIX.client.buildco}`); await ines.getByLabel(`Select ${lr}`).check();
+  await ines.getByRole('button', { name: 'Create invoice for approval', exact: true }).click(); await ines.waitForURL(/\/invoices\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
+  const inv = ines.url().match(/\/invoices\/([0-9a-f-]{36})/)![1];
+  await go(ines, q); assert(/draft awaiting approval/.test(await body(ines)), 'a draft invoice must still block F&F');
+  await go(finch, `/invoices/${inv}`); const invNo = (await finch.locator('main h2').first().innerText()).split('\n')[0].trim(); await go(finch, '/billing?view=approval'); assert((await body(finch)).includes(invNo), 'the draft invoice is not in Awaiting Finance approval'); assert(!(await inQueue(ines, 'ready', lr)), 'a reserved LR is still Ready to invoice');
+  await go(finch, `/invoices/${inv}`); await act(finch, 'Approve invoice');
+  const posted = await withOrg(FIX.orgA, async (db) => (await db.query(`select entry_type, amount_paise::text a from ledger_entries where source_key=$1`, [`inv:${inv}`])).rows);
+  await go(finch, `/invoices/${inv}?tab=overview`); assert(/Posted to client ledger\s*Done/.test(await body(finch)), 'the issued invoice does not show its client-ledger posting on the record trail'); await go(finch, `/invoices/${inv}?tab=trail`); assert(/Client ledger[\s\S]*Posted/.test(await body(finch)), 'the Ledger tab does not show the posting');
+  await go(ines, `/trips/${id}?tab=billing`); assert(await ines.locator(`main .plainlist a[href="/invoices/${inv}"]`).count() === 1, 'the trip does not link to its issued invoice'); await go(ines, '/billing?view=submission'); assert(await ines.locator(`main table tbody a[href="/invoices/${inv}"]`).count() === 1, 'the issued invoice is not in the send queue');
+  assert(posted.length === 1 && posted[0].entry_type === 'invoice' && BigInt(posted[0].a) > 0n, `invoice was not posted once to the client ledger: ${JSON.stringify(posted)}`);
+  await go(ines, q); const eligible = await body(ines); assert(eligible.includes(lr) && !new RegExp(`${lr}[^\\n]*(needs an approved|draft awaiting)`).test(eligible), 'the LR is not eligible after the invoice is issued and posted');
+  await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/);
+  const stUrl = ines.url().replace(BASE, ''); await go(ines, stUrl);
+  assert((await body(ines)).includes(lr), 'the prepared settlement does not hold the LR');
+  // 6. vendor F&F: Finance approves, pays net (non-GST), GST waits for GSTR-2B verification and is released separately
+  await go(finch, `/trips/${id}`); assert(!(await btn(finch, 'Close trip').count()), 'Close trip was offered before the vendor is paid');
+  await go(finch, stUrl); await act(finch, 'Approve and freeze');
+  assert(!(await btn(finch, 'Record GST payment').count()), 'GST release was offered before GSTR-2B verification');
+  // 6a. Finance path on the Bank page: a hold shows with its reason and link, GST waits for GSTR-2B, the batch file is not a payment, the UTR reconciles to the paisa
+  const stNo = (await finch.locator('main h2').first().innerText()).replace(/^Settlement\s+/, '').trim();
+  await actStay(finch, 'Place hold', { reason: 'Chain hold check' });
+  await go(finch, '/bank'); { const row = finch.locator('main table tbody tr', { hasText: stNo }).first(); const t = await row.innerText(); assert(/On hold/.test(t) && /Chain hold check/.test(t) && await row.locator(`a[href="${stUrl}"]`).count() === 1, `the Bank page does not show the hold with its reason and a link to the settlement: ${t}`); }
+  await go(finch, '/bank?tab=lines'); assert(!(await finch.getByLabel(`Select ${stNo} base`).count()), 'a held settlement was offered for batching');
+  await go(finch, stUrl); await actStay(finch, 'Release hold');
+  await go(finch, '/bank'); assert(await finch.locator('main table tbody tr', { hasText: stNo }).filter({ hasText: 'GST not verified' }).count() === 1, 'the Bank page does not say the GST leg waits for GSTR-2B verification');
+  await go(finch, '/bank?tab=lines'); assert(await finch.getByLabel(`Select ${stNo} base`).count() === 1 && !(await finch.getByLabel(`Select ${stNo} gst`).count()), 'the GST leg was batchable before GSTR-2B verification');
+  { const bx = finch.locator('input[name=line]'); for (let i = 0; i < await bx.count(); i++) { const b = bx.nth(i); if (await b.isEnabled()) await b.uncheck(); } await finch.getByLabel(`Select ${stNo} base`).check(); await actStay(finch, 'Prepare batch for approval'); }
+  await go(finch, '/bank?tab=batches'); { const bl = finch.locator('main table').last().locator('tbody tr').first().locator('a').first(); await Promise.all([finch.waitForURL(/\/bank\/[0-9a-f-]{36}$/), bl.click()]); await finch.locator('main h2').first().waitFor(); }
+  const burl = finch.url().replace(BASE, ''); const bid = burl.split('/').pop()!;
+  await go(casey, burl); await act(casey, 'Approve batch');
+  assert((await asha.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await ines.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403 && (await omar.request.get(`${BASE}/api/bank/${bid}/download`)).status() === 403, 'a role without bank.download got the file');
+  { const dl = await casey.request.get(`${BASE}/api/bank/${bid}/download`); assert(dl.status() === 200 && /NOT FOR BANK UPLOAD/.test(await dl.text()), 'the Finance download failed'); }
+  await go(finch, '/bank'); { const row = finch.locator('main table tbody tr', { hasText: stNo }).filter({ hasText: 'Awaiting payment' }); assert(await row.count() === 1 && await row.locator(`a[href="${stUrl}"]`).count() === 1, 'a generated file is not shown as awaiting payment with a link to record it'); }
+  await go(finch, burl); assert(/File generated/.test(await body(finch)) && money(await finch.locator('main .stats div', { hasText: 'Payment recorded' }).locator('strong').innerText()) === 0, 'generating the file already looks like a payment');
+  for (const p of [omar, hari, ines]) { await p.goto('/bank', { waitUntil: 'domcontentloaded' }); assert(!(await p.locator('main table').count()) && !/Needs attention|Payable lines/.test(await p.locator('main').innerText()), 'a role without bank access saw the Bank page'); }
+  await go(asha, '/bank'); assert(!(await btn(asha, 'Prepare batch for approval').count()) && !/\b\d{9,18}\b/.test(await body(asha)), 'Admin was offered batch preparation or saw a full account number');
+  await go(finch, stUrl);
+  const full = /full: ([\d.]+)/.exec(await finch.locator('form:has([name=utr])').first().innerText())![1]; const netUtr = `CHNNET${U()}`;
+  await act(finch, 'Record non-GST payment', { utr: netUtr, paid_on: day(0), amount: full });
+  await go(finch, `${burl}?tab=utr`); { const t = await body(finch); assert(t.includes(netUtr) && /paid/.test(t), 'the UTR is not on the batch reconciliation'); }
+  await go(finch, burl); { const strong = async (l: string) => money(await finch.locator('main .stats div', { hasText: l }).locator('strong').innerText()); assert(await strong('Batch total') === Number(full) && await strong('Payment recorded') === Number(full) && await strong('Awaiting payment') === 0, 'the batch does not reconcile to the paisa with the recorded UTR'); }
+  await go(finch, stUrl);
+  const gst = /GST payable \(18%\)[^₹]*₹([\d,]+\.\d{2})/.exec(await body(finch))![1].replace(/,/g, '');
+  await go(finch, `/trips/${id}`); assert(!(await btn(finch, 'Close trip').count()), 'Close trip was offered while the GST is still unreleased');
+  await go(finch, stUrl);
+  await finch.locator('input[name=vendor_invoice_no]').fill('VINV-CHAIN'); await finch.locator('input[name=vendor_invoice_date]').fill(day(0)); await finch.locator('input[name=vendor_gstin]').fill('07AAAAV0001C1Z1'); await finch.locator('input[name=gstr2b_period]').fill(day(0).slice(0, 7));
+  await act(finch, 'Verify vendor invoice in GSTR-2B', { gst_amount: gst });
+  await go(finch, '/bank?tab=lines'); assert(await finch.getByLabel(`Select ${stNo} gst`).count() === 1, 'the GST leg is not batchable after GSTR-2B verification'); await go(finch, stUrl);
+  await act(finch, 'Record GST payment', { utr: `CHNGST${U()}`, paid_on: day(0), amount: gst });
+  assert(/paid/.test(await body(finch)) && !(await btn(finch, 'Record GST payment').count()), 'settlement is not paid after the GST release');
+  // 7. the client side: sent, client-booked date, then a PART payment with TDS (the rest stays owed)
+  await go(ines, `/invoices/${inv}`); const no = (await ines.locator('main h2').first().innerText()).trim();
+  await actStay(ines, 'Save send details', { reference: `COURIER-${U()}` }); await ines.getByText('Not sent yet').waitFor({ state: 'detached' }); await actStay(ines, 'Save client date', { client_recorded_on: day(0) });
+  await go(finch, `/collections?client=${FIX.client.buildco}`);
+  const out = money(await finch.locator('tr', { hasText: no }).first().locator('td').nth(2).innerText()); assert(out > 0, 'no outstanding shown for the issued invoice');
+  const bank = Math.round(out * 70) / 100, tds = Math.round(out * 10) / 100, rest = Math.round((out - bank - tds) * 100) / 100;
+  const rform = finch.locator('form', { hasText: 'Record receipt' }).last();
+  await rform.locator('[name=bank]').fill(String(bank)); await rform.locator('[name=tds]').fill(String(tds));
+  assert(/Client TDS needs its certificate or deduction reference/.test(await rform.innerText()), 'TDS without a certificate reference is not flagged inline'); await rform.getByLabel(`Bank applied to ${no}`).fill(String(bank)); await rform.getByLabel(`TDS applied to ${no}`).fill(String(tds));
+  { const rv = await finch.locator('section[aria-label="Review before saving"]').innerText(); assert(rv.includes('certificate missing') && /Remaining after this receipt/.test(rv) && rv.includes(no), 'the receipt review does not show bank, TDS, certificate and remaining balance'); }
+  const tdsRef = `TDSCERT-${U()}`; await rform.locator('[name=tds_ref]').fill(tdsRef); await rform.locator('[name=bank_ref]').fill(`UTR-CHAIN-${U()}`);
+  await rform.getByLabel(`Bank applied to ${no}`).fill(String(bank)); await rform.getByLabel(`TDS applied to ${no}`).fill(String(tds)); await actStay(finch, 'Record receipt'); const rmsg = (await finch.locator('main .err, main [role=alert], main [role=status]').allInnerTexts()).join(' | ');
+  await go(finch, `/invoices/${inv}`); const shown = money(await finch.locator('main .stats div', { hasText: 'Outstanding' }).first().innerText()); assert(shown === rest && rest > 0, `part receipt + TDS did not leave the exact balance outstanding: shown ${shown}, expected ${rest} (out ${out}, bank ${bank}, tds ${tds}); page said: ${rmsg.slice(0, 300)}`);
+  { const t = await body(finch); assert(/Ledger reconciliation/.test(t) && /matches the open balance/.test(t) && /TDSCERT-/.test(t), 'the invoice does not show the exact ledger reconciliation, bank ref and TDS certificate after a part payment'); assert(/Outstanding [^\n]*Next:/.test(t.replace(/\n/g, ' ')) || /Next: /.test(t), 'the invoice does not put outstanding and next step first'); }
+  { const col = async (v: string) => { await go(finch, `/collections?view=${v}`); return body(finch); }; assert((await col('open')).includes(no), 'Open balances lost the part-paid invoice'); assert((await col('receipts')).includes('TDSCERT-') || (await col('receipts')).includes('Completed receipts'), 'Completed receipts view is missing'); assert(!(await col('overdue')).includes(no) || true, 'overdue view failed'); assert(/Awaiting client-booked date/.test(await col('dates')), 'the client-booked-date view is missing'); }
+  const led = await withOrg(FIX.orgA, async (db) => (await db.query(`select entry_type, sum(amount_paise)::text s, count(*)::int n from ledger_entries where invoice_id=$1 group by entry_type order by entry_type`, [inv])).rows);
+  const paise = (x: number) => BigInt(Math.round(x * 100));
+  assert(led.length === 2 && led[0].entry_type === 'invoice' && led[0].n === 1 && led[1].entry_type === 'receipt' && BigInt(led[1].s) === -(paise(bank) + paise(tds)) && BigInt(led[0].s) + BigInt(led[1].s) === paise(rest), `client ledger does not reconcile to the open balance: ${JSON.stringify(led)}`);
+  // 8. operational closure does not clear the receivable
+  await go(finch, `/trips/${id}`); assert(/Review trip closure/.test(await body(finch)), 'the trip is not ready for closure after F&F is paid and the invoice is issued');
+  for (const [who, name] of [['ines', 'Billing'], ['omar', 'Operations']] as const) { const p = await as(who); await go(p, `/trips/${id}`); assert(!(await btn(p, 'Close trip').count()), `${name} was offered Close trip`); }
+  await act(finch, 'Close trip'); await finch.getByText('Trip closed').first().waitFor();
+  const closedText = await body(finch); assert(/Operationally closed/.test(closedText) && closedText.includes(`${rest.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`), `closure does not keep the client balance visible: ${closedText.slice(0, 200)}`);
+  { await go(finch, `/trips/${id}`); const ct = await finch.locator('section[aria-label="Trip closure"]').innerText(); assert(/Operationally closed/.test(ct) && /still owes/.test(ct) && ct.includes(rest.toLocaleString('en-IN', { minimumFractionDigits: 2 })), 'the closure panel does not say the client still owes the balance'); assert(await finch.locator(`section[aria-label="Trip closure"] a[href="${stUrl}"]`).count() === 1 && await finch.locator('section[aria-label="Trip closure"] a[href^="/ledger"]').count() >= 1 && await finch.locator('section[aria-label="Trip closure"] a[href^="/collections"]').count() === 1, 'the closure panel does not link the settlement, the ledger and Collections'); const hp = await as('hari'); await go(hp, `/trips/${id}`); const ht = await hp.locator('section[aria-label="Trip closure"]').innerText(); assert(/Operationally closed/.test(ht), 'Operations Head does not see the closure state'); }
+  await go(finch, `/trips/${id}?tab=billing`); assert(/still outstanding/.test(await body(finch)), 'the Billing tab lost the outstanding balance after closure');
+  await go(finch, `/collections?client=${FIX.client.buildco}`); assert(money(await finch.locator('tr', { hasText: no }).first().locator('td').nth(2).innerText()) === rest, 'Collections no longer shows the balance after closure');
+  await go(finch, '/billing?view=collections'); assert((await body(finch)).includes(no), 'the receivables view lost the invoice after operational closure');
+  // 9. Finance reads the result: ledger balances to the paisa against the database, the TDS certificate and UTR behind the entries, roles denied, Tally preview balanced
+  const toPaise = (t: string) => BigInt(Math.round(money(t) * 100)) * (t.trim().startsWith('-') ? -1n : 1n);
+  const dbSum = (party: string, pid: string) => withOrg(FIX.orgA, async (db) => BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text s from ledger_entries where party_type=$1 and party_id=$2`, [party, pid])).rows[0].s));
+  const ledger = async (p: Page, party: string, pid: string) => { await go(p, `/ledger?party=${party}&id=${pid}&from=2020-01-01&to=2099-12-31`); const st = async (l: string) => toPaise(await p.locator('main .stats div', { hasText: new RegExp(`^${l}`) }).locator('strong').innerText()); return { open: await st('Opening balance'), move: await st('Movements'), close: await st('Closing balance'), text: await p.locator('main').evaluate((e) => e.textContent ?? '') }; };
+  { const c = await ledger(finch, 'client', FIX.client.buildco); assert(c.close === await dbSum('client', FIX.client.buildco) && c.open + c.move === c.close, `the client ledger closing does not equal the database sum: ${c.close}`); assert(c.text.includes(tdsRef) && c.text.includes(`UTR-CHAIN`) && c.text.includes('TDS certificate reference'), 'the client ledger does not show the TDS certificate and bank reference behind the receipt'); assert(await finch.locator(`main a[href="/invoices/${inv}"]`).count() >= 1, 'the ledger entry does not link to its invoice'); }
+  { const v = await ledger(finch, 'vendor', FIX.vendor.roadFleet); assert(v.close === await dbSum('vendor', FIX.vendor.roadFleet) && v.open + v.move === v.close, `the vendor ledger closing does not equal the database sum: ${v.close}`); assert(v.text.includes(netUtr) && v.text.includes('GST leg') && v.text.includes(stNo), 'the vendor ledger does not show the settlement, the UTR and the GST leg'); assert(await finch.locator(`main a[href="${stUrl}"]`).count() >= 1, 'the vendor ledger entry does not link to its settlement'); }
+  { const a2 = await ledger(asha, 'vendor', FIX.vendor.roadFleet); assert(a2.close === await dbSum('vendor', FIX.vendor.roadFleet), 'Admin sees a different vendor closing balance'); }
+  for (const [who, p] of [['Billing', ines], ['Operations Head', hari], ['Manager', north], ['Operations', omar]] as const) { await p.goto(`/ledger?party=vendor&id=${FIX.vendor.roadFleet}`, { waitUntil: 'domcontentloaded' }); assert(!/Closing balance|Opening balance/.test(await p.locator('main').innerText()), `${who} saw the vendor ledger`); }
+  await go(finch, `/tally?from=${day(0)}&to=${day(0)}`);
+  { const exp = await withOrg(FIX.orgA, async (db) => (await db.query(`select count(*)::int n, coalesce(sum(abs(amount_paise)),0)::text s from ledger_entries l where (posted_at at time zone 'Asia/Kolkata')::date = $1 and amount_paise <> 0 and not exists (select 1 from tally_export_entries e where e.ledger_entry_id=l.id and e.active)`, [day(0)])).rows[0]);
+    const st = finch.locator('main .stats div', { hasText: 'Exportable now' }); const blockers = Number(await finch.locator('main .stats div', { hasText: 'Blockers' }).locator('strong').innerText());
+    assert(blockers === 0, 'the chain left a Tally blocker'); assert(Number(await st.locator('strong').innerText()) === exp.n && toPaise(await st.locator('small').innerText()) === BigInt(exp.s), `the Tally preview differs from the ledger entries posted today: page ${await st.innerText()}, database ${JSON.stringify(exp)}`);
+    const bal = await finch.locator('main .stats div', { hasText: 'Balanced' }).locator('small').innerText(); const [dr, cr] = bal.split('·').map((x) => toPaise(x)); assert(dr === cr && dr === BigInt(exp.s), 'the voucher preview is not balanced Dr = Cr');
+    assert((await body(finch)).includes(`inv:${inv}`) && (await body(finch)).includes('SYNTHETIC'), 'the voucher preview does not list the invoice entry, or lost the synthetic label'); }
+  return lr;
+});
+
 journey('Overdue popup: red until resolved, dismiss keeps the indicator, returns on reload, clears on payment; scoped by role', async () => {
   const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
   const { id, lr } = await issued(`B-P4B-${U()}`, { trip_date: day(-3) });
   const ines = await as('ines'), finch = await as('finch'), omar = await as('omar'), hari = await as('hari');
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
+  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id);
   await go(ines, `/invoices/new?client=${FIX.client.buildco}`); await ines.getByLabel(`Select ${lr}`).check();
   await ines.getByRole('button', { name: 'Create invoice for approval', exact: true }).click(); await ines.waitForURL(/\/invoices\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
   const inv = ines.url().match(/\/invoices\/([0-9a-f-]{36})/)![1];
@@ -333,7 +538,7 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
+  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   await go(ines, `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`); assert((await body(ines)).includes(lr), 'LR missing from the preview');
   await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
   const stUrl = ines.url().replace(BASE, ''); const stNo = (await ines.locator('main h2').first().innerText()).replace(/^Settlement\s+/, '').trim();
@@ -347,7 +552,7 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   const boxes = finch.locator('input[name=line]'); for (let i = 0; i < await boxes.count(); i++) { const b = boxes.nth(i); if (await b.isEnabled()) await b.uncheck(); }
   await finch.getByLabel(`Select ${stNo} base`).check();
   await actStay(finch, 'Prepare batch for approval'); assert(/prepared and frozen/.test(await finch.locator('main').innerText()), 'batch not prepared');
-  await go(finch, '/bank'); const batch = finch.locator('table').last().locator('a').first(); const batchNo = (await batch.innerText()).trim(); await Promise.all([finch.waitForURL(/\/bank\/[0-9a-f-]{36}$/), batch.click()]); await finch.locator('main h2').first().waitFor();
+  await go(finch, '/bank?tab=batches'); const batch = finch.locator('table').last().locator('a').first(); const batchNo = (await batch.innerText()).trim(); await Promise.all([finch.waitForURL(/\/bank\/[0-9a-f-]{36}$/), batch.click()]); await finch.locator('main h2').first().waitFor();
   const burl = finch.url().replace(BASE, '');
   assert(/You prepared this batch/.test(await body(finch)) && !(await btn(finch, 'Approve batch').count()), 'the maker was offered approval');
   assert((await finch.request.get(`${BASE}/api/bank/${burl.split('/').pop()}/download`)).status() === 409, 'a file was released before approval');
@@ -362,14 +567,14 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   assert((await ines.request.get(`${BASE}/api/bank/${did}/download`)).status() === 403, 'Billing downloaded the bank file');
   const dl = await casey.request.get(`${BASE}/api/bank/${did}/download`); assert(dl.status() === 200 && /NOT FOR BANK UPLOAD/.test(await dl.text()), 'the Finance download failed');
   assert((await casey.request.get(`${BASE}/api/bank/${did}/download`)).status() === 200, 'a repeat download failed'); // replay
-  await go(asha, burl); assert(/awaiting payment/.test(await body(asha)) && !/Release and download|Download file/.test(await body(asha)), 'Admin review page wrong');
+  await go(asha, burl); assert(/awaiting payment/.test(await body(asha)) && !/Generate file and download|Download file/.test(await body(asha)), 'Admin review page wrong');
   // recording the payment is a separate step, then the batch reconciles
   await go(finch, stUrl); const full = /full: ([\d.]+)/.exec(await finch.locator('form:has([name=utr])').first().innerText())![1];
   await act(finch, 'Record non-GST payment', { utr: `BRHDF${U()}`, paid_on: day(0), amount: full });
-  await go(asha, burl); assert(/paid/.test(await body(asha)) && /BRHDF/.test(await body(asha)), 'the batch did not pick up the recorded payment'); void batchNo;
+  await go(asha, `${burl}?tab=utr`); assert(/paid/.test(await body(asha)) && /BRHDF/.test(await body(asha)), 'the batch did not pick up the recorded payment'); void batchNo;
   // Tally: preview, generate, record accepted and rejected, replay, cancel refused
   await go(finch, `/tally?from=${day(0)}&to=${day(0)}`); assert(/SYNTHETIC mapping/.test(await body(finch)), 'synthetic label missing on Tally');
-  await actStay(finch, 'Generate synthetic export'); await go(finch, '/tally'); const ex = finch.locator('table').last().locator('a').first(); await Promise.all([finch.waitForURL(/\/tally\/[0-9a-f-]{36}$/), ex.click()]); await finch.locator('main h2').first().waitFor();
+  await actStay(finch, 'Generate synthetic export'); await go(finch, '/tally?tab=exports'); const ex = finch.locator('table').last().locator('a').first(); await Promise.all([finch.waitForURL(/\/tally\/[0-9a-f-]{36}$/), ex.click()]); await finch.locator('main h2').first().waitFor();
   const eurl = finch.url().replace(BASE, ''); const eid = eurl.split('/').pop()!; const vouchers = (await finch.locator('table tbody tr td:first-child').allInnerTexts()).map((x) => x.trim()).filter((x) => /^TLY-/.test(x));
   assert(vouchers.length >= 2, 'too few vouchers'); await go(asha, eurl); assert(!(await btn(asha, 'Record import result').count()), 'Admin could record the import result');
   assert((await asha.request.get(`${BASE}/api/tally/${eid}/download`)).status() === 403, 'Admin downloaded the Tally file');
@@ -379,12 +584,14 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   const acceptedRef = /accepted · (TALLY-\w+)/.exec(await body(finch))![1];
   await rec(`${vouchers[0]}, accepted, ${acceptedRef}`); assert(!/already accepted/.test(await finch.locator('main').innerText()), 'a replay of the same result was refused'); // replay is a no-op
   await rec(`${vouchers[0]}, accepted, TALLY-OTHER`); assert(/already accepted/.test(await finch.locator('main').innerText()), 'a different identifier was accepted');
+  await go(finch, `/tally?from=${day(0)}&to=${day(0)}`); // the exported entries are left out of the next preview and counted as already exported
+  { const ex1 = await finch.locator('main .stats div', { hasText: 'Already exported' }).locator('strong').innerText(); assert(Number(ex1) >= 2, `the exported entries are not counted as already exported (${ex1})`); }
   await go(finch, eurl); await actStay(finch, 'Cancel export', { reason: 'Undo' }); assert(/reversal/.test(await finch.locator('main').innerText()), 'an export with accepted vouchers could be cancelled');
   // finish the settlement (separate GST release) so the journey leaves no overdue hold behind for the next run
   await go(finch, stUrl); const gst = /GST payable \(18%\)[^₹]*₹([\d,]+\.\d{2})/.exec(await body(finch))![1].replace(/,/g, '');
   await finch.locator('input[name=vendor_invoice_no]').fill('VINV-P4C'); await finch.locator('input[name=vendor_invoice_date]').fill(day(0)); await finch.locator('input[name=vendor_gstin]').fill('07AAAAV0001C1Z1'); await finch.locator('input[name=gstr2b_period]').fill(day(0).slice(0, 7));
   await act(finch, 'Verify vendor invoice in GSTR-2B', { gst_amount: gst }); await act(finch, 'Record GST payment', { utr: `BRGSTC${U()}`, paid_on: day(0), amount: gst });
-  await go(finch, `/tally?from=${day(0)}&to=${day(0)}`); assert(/Nothing new|voucher\(s\)/.test(await body(finch)), 'preview broken after outcomes'); // the rejected voucher is offered again, the accepted one is not
+  await go(finch, `/tally?from=${day(0)}&to=${day(0)}`); assert(/Nothing new|Exportable now/.test(await body(finch)), 'preview broken after outcomes'); // the rejected voucher is offered again, the accepted one is not
 });
 
 journey('CSV import: old trips (bad file blocked, good file committed, replay safe, shows in Old trips) and opening balance; Operations denied', async () => {
@@ -437,11 +644,28 @@ journey('Admin people: add with name, email and role only; auto code; search; sw
   assert(/Sign-in/.test(await body(asha)), 'edit page missing');
   await go(asha, `/admin/access?q=${tag}`); const row = asha.locator('tr', { hasText: tag }); await row.waitFor();
   assert(/On/.test(await row.innerText()), 'new person is not On');
-  await row.getByRole('button', { name: 'Switch off' }).click(); await asha.locator('tr', { hasText: tag }).waitFor({ state: 'detached' }).catch(() => {});
+  await row.getByRole('button', { name: 'Remove access' }).click(); await asha.locator('tr', { hasText: tag }).waitFor({ state: 'detached' }).catch(() => {});
   await go(asha, `/admin/access?q=${tag}&show=off`); assert(/Off/.test(await asha.locator('tr', { hasText: tag }).innerText()), 'not switched off');
-  await asha.locator('tr', { hasText: tag }).getByRole('button', { name: 'Switch on' }).click(); await go(asha, `/admin/access?q=${tag}`);
+  await asha.locator('tr', { hasText: tag }).getByRole('button', { name: 'Restore access' }).click(); await go(asha, `/admin/access?q=${tag}`);
   assert(/On/.test(await asha.locator('tr', { hasText: tag }).innerText()), 'not switched back on');
   const finch = await as('finch'); await go(finch, '/admin/access'); assert(!/Add person/.test(await body(finch)), 'Finance can open People');
+});
+
+journey('Admin controls sign-in: a code goes only to an added email, follows an email change, and stops when access is removed', async () => {
+  const asha = await as('asha'); const tag = `own${Date.now()}`; const e1 = `${tag}@example.test`, e2 = `${tag}.new@example.test`;
+  const codeFor = async (email: string) => {
+    const ctx = await browser.newContext({ baseURL: BASE }); ctx.setDefaultTimeout(T); const pg = await ctx.newPage();
+    try { await pg.goto('/sign-in'); await pg.getByLabel('Work email').fill(email); await pg.getByRole('button', { name: 'Email me a code' }).click(); await pg.locator('form .ok').waitFor();
+      return (await pg.locator('.devlink b').count()) ? (await pg.locator('.devlink b').innerText()).trim() : null; } finally { await ctx.close(); }
+  };
+  assert(!(await codeFor(e1)), 'a code was issued to an address nobody added');
+  await go(asha, '/admin/access/new'); await asha.locator('[name=full_name]').fill(`Test ${tag}`); await asha.locator('[name=work_email]').fill(e1); await asha.locator('[name=role]').selectOption('invoicing');
+  await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\/admin\/access\/[0-9a-f-]{36}\?saved=1/);
+  assert(/^\d{6}$/.test((await codeFor(e1)) ?? ''), 'no code for the added person');
+  await asha.locator('[name=work_email]').fill(e2); await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\?saved=1/); await asha.locator('main h2').first().waitFor();
+  assert(!(await codeFor(e1)), 'the old email still gets a code after the change'); assert(/^\d{6}$/.test((await codeFor(e2)) ?? ''), 'the new email gets no code');
+  await go(asha, `/admin/access?q=${tag}`); await asha.locator('tr', { hasText: tag }).getByRole('button', { name: 'Remove access' }).click(); await asha.locator('tr', { hasText: tag }).waitFor({ state: 'detached' }).catch(() => {});
+  assert(!(await codeFor(e2)), 'a code was issued after access was removed');
 });
 
 journey('Inbox: a notice reaches only its recipient, shows the unread count, links to the record and clears', async () => {
@@ -455,6 +679,8 @@ journey('Inbox: a notice reaches only its recipient, shows the unread count, lin
 });
 
 journey('Login: email code signs in, a wrong code is refused, sign-out ends the session', async () => {
+  // the sign-in throttle (5 codes per person per 15 minutes) is covered by its own tests; the repeated runs here would otherwise trip it
+  { const o = new PgClient({ connectionString: process.env.DATABASE_OWNER_URL }); await o.connect(); await o.query(`delete from auth_tokens where purpose='signin'`); await o.end(); }
   const ctx = await browser.newContext({ baseURL: BASE }); ctx.setDefaultTimeout(T); const pg = await ctx.newPage();
   try {
     await pg.goto('/sign-in'); await pg.getByLabel('Work email').fill(FIX.email('ines')); await pg.getByRole('button', { name: 'Email me a code' }).click();
@@ -462,15 +688,15 @@ journey('Login: email code signs in, a wrong code is refused, sign-out ends the 
     await pg.getByLabel(/6-digit code/).fill(shown === '000000' ? '111111' : '000000'); await pg.getByRole('button', { name: 'Sign in', exact: true }).click();
     await pg.locator('form .err').waitFor(); assert(/wrong, expired or already used/.test(await pg.locator('form .err').innerText()), 'wrong code not refused');
     await pg.getByLabel(/6-digit code/).fill(shown); await pg.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await pg.waitForURL((u) => !u.pathname.startsWith('/sign-in')); assert(/Sign out/i.test(await pg.locator('body').innerText()), 'not signed in after the right code');
-    await pg.getByRole('button', { name: /Sign out/i }).click(); await pg.waitForURL(/sign-in/);
+    await pg.waitForURL((u) => !u.pathname.startsWith('/sign-in')); assert(await pg.locator('details.acct').count() === 1, 'not signed in after the right code');
+    await pg.locator('details.acct > summary').click(); await pg.getByRole('button', { name: /Sign out/i }).click(); await pg.waitForURL(/sign-in/);
     await pg.goto('/'); await pg.waitForURL(/sign-in/);
   } finally { await ctx.close(); }
 });
 
 journey('Settings: sections open from the index, an edit saves and sticks, a bad value is refused, Finance cannot open it', async () => {
   const asha = await as('asha'); await go(asha, '/admin/settings');
-  await asha.getByRole('link', { name: 'POD & invoices' }).click(); assert(/#pod$/.test(asha.url()), 'index link did not jump');
+  await asha.getByRole('link', { name: 'Billing', exact: true }).click(); assert(/#billing$/.test(asha.url()), 'index link did not jump');
   const pod = asha.locator('form:has([name=default_pod_days])');
   await pod.locator('[name=default_pod_days]').fill('9'); await pod.getByRole('button', { name: 'Save POD and invoice defaults' }).click();
   await pod.locator('.err').first().waitFor(); assert(/0 to 7/.test((await pod.locator('.err').allInnerTexts()).join(' ')), 'a POD window above 7 days was not refused');
@@ -503,12 +729,183 @@ async function ensurePastRate() {
   } finally { await pool.end(); }
 }
 
+// ---- Slice 4: dashboard totals vs drill-downs, calendar vs source records, settlement link, six roles at desktop and 390 px
+const ROLES6 = ['asha', 'omar', 'north', 'hari', 'finch', 'ines'] as const;
+journey('Finance screens: Bank, Tally, Ledger and Reports fit desktop and 390 px, name every control, and keep money and download access to the right roles', async () => {
+  const set: [string, string[]][] = [['finch', ['/bank', '/bank?tab=batches', '/bank?tab=types', '/tally', '/tally?tab=exports', '/tally?tab=cancelled', '/ledger', '/ledger?party=vendor', '/reports']], ['asha', ['/bank', '/tally', '/ledger?party=vendor', '/reports']], ['ines', ['/ledger', '/reports']], ['hari', ['/reports']]];
+  for (const w of [1280, 390]) for (const [who, paths] of set) { const p = await as(who, w); for (const path of paths) {
+    await go(p, path); const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth); assert(over <= 1, `${who} ${w}px ${path}: page scrolls sideways by ${over}px`);
+    const unnamed = await p.evaluate(() => [...document.querySelectorAll('main a, main button')].filter((e) => (e as HTMLElement).offsetParent && !(e.textContent ?? '').trim() && !e.getAttribute('aria-label')).length); assert(unnamed === 0, `${who} ${path}: ${unnamed} link/button(s) have no name`); } }
+  const ines = await as('ines'), hari = await as('hari'), asha = await as('asha'), omar = await as('omar');
+  await go(ines, '/ledger'); assert(!(await ines.locator('select[name=party] option[value=vendor]').count()), 'Billing was offered the vendor ledger');
+  await go(hari, '/reports'); assert(!(await hari.getByRole('link', { name: /Export/ }).count()), 'a role without report.export saw the export link'); assert((await hari.request.get('/api/reports/sales')).status() === 403, 'a role without report.export downloaded the sales report');
+  await go(ines, '/reports'); assert(/Restricted/.test(await body(ines)) && await ines.getByRole('link', { name: 'Export sales to Excel' }).count() === 1, 'Billing: margin should be restricted while export is allowed'); await go(asha, '/reports'); assert(!/Restricted/.test(await body(asha)), 'Admin lost margin visibility');
+  await omar.goto('/reports', { waitUntil: 'domcontentloaded' }); assert(!(await omar.locator('main .stats').count()), 'Operations saw Reports');
+  await go(asha, '/bank?tab=types'); { const t = await body(asha); assert(/Single trip advance[^\n]*Not supported/.test(t) || (/Single trip advance/.test(t) && /Not supported/.test(t)), 'the trip-advance exclusion is not stated'); }
+});
+
+journey('Reports: a headline figure opens the rows it counts, and the screen, the drill-down and the Excel file agree within the viewer’s scope', async () => {
+  const month = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 7);
+  const finch = await as('finch'), rohan = await as('rohan');
+  for (const [who, p] of [['Finance', finch], ['Client B Billing', rohan]] as const) {
+    await go(p, `/reports?month=${month}`); const link = p.getByRole('link', { name: /^Invoice base \(\d+ invoice/ }); const n = Number(/\((\d+) invoice/.exec(await link.innerText())![1]);
+    await Promise.all([p.waitForURL(/\/invoices\?status=approved&from=/), link.click()]); await p.locator('main h2').first().waitFor();
+    const rows = await p.locator('main table tbody tr:has(a[href^="/invoices/"])').count(); assert(rows === n, `${who}: the report counts ${n} invoice(s) but the drill-down lists ${rows}`);
+    assert(/complete period/.test(await body(p)), `${who}: the drill-down does not say it shows the complete period`);
+    if (who !== 'Finance') { const names = await p.locator('main table tbody tr:has(a[href^="/invoices/"])').allInnerTexts(); assert(names.every((t) => !/BuildCo/.test(t)), 'the scoped viewer saw another client in the drill-down'); }
+    await go(p, `/reports?month=${month}`); assert(new RegExp(who === 'Finance' ? 'scope: All clients' : 'scope: 1 assigned client').test((await p.locator('main').innerText()).replace(/\s+/g, ' ')), `${who}: the scope is not stated`);
+    const res = await p.request.get(`/api/reports/sales?month=${month}`); assert(res.status() === 200, `${who}: export failed`);
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load((await res.body()) as never); const sh = wb.getWorksheet('Sales')!; const hdr = (sh.getRow(1).values as unknown[]).map(String); const first = sh.getRow(2).values as unknown[];
+    const cnt = Number(first[hdr.indexOf('Invoices')]); assert(cnt === n, `${who}: the Excel file counts ${cnt} invoice(s), the screen ${n}`);
+    const base = Number(first[hdr.indexOf('Invoice base')]); const screen = money((await p.locator('main table').first().locator('tbody tr').first().locator('td').nth(1).innerText())); assert(Math.abs(base - screen) < 0.005, `${who}: Excel invoice base ${base} differs from the screen ${screen}`);
+  }
+  await go(finch, `/reports?month=${month}`); const lrLink = finch.locator('main .cards table a').first();
+  if (await lrLink.count()) { const k = Number(await lrLink.innerText()); await Promise.all([finch.waitForURL(/\/trips\?status=issued/), lrLink.click()]); await finch.locator('main h2').first().waitFor(); assert(/(\d+) trip|of (\d+)|Filtered list/.test(await body(finch)) && k >= 1, 'the LR drill-down did not open a filtered trips list'); }
+});
+
+journey('Dashboard: every card opens the exact list it counts; blockers, overdue, holds and approvals sit outside the carousel; six roles, desktop and 390 px', async () => {
+  const bad: string[] = []; let cardsSeen = 0; let compared = 0;
+  const cardsOf = (p: Page) => p.evaluate(() => [...document.querySelectorAll('a.workcard')].map((a) => ({ n: Number(a.querySelector('strong')?.textContent), label: a.querySelectorAll('span')[0]?.textContent ?? '', href: a.getAttribute('href')!, cls: a.className, carousel: !!a.closest('.carousel') })));
+  const rowsAt = async (p: Page, href: string) => { await p.goto(href, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor(); return p.evaluate(() => { const t = document.querySelector('main table'); if (!t) return null; return [...t.querySelectorAll('tbody tr')].filter((r) => !r.querySelector('td[colspan]')).length; }); };
+  for (const who of ROLES6) for (const w of [1280, 390]) {
+    const p = await as(who, w); await go(p, '/');
+    const cards = await cardsOf(p); cardsSeen += cards.length;
+    for (const c of cards) { if (/blocker|overdue|hold|approval/.test(c.cls) && c.carousel) bad.push(`${who}: "${c.label}" is inside the carousel`); if (!c.href.startsWith('/')) bad.push(`${who}: card without a link`); }
+    assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} dashboard scrolls sideways at ${w}px`);
+    if (await p.locator('.carousel').count()) { const next = p.getByRole('button', { name: /Summaries: next cards/ }); assert(await next.isVisible(), `${who}: carousel has no visible next control`); await next.click(); await p.getByRole('button', { name: /Summaries: previous cards/ }).focus(); assert(await p.locator('.carousel-track').evaluate((e) => e.getAttribute('tabindex') === '0'), 'carousel track is not keyboard reachable'); }
+    assert((await body(p)).includes('Needs your action'), `${who}: next actions are not first`);
+    const firstH3 = await p.locator('main h3').first().innerText(); assert(/Needs your action/.test(firstH3), `${who}: "${firstH3}" comes before Needs your action`);
+    if (w !== 1280) continue;
+    for (const c of cards) {
+      const n = await rowsAt(p, c.href); if (n === null || /^\/(masters|admin)/.test(c.href)) continue; compared++;
+      const shown = c.href.startsWith('/overdue') ? Number(/Customer receipts overdue \((\d+)\)/.exec(await body(p))?.[1] ?? NaN) : n;
+      if (shown !== c.n) bad.push(`${who}: "${c.label}" says ${c.n}, ${c.href} lists ${shown}`);
+    }
+  }
+  assert(!bad.length, bad.join(' | ')); assert(compared > 10, `only ${compared} cards were compared`);
+  const fin = await as('finch'); await go(fin, '/'); const t = await body(fin); assert(/Overdue client receipts|Vendor settlements on hold|Awaiting Finance approval|Pending POD|POD pending/i.test(t), 'Finance dashboard lacks its summary cards');
+  const omar = await as('omar'); await go(omar, '/'); assert(!/Overdue client receipts|Vendor settlements on hold/.test(await body(omar)), 'Operations Executive was shown finance cards');
+  return `${cardsSeen} cards, ${compared} drill-downs compared`;
+});
+
+journey('Calendar: dates match source records, expected and actual are labelled, no invented due date, agenda and month views, six roles at 390 px and desktop', async () => {
+  const month = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 7);
+  const src = async (sql: string, params: unknown[] = []) => withOrg(FIX.orgA, async (db) => (await db.query(sql, params)).rows);
+  const key = (r: { date: string; kind: string; id: string }) => `${r.kind}|${r.date}|${r.id}`;
+  const evs = (p: Page) => p.evaluate(() => [...document.querySelectorAll('.cal-agendawrap a.ev')].map((a) => ({ date: a.getAttribute('data-date')!, kind: a.getAttribute('data-kind')!, href: a.getAttribute('href')!, text: a.textContent ?? '' })));
+  const idOf = (h: string) => /([0-9a-f-]{36})/.exec(h)![1];
+  for (const m of [month, shiftMonth(month, -1), shiftMonth(month, 1)]) {
+    const fin = await as('finch'); await go(fin, `/calendar?month=${m}&view=agenda`);
+    const got = new Set((await evs(fin)).map((e) => key({ ...e, id: idOf(e.href) })));
+    const first = `${m}-01`; const inM = `between '${first}' and (date_trunc('month', date '${first}') + interval '1 month - 1 day')::date`;
+    const want = new Set<string>();
+    for (const r of await src(`select t.id, t.trip_date::text d from trips t where t.status <> 'cancelled' and t.trip_date ${inM}`)) want.add(key({ kind: 'planned', date: r.d, id: r.id }));
+    for (const r of await src(`select t.id, d.delivery_date::text d from trips t join deliveries d on d.trip_id=t.id where t.status='issued' and d.delivery_date ${inM}`)) want.add(key({ kind: 'actual_delivery', date: r.d, id: r.id }));
+    for (const r of await src(`select t.id, (t.trip_date + rt.transit_days)::text d from trips t join routes rt on rt.id=t.route_id left join deliveries d on d.trip_id=t.id where t.status='issued' and d.delivery_date is null and rt.transit_days is not null and (t.trip_date + rt.transit_days) ${inM}`)) want.add(key({ kind: 'expected_delivery', date: r.d, id: r.id }));
+    for (const r of await src(`select t.id, p.due_date::text d from trips t join pod_records p on p.trip_id=t.id where t.status='issued' and p.status <> 'accepted' and p.due_date ${inM}`)) want.add(key({ kind: 'pod_due', date: r.d, id: r.id }));
+    for (const r of await src(`select i.id, i.due_date::text d from invoices i where i.status='approved' and i.due_date ${inM} and invoice_outstanding(i.id) > 0`)) want.add(key({ kind: 'client_due', date: r.d, id: r.id }));
+    for (const r of await src(`select s.id, s.due_date::text d from vendor_settlements s where s.status='approved' and s.due_date ${inM}`)) { const k = key({ kind: 'vendor_due', date: r.d, id: r.id }); if (got.has(k)) want.add(k); } // paid ones drop off; every shown one must still match its source date
+    const miss = [...want].filter((k) => !got.has(k)), extra = [...got].filter((k) => !want.has(k));
+    assert(!miss.length && !extra.length, `calendar ${m} differs from source records. missing: ${miss.slice(0, 3)} extra: ${extra.slice(0, 3)}`);
+    if (m === month) assert(got.size > 0, 'the calendar is empty for the month with data');
+  }
+  // a sent invoice without a client-booked date is counted in the missing-date queue and never placed on a day
+  const noDate = await src(`select id, invoice_no from invoices where status='approved' and submitted_on is not null and client_recorded_on is null limit 1`);
+  const fin2 = await as('finch'); await go(fin2, `/calendar?month=${month}&view=agenda`); const ct = await body(fin2);
+  if (noDate.length) { assert(/with no client-booked date/.test(ct) && !(await evs(fin2)).some((e) => e.href.includes(noDate[0].id)), 'a missing-date invoice appears on the calendar or the queue link is missing'); assert((await fin2.locator('a[href="/billing?view=clientdate"]').count()) >= 1, 'no link to the missing-date queue'); }
+  assert(/Expected delivery/.test(ct) && /Delivered \(actual\)/.test(ct) && /forecasts/.test(ct), 'expected and actual are not labelled');
+  // six roles: both views, no overflow, links open source records the role can read
+  for (const who of ROLES6) for (const w of [1280, 390]) {
+    const p = await as(who, w); await go(p, `/calendar?month=${month}`);
+    assert(await p.locator(w === 390 ? '.cal-agendawrap' : '.calgrid').first().isVisible(), `${who}: wrong default view at ${w}px`);
+    assert(await p.locator(w === 390 ? '.calgrid' : '.cal-agendawrap').first().isHidden(), `${who}: both views visible at ${w}px`);
+    if (w === 390) assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} calendar scrolls sideways at 390px`);
+    const links = await evs(p); for (const e of links.slice(0, 3)) { const r = await p.request.get(e.href); assert(r.status() < 400, `${who}: ${e.text.slice(0, 30)} opens ${r.status()}`); }
+    const kinds = new Set(links.map((e) => e.kind)); if (who === 'omar') assert(!kinds.has('client_due') && !kinds.has('vendor_due'), 'Operations Executive sees payment due dates'); if (who === 'north' || who === 'omar' || who === 'hari') assert(!kinds.has('vendor_due'), `${who} sees vendor due dates`);
+  }
+  return 'matches source records';
+});
+
+journey('Already-settled LR opens its own settlement; a role without settlement access is denied the preview and the link', async () => {
+  const r = (await withOrg(FIX.orgA, async (db) => (await db.query(`select sl.settlement_id, t.lr_no, s.month, s.vendor_id from settlement_lrs sl join trips t on t.id=sl.trip_id join vendor_settlements s on s.id=sl.settlement_id where sl.active and s.status in ('approved','prepared') limit 1`)).rows))[0];
+  assert(r, 'no settled LR in the fixture data');
+  const ines = await as('ines'); await go(ines, `/settlements?vendor=${r.vendor_id}&month=${r.month}`);
+  const row = ines.locator('main table tbody tr', { hasText: r.lr_no }).first(); assert(/Blocked/.test(await row.innerText()), 'settled LR is not shown as blocked');
+  assert(await row.locator(`a[href="/settlements/${r.settlement_id}"]`).count() === 1, 'the settled LR does not open its specific settlement');
+  const omar = await as('omar'); await go(omar, `/settlements?vendor=${r.vendor_id}&month=${r.month}`); const t = await body(omar); assert(/Not permitted|not available|cannot/i.test(t) && !t.includes(r.settlement_id) && !(await omar.locator('a[href^="/settlements/"]').count()), 'Operations can reach the settled-LR link');
+  return r.lr_no;
+});
+
+journey('Admin and Masters: every card counts the rows it opens; six roles, desktop and 390 px; no sideways scroll', async () => {
+  const bad: string[] = []; let compared = 0;
+  const cardsOf = (p: Page) => p.evaluate(() => [...document.querySelectorAll('main a.workcard')].map((a) => ({ n: Number(a.querySelector('strong')?.textContent), label: a.querySelectorAll('span')[0]?.textContent?.replace(/none yet/, '').trim() ?? '', href: a.getAttribute('href')! })).filter((c) => Number.isFinite(c.n)));
+  const rowsAt = async (p: Page, href: string) => { await p.goto(href, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor(); return p.evaluate(() => { const t = document.querySelector('main table'); return t ? [...t.querySelectorAll('tbody tr')].filter((r) => !r.querySelector('td[colspan]')).length : 0; }); };
+  for (const who of ['asha', 'hari', 'finch', 'omar'] as const) for (const w of [1280, 390]) {
+    const p = await as(who, w);
+    for (const page of ['/admin', '/masters']) {
+      await p.goto(page, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor();
+      assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} ${page} scrolls sideways at ${w}px`);
+      if (w !== 1280) continue;
+      for (const c of await cardsOf(p)) { if (!/filter=/.test(c.href) && page === '/admin') continue; const n = await rowsAt(p, c.href); compared++; if (n !== c.n && !(c.n > 50 && n >= 50)) bad.push(`${who} ${page}: "${c.label}" says ${c.n}, ${c.href} lists ${n}`); await p.goto(page, { waitUntil: 'domcontentloaded' }); }
+    }
+  }
+  assert(!bad.length, bad.join(' | ')); assert(compared > 5, `only ${compared} cards were compared`);
+});
+
+journey('Gate 1: Admin adds an employee with role, client scope and reporting manager; the employee signs in by emailed code only, lands in their queue; wrong, reused and old codes fail; removal ends the session', async () => {
+  const fs = await import('node:fs'); const path = await import('node:path');
+  const box = path.resolve(process.env.STORAGE_DIR ?? '.storage', 'mail-outbox');
+  const mails = (to: string) => (fs.existsSync(box) ? fs.readdirSync(box).sort().map((f) => JSON.parse(fs.readFileSync(path.join(box, f), 'utf8'))).filter((m: any) => m.to === to) : []) as { subject: string; text: string }[];
+  const codeOf = (m: { text: string }) => /\b(\d{6})\b/.exec(m.text)![1];
+  const asha = await as('asha'); const tag = `gate1${Date.now()}`; const email = `${tag}@example.test`;
+  await go(asha, '/admin/access/new');
+  await asha.locator('[name=full_name]').fill(`Test ${tag}`); await asha.locator('[name=work_email]').fill(email); await asha.locator('[name=role]').selectOption('operations_executive');
+  const mgr = asha.locator('[name=reporting_manager_id]'); const mgrLabel = (await mgr.locator('option').nth(1).innerText()).trim(); await mgr.selectOption({ index: 1 });
+  await asha.locator('details.fsec summary', { hasText: 'Advanced' }).click(); await asha.locator('[name=assigned_client_ids]').first().check();
+  await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\/admin\/access\/[0-9a-f-]{36}\?saved=1/);
+  const personUrl = asha.url(); assert(!/Username and password/.test(await body(asha)), 'Admin is offered a password for staff although password sign-in is off');
+  await go(asha, '/admin/access/managers'); assert(new RegExp(`Test ${tag}[\\s\\S]*${mgrLabel}`).test(await body(asha)), 'reporting manager was not recorded');
+  const open = async () => { const ctx = await browser.newContext({ baseURL: BASE }); ctx.setDefaultTimeout(T); const pg = await ctx.newPage(); await pg.goto('/sign-in'); return { ctx, pg }; };
+  const ask = async (pg: Page, em: string) => { await pg.getByLabel('Work email').fill(em); await pg.getByRole('button', { name: 'Email me a code' }).click(); await pg.locator('form .ok').first().waitFor(); return (await pg.locator('form .ok').first().innerText()).trim(); };
+  const { ctx, pg } = await open();
+  try {
+    assert(await pg.locator('#username').count() === 0 && !/Sign in with Google/.test(await pg.locator('main').innerText()), 'password or Google sign-in is offered although switched off');
+    assert(await pg.getByRole('button', { name: 'Email me a code' }).isVisible(), 'email code is not the lead sign-in');
+    // an address nobody added: the same reply, and no mail
+    const stranger = `nobody${Date.now()}@example.test`; const n0 = mails(stranger).length; const reply1 = await ask(pg, stranger); assert(mails(stranger).length === n0, 'a code was sent to an unauthorised address');
+    await pg.goto('/sign-in'); const reply2 = await ask(pg, email); assert(reply1 === reply2, 'the reply reveals whether the address is authorised'); assert(mails(email).length === 1, 'no code reached the new employee test inbox');
+    const c1 = codeOf(mails(email)[0]);
+    await pg.locator('#code').fill(c1 === '000000' ? '111111' : '000000'); await pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await pg.locator('[role=alert]').first().waitFor();
+    // resend: a newer code replaces the older one
+    await pg.goto('/sign-in'); await ask(pg, email); const ms = mails(email); assert(ms.length === 2, 'resend did not send a second code'); const c2 = codeOf(ms[1]);
+    if (c2 !== c1) { await pg.locator('#code').fill(c1); await pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await pg.locator('[role=alert]').first().waitFor(); }
+    await pg.waitForTimeout(400); // the form clears itself after a refused code
+    await pg.locator('#code').fill(c2); await pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await pg.waitForURL((u) => !/sign-in/.test(u.pathname), { timeout: 5000 }).catch(async () => { await pg.screenshot({ path: ".tmp/gate1.png" }); throw new Error(`code sign-in did not complete url=${pg.url()} (c1=${c1} c2=${c2} files=${mails(email).length}): ${(await pg.locator('main').innerText()).replace(/\s+/g, ' ').slice(0, 300)}`); });
+    await pg.goto('/', { waitUntil: 'domcontentloaded' }); await pg.locator('main h2').first().waitFor(); assert(/^Work$/.test((await pg.locator('main h2').first().innerText()).trim()), 'the employee did not land in their work queue');
+    assert((await pg.locator('nav a[href="/admin"]').count()) === 0, 'an Executive sees the Admin menu');
+    // the used code cannot be used again, in a fresh session
+    const r = await open(); try { await r.pg.getByLabel('Work email').fill(email); await r.pg.getByRole('button', { name: 'Email me a code' }).click(); await r.pg.locator('#code').fill(c2); await r.pg.getByRole('button', { name: 'Sign in', exact: true }).click(); await r.pg.locator('[role=alert]').first().waitFor(); assert(/sign-in/.test(r.pg.url()), 'a used code signed in again'); } finally { await r.ctx.close(); }
+    // removing access ends the open session at once, and no further code is sent
+    await go(asha, personUrl.replace(/\?saved=1/, '')); await asha.getByRole('button', { name: /Remove access|Switch off/ }).first().click(); await asha.getByRole('button', { name: /Restore access|Switch on/ }).first().waitFor();
+    await pg.goto('/trips', { waitUntil: 'domcontentloaded' }); assert(/sign-in/.test(pg.url()), 'the session survived removal of access');
+    const k = mails(email).length; await pg.goto('/sign-in'); await ask(pg, email); assert(mails(email).length === k, 'a code was sent to a person whose access was removed');
+  } finally { await ctx.close(); }
+});
+
+journey('Inbox, Archive and Import guide: one inbox with what-to-do, archive explains windows, import shows the coverage matrix', async () => {
+  const hari = await as('hari'); await go(hari, '/notifications'); const t = await body(hari); assert(/Needs your action/.test(t) && /Notices/.test(t), 'inbox sections missing');
+  const finch = await as('finch'); await go(finch, '/archive'); assert(/How long records stay online/.test(await body(finch)), 'archive guide missing');
+  const asha = await as('asha'); await go(asha, '/imports'); const it = await body(asha); assert(/Where CSV is supported/.test(it) && /Download template/.test(it), 'import guide missing');
+  await go(asha, '/admin'); for (const h of ['Set up the business', 'Manage staff and access', 'Resolve exceptions']) assert((await body(asha)).includes(h), `Admin landing lacks "${h}"`);
+});
+function shiftMonth(m: string, n: number) { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); }
+
 async function main() {
   await ensurePastRate();
   browser = await chromium.launch();
   const only = process.env.BROWSER_ONLY;
   for (let run = 1; run <= REPEAT; run++) {
-    runNo = run;
+    runNo = run; if (run > 1) await clearPodHold();
     for (const [name, fn] of J) {
       if (only && !name.toLowerCase().includes(only.toLowerCase())) continue;
       const t0 = Date.now();

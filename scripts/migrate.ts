@@ -7,7 +7,7 @@ export function ownerUrl(db?: string): string {
   return process.env.DATABASE_OWNER_URL ?? `postgres://td_owner@localhost:${process.env.TD_PG_PORT ?? 54329}/${db ?? 'transit_desk'}`;
 }
 
-export async function migrate(url: string, opts: { reset?: boolean } = {}): Promise<string[]> {
+export async function migrate(url: string, opts: { reset?: boolean; upTo?: string } = {}): Promise<string[]> {
   if (opts.reset) assertResetAllowed(url);
   if (isTransactionPooler(url)) throw new Error('Run migrations over a direct or session-mode connection, not the transaction pooler (port 6543).');
   const c = new pg.Client({ connectionString: url });
@@ -19,6 +19,7 @@ export async function migrate(url: string, opts: { reset?: boolean } = {}): Prom
     const applied = new Set((await c.query('select name from schema_migrations')).rows.map((r) => r.name));
     const ran: string[] = [];
     for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort()) {
+      if (opts.upTo && f > opts.upTo) break; // rehearsal of an upgrade: stop at the baseline
       if (applied.has(f)) continue;
       await c.query('begin');
       try {
@@ -40,5 +41,5 @@ export async function migrate(url: string, opts: { reset?: boolean } = {}): Prom
 if (process.argv[1]?.endsWith('migrate.ts')) {
   try { process.loadEnvFile('.env.local'); } catch { /* optional */ }
   const reset = process.argv.includes('--reset');
-  migrate(ownerUrl(), { reset }).then((r) => console.log(`applied: ${r.join(', ') || '(none)'}`)).catch((e) => { console.error(e.message); process.exit(1); });
+  migrate(ownerUrl(), { reset, upTo: process.argv.includes('--up-to') ? process.argv[process.argv.indexOf('--up-to') + 1] : undefined }).then((r) => console.log(`applied: ${r.join(', ') || '(none)'}`)).catch((e) => { console.error(e.message); process.exit(1); });
 }

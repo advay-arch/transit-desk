@@ -13,6 +13,7 @@ import { rupeesToPaise } from './money';
 import { isValidDate, istDate } from './time';
 import { CHARGES } from './masters/registry';
 import { cleanTripInput, saveRequisition, type TripInput } from './trips';
+import { assertNoPodHold } from './podhold';
 
 const EXTRA_COLS = ['consignor_name', 'consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'portal_lr_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number'];
 interface Col { h: string; req?: boolean; note: string }
@@ -73,6 +74,7 @@ export async function previewAny(db: Db, actor: Actor, p: { master: string; file
   if (!isHistoryKind(p.master)) return previewImport(db, actor, p);
   const kind = p.master; const def = HISTORY[kind];
   requireAbility(actor, kindAbility(kind));
+  if (kind === 'daily_trips') await assertNoPodHold(db, actor); // the same hold as the manual form
   const hash = sha256(p.bytes);
   const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [kind, hash])).rows[0];
   if (prior) return summarise(db, prior, true);
@@ -142,6 +144,7 @@ export async function commitAny(db: Db, actor: Actor, batchId: string): Promise<
   if (!isHistoryKind(b.master)) return commitImport(db, actor, batchId);
   requireAbility(actor, kindAbility(b.master));
   if (b.master === 'daily_trips' && b.created_by !== actor.employeeId) throw conflict('Only the person who uploaded this file can create its requisitions');
+  if (b.master === 'daily_trips' && b.status !== 'committed') await assertNoPodHold(db, actor); // the whole batch is refused, nothing is created
   if (b.master === 'opening_balances') requireAbility(actor, 'import.approve'); // posting money: Finance Head only
   if (b.status === 'committed') return summarise(db, b, true);
   if (b.error_rows > 0) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);

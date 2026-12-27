@@ -8,16 +8,16 @@ import { BANDS, QUEUES, AGE_LABEL, bandOf, partyAgeing, queueRows, receivables, 
 import { runReminderJob, myReminders } from '@/lib/reminders';
 import { PageHead, Stats, Pill, BandCard, Panel } from '@/components/ui';
 
-const VIEWS: QueueKey[] = ['delivery', 'pod', 'ready', 'approval', 'submission', 'clientdate'];
+const VIEWS: QueueKey[] = ['ready', 'blocked', 'approval', 'submission', 'clientdate', 'pod', 'delivery'];
 const MERGED = ['not_due', 'd0_10', 'd11_20', 'd21_30', 'd31_plus', 'unsent', 'client_date_missing'];
 const SPLIT = ['not_due', 'due_today', 'd1_10', 'd11_20', 'd21_30', 'd31_plus', 'unsent', 'client_date_missing'];
-const MORNING: QueueKey[] = ['pod', 'ready', 'submission'];
+const MORNING: QueueKey[] = ['ready', 'blocked', 'approval'];
 
 export default async function Billing({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const today = istDate(new Date());
   const asOf = sp.asof && isValidDate(sp.asof) ? sp.asof : today;
-  const view = (sp.view === 'collections' ? 'collections' : VIEWS.includes(sp.view as QueueKey) ? sp.view : 'pod') as QueueKey | 'collections';
+  const view = (sp.view === 'collections' ? 'collections' : VIEWS.includes(sp.view as QueueKey) ? sp.view : 'ready') as QueueKey | 'collections';
   const merge = sp.merge === '1';
   const d = await runOrDenied(async (db, a) => {
     if (asOf === today && can(a, 'invoice.view')) await runReminderJob(db, a.orgId, today); // one per item, owner and day; replay changes nothing
@@ -33,7 +33,7 @@ export default async function Billing({ searchParams }: { searchParams: Promise<
   const exportHref = cur ? `/api/reports/queue?queue=${cur}${sp.band ? `&band=${sp.band}` : ''}&asof=${asOf}` : `/api/reports/receivables?asof=${asOf}${merge ? '&merge=1' : ''}`;
   const total = (k: QueueKey) => d.rows[k].length;
   return (<>
-    <PageHead title="POD & billing" desc="Delivery → accepted POD → draft invoice → approval → submission → collection. Every total opens the rows it counts." action={<Link href={exportHref} className="btn secondary">Export Excel</Link>} />
+    <PageHead title="POD & billing" desc="Ready to invoice, blocked (with the one reason to fix first), awaiting Finance approval, then send and client-booked date. Every total opens the rows it counts." action={<a href={exportHref} className="btn secondary">Export Excel</a>} />
     <form className="toolbar" action="/billing"><label>As-of date <input type="date" name="asof" defaultValue={asOf} /></label><input type="hidden" name="view" value={view} />{sp.band && <input type="hidden" name="band" value={sp.band} />}<button>Apply</button>{sp.asof && <Link href="/billing">Today</Link>}</form>
     {d.reminders.length > 0 && <div className="remind" role="status"><strong>Today for you ({d.reminders.length})</strong><ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{d.reminders.map((r: any) => <li key={r.id}><Link href={`/${r.target === 'invoice' ? 'invoices' : 'trips'}/${r.item_id}`}>{r.message}</Link></li>)}</ul></div>}
     <p className="muted">Ages are as of <strong>{asOf}</strong>. Bands are 0–10, 11–30, 31–45 and 46+ days; each queue labels where its age starts (the start dates are checked in dashboard UAT).{d.money ? ' Values are pre-GST LR revenue (operational), not sales.' : ' Revenue is shown only to authorised roles.'}</p>
@@ -46,7 +46,7 @@ export default async function Billing({ searchParams }: { searchParams: Promise<
       <Stats items={[{ label: QUEUES[cur].unit === 'lr' ? 'LRs' : 'Invoices', value: list.length }, { label: 'LRs', value: list.reduce((n, r) => n + r.lrCount, 0) }, ...(d.money ? [{ label: 'Pre-GST value', value: formatInr(list.reduce((s, r) => s + BigInt(r.revenue ?? 0), 0n)), hint: QUEUES[cur].unit === 'lr' ? 'LR revenue' : 'invoice base, counted once' }] : [])]} />
       <table><thead><tr><th>{QUEUES[cur].unit === 'lr' ? 'LR / hard copy' : 'Invoice'}</th><th>Client</th><th>{QUEUES[cur].unit === 'lr' ? 'Route' : 'LRs'}</th><th className="num">Age</th><th>Age basis</th>{d.money && <th className="num">Pre-GST</th>}<th>Flags</th></tr></thead><tbody>
         {list.map((r) => <tr key={r.id}><td><Link href={r.href}>{r.ref}</Link>{r.sub && <div className="muted">{r.sub}</div>}</td><td>{r.client_name}</td><td>{r.route ?? r.lrCount}</td><td className="num">{r.age} d</td><td>{r.basis}<div className="muted">{r.baseDate}</div></td>{d.money && <td className="num">{r.revenue ? formatInr(r.revenue) : '—'}</td>}
-          <td>{r.overdue === true && <Pill tone="due">Overdue</Pill>} {r.overdue === null && <span className="muted">SLA not configured</span>} {r.note && <Pill tone="warn">{r.note}</Pill>}</td></tr>)}
+          <td>{r.overdue === true && <Pill tone="due">Overdue</Pill>} {r.overdue === null && <span className="muted">SLA not configured</span>} {r.note && (cur === 'blocked' ? <><Pill tone="warn">{r.note}</Pill> <Link href={r.href}>Fix it →</Link></> : <Pill tone="warn">{r.note}</Pill>)}</td></tr>)}
         {!list.length && <tr><td colSpan={7} className="muted">Nothing here for this as-of date.</td></tr>}</tbody></table></Panel>}
     {view === 'collections' && d.rec && <Panel title="Receivables by party" sub="Overdue is counted from the due date (the date the client recorded the invoice + credit days). Invoices with no due date are never overdue: they show as not sent, or sent with the client date missing. Each figure opens its invoices below." action={<Link href={keep({ merge: merge ? undefined : '1' })}>{merge ? 'Show due today separately' : 'Put due today in 0–10 days'}</Link>}>
       <table><thead><tr><th>Party</th>{(merge ? MERGED : SPLIT).map((b) => <th key={b} className="num">{AGE_LABEL[b]}</th>)}<th className="num">Outstanding</th></tr></thead><tbody>

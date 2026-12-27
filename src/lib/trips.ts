@@ -10,27 +10,51 @@ import { buildQuote, type Quote } from './pricing';
 import { effectiveSettings } from './workflow';
 import { isValidDate, istDate, fyOf } from './time';
 import { pumpRateGate } from './fuel';
+import { assertNoPodHold } from './podhold';
 import { rupeesToPaise } from './money';
 
 export type Row = Record<string, any>;
 export const STATUS_LABEL: Record<string, string> = {
   draft: 'Requisition draft', requisition_submitted: 'Awaiting requisition review', requisition_returned: 'Returned to executive', trip_draft: 'Trip draft',
-  trip_submitted: 'Awaiting final review', trip_returned: 'Returned to executive', missing_head_review: 'Missing trip: Operations Head', missing_finance_review: 'Missing trip: Finance final', issued: 'LR issued', cancelled: 'Cancelled',
+  trip_submitted: 'Awaiting final review', missing_head_review: 'Missing trip: Operations Head', missing_finance_review: 'Missing trip: Finance final', issued: 'LR issued', cancelled: 'Cancelled',
 };
 /** Who must act next, shown on the trip and in lists. */
-export function nextAction(status: string): { label: string; role: string | null } {
+export function nextAction(status: string, hasLr = false): { label: string; role: string | null } {
   switch (status) {
     case 'draft': case 'requisition_returned': return { label: 'Complete and submit the requisition', role: 'Operations Executive' };
     case 'requisition_submitted': return { label: 'Review the requisition', role: 'Operations Manager / Head (in scope)' };
-    case 'trip_draft': case 'trip_returned': return { label: 'Submit the trip for final review', role: 'Operations Executive' };
-    case 'trip_submitted': return { label: 'Final review and LR issue', role: 'Operations Manager / Head (in scope)' };
+    case 'trip_draft': return { label: 'Submit the trip for final review', role: 'Operations Executive' };
+    case 'trip_submitted': return hasLr ? { label: 'Re-confirm the trip (advance was returned; the LR stays)', role: 'Operations Manager / Head (in scope)' } : { label: 'Final review and LR issue', role: 'Operations Manager / Head (in scope)' };
     case 'missing_head_review': return { label: 'Approve the missing trip', role: 'Operations Head' };
     case 'missing_finance_review': return { label: 'Final approval and LR issue', role: 'Finance Head' };
     case 'issued': return { label: 'Request advance / dispatch', role: 'Operations' };
     default: return { label: 'None', role: null };
   }
 }
+export type PostIssueProgress = { advance?: string | null; delivery: string | null; deliveryException?: boolean; pod: string | null; invoice?: string | null; vendorPaid?: boolean; closed?: boolean };
+export function postIssueNext(p: PostIssueProgress | null): { label: string; role: string | null } {
+  if (!p) return { label: 'Open trip for advance, delivery and billing', role: null };
+  if (p.delivery === 'failed') return { label: 'Resolve delivery failure', role: 'Operations' };
+  if (p.deliveryException) return { label: 'Resolve delivery exception', role: 'Billing' };
+  if (p.advance && p.advance !== 'paid') return { label: 'Complete advance request / payment', role: 'Operations / Finance' }; if (p.closed && p.pod === 'accepted' && (p.invoice === undefined || p.invoice === 'approved') && (p.vendorPaid === undefined || p.vendorPaid)) return { label: 'Trip closed', role: null }; if (p.invoice === 'approved' && p.vendorPaid) return { label: 'Review trip closure', role: 'Finance' };
+  if (p.invoice === 'approved') return { label: p.vendorPaid === undefined ? 'Open vendor settlement' : 'Complete vendor settlement', role: 'Finance' };
+  if (p.invoice === 'pending_approval') return { label: 'Review invoice', role: 'Finance' };
+  if (p.pod === 'accepted') return { label: p.invoice === undefined ? 'Open billing' : 'Generate invoice', role: 'Billing' };
+  if (p.pod === 'submitted') return { label: 'Review POD', role: 'Billing' };
+  if (p.delivery) return { label: 'Record or correct POD', role: 'Billing' };
+  if (p.advance === 'paid') return { label: 'Record delivery and POD', role: 'Operations / Billing' };
+  if (p.advance) return { label: 'Complete advance request / payment', role: 'Operations / Finance' };
+  return p.advance === undefined ? { label: 'Open trip for advance, delivery and billing', role: null } : nextAction('issued');
 
+}
+// Post-LR handoffs are derived from existing records; they do not close a trip.
+async function postIssueProgress(db: Db, actor: Actor, ids: string[]): Promise<Map<string, PostIssueProgress>> {
+  if (!ids.length) return new Map();
+  const advanceVisible = can(actor, 'advance.view'), invoiceVisible = can(actor, 'invoice.view'), settlementVisible = can(actor, 'settlement.view') && !actor.assignedClientIds.length && actor.role !== 'operations_manager';
+  const rows = (await db.query(`select t.id, exists(select 1 from trip_events e where e.trip_id=t.id and e.kind='closed') as closed, case when $2::boolean then a.status end as advance, d.outcome as delivery, (d.exception_kind is not null and d.exception_cleared_by is null) as "deliveryException", p.status as pod, case when $3::boolean then (select i.status from invoice_lrs il join invoices i on i.id=il.invoice_id where il.trip_id=t.id and il.active limit 1) end as invoice, case when $4::boolean then exists(select 1 from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.trip_id=t.id and sl.active and s.status='approved' and coalesce((select sum(sp.amount_paise) from settlement_payments sp where sp.settlement_id=s.id and sp.leg='base'),0) >= coalesce(s.base_payable_paise,0) and coalesce((select sum(sp.amount_paise) from settlement_payments sp where sp.settlement_id=s.id and sp.leg='gst'),0) >= coalesce(s.gst_paise,0)) end as "vendorPaid" from trips t left join advances a on a.trip_id=t.id left join deliveries d on d.trip_id=t.id left join pod_records p on p.trip_id=t.id where t.id = any($1::uuid[])`, [ids, advanceVisible, invoiceVisible, settlementVisible])).rows;
+  return new Map(rows.map((r: Row) => [r.id, { closed: r.closed, advance: advanceVisible ? r.advance : undefined, delivery: r.delivery, deliveryException: r.deliveryException, pod: r.pod, invoice: invoiceVisible ? r.invoice : undefined, vendorPaid: settlementVisible ? r.vendorPaid : undefined }] as [string, PostIssueProgress]));
+
+}
 const EXTRA_KEYS = MANDATORY.filter((m) => m.key !== 'driver').map((m) => m.key);
 const DATE_EXTRA = new Set(['goods_invoice_date']);
 const FIELD_OF_ISSUE: [RegExp, string][] = [[/^(vehicle|insurance|permit|fitness)/, 'vehicle_id'], [/^vendor/, 'vehicle_id'], [/^client/, 'client_id'], [/^route/, 'route_id'], [/^driver/, 'driver_id']];
@@ -136,7 +160,7 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
   if (!clientInScope(actor, v.client_id)) throw forbidden('This client is outside your assigned scope');
   const vehicle = (await db.query('select * from vehicles where id=$1', [v.vehicle_id])).rows[0];
   if (!vehicle) throw invalid({ vehicle_id: 'Vehicle not found' });
-  if (!opts.id) await pumpRateGate(db, new Date()); // Q5: no new trip until every daily pump rate is approved
+  if (!opts.id) { await pumpRateGate(db, new Date()); await assertNoPodHold(db, actor); } // Q5: no new trip until every daily pump rate is approved; then the POD revenue hold
   const billing = effectiveBillingVendorId(vehicle);
   const cols: Row = { ...v, primary_vendor_id: vehicle.primary_vendor_id, allocating_vendor_id: vehicle.allocated_by_other ? vehicle.allocating_vendor_id : null, billing_vendor_id: billing };
   await db.query('savepoint save_trip');
@@ -254,7 +278,7 @@ export async function reviewRequisition(db: Db, actor: Actor, id: string, decisi
 export async function submitTrip(db: Db, actor: Actor, id: string, now = new Date()): Promise<Row> {
   requireAbility(actor, 'trip.submit');
   const t = await load(db, actor, id, true);
-  if (!['trip_draft', 'trip_returned'].includes(t.status)) throw conflict('This trip is not at the trip-draft stage');
+  if (t.status !== 'trip_draft') throw conflict('This trip is not at the trip-draft stage');
   await validateForSubmit(db, actor, t, now);
   return transition(db, actor, t, 'trip_submitted', 'trip_submitted', { trip_submitted_by: actor.employeeId });
 }
@@ -299,11 +323,36 @@ export async function reviewTrip(db: Db, actor: Actor, id: string, decision: 'ap
   if (t.status !== 'trip_submitted') throw conflict('This trip is not awaiting final review');
   assignedReviewer(actor, t);
   separate(actor, t);
-  if (decision === 'return') { if (!o.reason?.trim()) throw invalid({ reason: 'Give a reason for returning' }); return transition(db, actor, t, 'trip_returned', 'trip_returned', {}, o.reason); }
+  if (t.lr_no) { // reopened by a returned advance: the LR is already issued and stays. Approving re-confirms the trip so the advance can be revised; nothing is issued again.
+    if (decision === 'return') throw conflict('This LR is already issued, so the trip cannot go back to its indent. Approve to let the advance be revised.');
+    await validateForSubmit(db, actor, t, now);
+    return transition(db, actor, t, 'issued', 'advance_reapproved', {}, o.reason ?? null);
+  }
+  // Rejected or sent back at Trip Approval: back to the original indent, which is corrected and approved again before the trip can be resubmitted.
+  if (decision === 'return') { if (!o.reason?.trim()) throw invalid({ reason: 'Give a reason for returning' }); return transition(db, actor, t, 'requisition_returned', 'trip_returned', {}, o.reason); }
   await validateForSubmit(db, actor, t, now);
   const q = await buildQuote(db, actor, t, { at: now, rateLineId: o.rateLineId });
   quoteGate(q, o.quoteHash);
   return issue(db, actor, t, 'lr_issued', o.reason ?? null, q, now);
+}
+
+/** Finance confirms that this issued LR needs no advance. Invoicing then treats the advance as cleared; requesting an advance later withdraws the confirmation. */
+export async function confirmZeroAdvance(db: Db, actor: Actor, id: string, reason: string): Promise<Row> {
+  requireAbility(actor, 'advance.finance');
+  const t = await load(db, actor, id, true);
+  if (t.status !== 'issued') throw conflict('Only an issued LR can be confirmed as needing no advance');
+  if ((await db.query('select 1 from advances where trip_id=$1', [id])).rowCount) throw conflict('An advance has already been requested on this LR');
+  if (!reason?.trim()) throw invalid({ reason: 'Give the reason no advance is needed' });
+  const out = await apply(db, id, { advance_zero_by: actor.employeeId, advance_zero_at: new Date(), advance_zero_reason: reason.trim() });
+  await ev(db, actor, id, 'zero_advance_confirmed', t.status, t.status, reason);
+  await audit(db, actor, { entityType: 'trip', entityId: id, action: 'zero_advance_confirmed', reason, scope: { clientId: t.client_id } });
+  return out;
+}
+
+/** A returned advance reopens Trip Approval on the same record: the LR, quote and history are kept, nothing is paid or issued twice, and no delivery, POD or invoice can proceed until the trip is re-confirmed. */
+export async function reopenTripApproval(db: Db, actor: Actor, t: Row, reason?: string | null): Promise<Row> {
+  if (t.status !== 'issued') return t;
+  return transition(db, actor, t, 'trip_submitted', 'advance_returned_reopened', {}, reason ?? null);
 }
 
 /** Missing trip: reason -> Operations Head -> Finance final. No regular reviewer is involved and no step can be skipped. */
@@ -339,9 +388,9 @@ export async function reviewMissingTrip(db: Db, actor: Actor, id: string, decisi
 
 // ---------- reads ----------
 const SORTS: Record<string, string> = { newest: 't.created_at desc', trip_date: 't.trip_date desc, t.created_at desc', status: 't.status, t.trip_date desc', client: 'c.name, t.trip_date desc', lr: 't.lr_no desc nulls last' };
-export interface TripFilter { q?: string; status?: string; clientId?: string; stage?: string; sort?: string; page?: number; limit?: number; mine?: boolean; window?: HistoryWindow }
+export interface TripFilter { q?: string; status?: string; clientId?: string; stage?: string; sort?: string; page?: number; limit?: number; mine?: boolean; vendorId?: string; from?: string; to?: string; window?: HistoryWindow }
 const STAGES: Record<string, string[]> = {
-  requisition: ['draft', 'requisition_submitted', 'requisition_returned'], trip: ['trip_draft', 'trip_submitted', 'trip_returned'],
+  requisition: ['draft', 'requisition_submitted', 'requisition_returned'], trip: ['trip_draft', 'trip_submitted'],
   missing: ['missing_head_review', 'missing_finance_review'], issued: ['issued'],
 };
 export async function listTrips(db: Db, actor: Actor, f: TripFilter = {}) {
@@ -362,13 +411,16 @@ export async function listTrips(db: Db, actor: Actor, f: TripFilter = {}) {
   if (f.stage && STAGES[f.stage]) add('t.status = any(?)', STAGES[f.stage]);
   if (f.clientId) add('t.client_id = ?', f.clientId);
   if (f.mine) add('t.created_by = ?', actor.employeeId);
-  if (f.window) w.push(windowSql('t.trip_date', TRIP_UNRESOLVED('t'), f.window, p));
+  if (f.vendorId) add('t.billing_vendor_id = ?', f.vendorId);
+  if (f.from) add('t.trip_date >= ?', f.from); if (f.to) add('t.trip_date <= ?', f.to);
+  if (f.window && !f.from && !f.to) w.push(windowSql('t.trip_date', TRIP_UNRESOLVED('t'), f.window, p));
   const where = w.length ? `where ${w.join(' and ')}` : '';
   const from = `from trips t join clients c on c.id=t.client_id join vehicles v on v.id=t.vehicle_id join routes r on r.id=t.route_id ${where}`;
   const total = Number((await db.query(`select count(*)::int n ${from}`, p)).rows[0].n);
   const limit = Math.min(f.limit ?? 25, 200); const off = ((f.page ?? 1) - 1) * limit;
   const rows = (await db.query(`select t.*, c.name client_name, v.number vehicle_number, r.name route_name ${from} order by ${SORTS[f.sort ?? 'newest'] ?? SORTS.newest} limit ${limit} offset ${off}`, p)).rows;
-  return { rows: rows.map((r) => redactTrip(actor, r)), total, limit };
+  const progress = await postIssueProgress(db, actor, rows.filter((r: Row) => r.status === 'issued').map((r: Row) => r.id));
+  return { rows: rows.map((r: Row) => ({ ...redactTrip(actor, r), next: r.status === 'issued' ? postIssueNext(progress.get(r.id) ?? null) : nextAction(r.status, !!r.lr_no) }) as Row), total, limit };
 }
 /** Revenue, vendor cost and margin are for authorised roles only. */
 export function redactTrip(actor: Actor, t: Row): Row {
@@ -383,7 +435,8 @@ export async function getTrip(db: Db, actor: Actor, id: string) {
   const names = (await db.query(`select (select name from clients where id=$1) client, (select number from vehicles where id=$2) vehicle, (select name from routes where id=$3) route, (select name from places where id=$4) origin, (select name from places where id=$5) destination, (select name from vendors where id=$6) billing_vendor, (select name from vendors where id=$7) primary_vendor, (select name from vendors where id=$8) allocating_vendor, (select name from drivers where id=$9) driver`,
     [t.client_id, t.vehicle_id, t.route_id, t.origin_place_id, t.destination_place_id, t.billing_vendor_id, t.primary_vendor_id, t.allocating_vendor_id, t.driver_id])).rows[0];
   const advance = (await db.query('select * from advances where trip_id=$1', [id])).rows[0] ?? null;
-  return { trip: redactTrip(actor, t), events, names, advance: advance && can(actor, 'advance.view') ? advance : null, next: nextAction(t.status), role: ROLE_LABEL[actor.role] };
+  const progress = t.status === 'issued' ? await postIssueProgress(db, actor, [id]) : null;
+  return { trip: redactTrip(actor, t), events, names, advance: advance && can(actor, 'advance.view') ? advance : null, next: t.status === 'issued' ? postIssueNext(progress?.get(id) ?? null) : nextAction(t.status, !!t.lr_no), progress: progress?.get(id) ?? null, role: ROLE_LABEL[actor.role] };
 }
 /** What blocks this trip right now, keyed by the field it concerns (shown beside the field), plus the live or frozen quote. */
 export async function tripBlockers(db: Db, actor: Actor, id: string, at = new Date()) {
@@ -394,6 +447,7 @@ export async function tripBlockers(db: Db, actor: Actor, id: string, at = new Da
   const quote: Quote | null = t.quote ?? (live ? await buildQuote(db, actor, t, { at }) : null);
   return { fields, quote };
 }
+export async function closeTrip(db: Db, actor: Actor, id: string): Promise<Row> { requireAbility(actor, 'settlement.pay'); const t = await load(db, actor, id, true); if (t.status !== 'issued') throw conflict('Only issued trips can be closed'); const p = (await postIssueProgress(db, actor, [id])).get(id); if (!p || p.delivery === 'failed' || p.deliveryException || p.pod !== 'accepted' || (p.advance && p.advance !== 'paid') || p.invoice !== 'approved' || !p.vendorPaid) throw conflict('Complete advance, POD, invoice and vendor settlement before closing'); if (p.closed) return t; await ev(db, actor, id, 'closed', t.status, t.status, null); await audit(db, actor, { entityType: 'trip', entityId: id, action: 'close' }); return t; }
 export async function cancelDraft(db: Db, actor: Actor, id: string): Promise<Row> {
   requireAbility(actor, 'trip.create');
   const t = await load(db, actor, id, true);

@@ -15,6 +15,7 @@ type Map1 = { voucher: string; counter: string };
 export const SYNTHETIC_MAP: Record<string, Map1> = {
   debit_note: { voucher: 'Debit Note', counter: 'SYN Sales - Debit Notes' }, credit_note: { voucher: 'Credit Note', counter: 'SYN Sales Returns' },
   balance_adjustment: { voucher: 'Journal', counter: 'SYN Adjustments and Write-offs' },
+  invoice: { voucher: 'Sales', counter: 'SYN Sales - Freight' }, receipt: { voucher: 'Receipt', counter: 'SYN Bank Receipts' },
   vendor_settlement: { voucher: 'Journal', counter: 'SYN Freight Expense' }, vendor_gst: { voucher: 'Journal', counter: 'SYN Input GST' },
   vendor_payment: { voucher: 'Payment', counter: 'SYN HDFC Bank' }, vendor_advance_applied: { voucher: 'Journal', counter: 'SYN Vendor Advances' },
   vendor_tds: { voucher: 'Journal', counter: 'SYN TDS Payable' }, vendor_charge: { voucher: 'Journal', counter: 'SYN Other Vendor Charges' },
@@ -24,25 +25,27 @@ export const SYNTHETIC_MAP: Record<string, Map1> = {
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const csv = (v: string | number) => { const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
+export interface TallyBlocker { source_key: string; entry_type: string; party: string | null; amount_paise: string; reason: string; settlement_id: string | null; invoice_id: string | null; party_type: string; party_id: string }
 export interface Voucher { entry_id: string; source_key: string; date: string; voucher_type: string; debit: string; credit: string; amount_paise: string; narration: string }
 
 /** Entries posted in the period (IST), the vouchers they map to, those already exported, and blocking problems. Read-only. */
 export async function previewTally(db: Db, actor: Actor, from: string, to: string) {
   requireAbility(actor, 'tally.view');
   if (!isValidDate(from) || !isValidDate(to) || from > to) throw invalid({ period: 'Enter a valid period (from on or before to)' });
-  const rows = (await db.query(`select l.id, l.party_type, l.entry_type, l.amount_paise::text amt, l.source_key, l.settlement_id, l.invoice_id, (l.posted_at at time zone 'Asia/Kolkata')::date::text d,
+  const rows = (await db.query(`select l.id, l.party_type, l.party_id, l.entry_type, l.amount_paise::text amt, l.source_key, l.settlement_id, l.invoice_id, (l.posted_at at time zone 'Asia/Kolkata')::date::text d,
       coalesce(c.name, v.name) party, s.status stl_status, s.settlement_no, i.invoice_no, x.export_no
     from ledger_entries l left join clients c on l.party_type='client' and c.id=l.party_id left join vendors v on l.party_type='vendor' and v.id=l.party_id
     left join vendor_settlements s on s.id=l.settlement_id left join invoices i on i.id=l.invoice_id
     left join (select e.ledger_entry_id, t.export_no from tally_export_entries e join tally_exports t on t.id=e.export_id where e.active) x on x.ledger_entry_id=l.id
     where (l.posted_at at time zone 'Asia/Kolkata')::date between $1 and $2 order by l.posted_at, l.id`, [from, to])).rows;
   const vouchers: Voucher[] = []; const exported: { source_key: string; export_no: string }[] = []; const problems: string[] = []; let zero = 0;
+  const blockers: TallyBlocker[] = []; const block = (r: any, reason: string) => { problems.push(`${r.source_key}: ${reason}`); blockers.push({ source_key: r.source_key, entry_type: r.entry_type, party: r.party ?? null, amount_paise: r.amt, reason, settlement_id: r.settlement_id, invoice_id: r.invoice_id, party_type: r.party_type, party_id: r.party_id }); };
   for (const r of rows) {
     if (r.export_no) { exported.push({ source_key: r.source_key, export_no: r.export_no }); continue; }
     const amt = BigInt(r.amt); if (amt === 0n) { zero++; continue; }
-    const m = SYNTHETIC_MAP[r.entry_type]; if (!m) { problems.push(`${r.source_key}: no ledger mapping for entry type ${r.entry_type}`); continue; }
-    if (!r.party) { problems.push(`${r.source_key}: party not found`); continue; }
-    if (r.stl_status === 'cancelled') { problems.push(`${r.source_key}: its settlement ${r.settlement_no} is cancelled`); continue; }
+    const m = SYNTHETIC_MAP[r.entry_type]; if (!m) { block(r, `no ledger mapping for entry type ${r.entry_type}`); continue; }
+    if (!r.party) { block(r, 'party not found'); continue; }
+    if (r.stl_status === 'cancelled') { block(r, `its settlement ${r.settlement_no} is cancelled`); continue; }
     const abs = (amt < 0n ? -amt : amt).toString();
     // client: + debits the party; vendor: + credits the party; a negative amount flips both
     const partyDebit = r.party_type === 'client' ? amt > 0n : amt < 0n;
@@ -50,7 +53,7 @@ export async function previewTally(db: Db, actor: Actor, from: string, to: strin
       narration: `${r.entry_type.replace(/_/g, ' ')} ${r.settlement_no ?? r.invoice_no ?? ''}`.trim() });
   }
   const total = vouchers.reduce((x, v) => x + BigInt(v.amount_paise), 0n);
-  return { mapping_label: TALLY_MAPPING_LABEL, from, to, vouchers, total_paise: total.toString(), debit_total_paise: total.toString(), credit_total_paise: total.toString(), exported, problems, skipped_zero: zero };
+  return { mapping_label: TALLY_MAPPING_LABEL, from, to, vouchers, total_paise: total.toString(), debit_total_paise: total.toString(), credit_total_paise: total.toString(), exported, problems, blockers, skipped_zero: zero, entries_in_period: rows.length };
 }
 
 /** Writes the voucher file for the period. Refuses while any entry in the period is unmapped or invalid; entries already exported are left out, so nothing is exported twice. */
@@ -75,7 +78,20 @@ export async function generateTally(db: Db, actor: Actor, from: string, to: stri
   return e;
 }
 
-export async function listTallyExports(db: Db, actor: Actor) { requireAbility(actor, 'tally.view'); return (await db.query(`select id, export_no, status, period_from::text period_from, period_to::text period_to, voucher_count, total_paise::text total_paise, mapping_label, generated_at, file_sha256 from tally_exports order by generated_at desc`)).rows; }
+export async function listTallyExports(db: Db, actor: Actor) {
+  requireAbility(actor, 'tally.view');
+  return (await db.query(`select t.id, t.export_no, t.status, t.period_from::text period_from, t.period_to::text period_to, t.voucher_count, t.total_paise::text total_paise, t.mapping_label, t.generated_at, t.file_sha256, t.cancelled_at, t.cancel_reason, ce.full_name cancelled_by_name, t.import_company,
+      (select count(*)::int from audit_events a where a.entity_type='tally_export' and a.entity_id=t.id::text and a.action='download') downloads,
+      (select count(*)::int from tally_export_entries e where e.export_id=t.id and e.outcome='accepted') accepted, (select count(*)::int from tally_export_entries e where e.export_id=t.id and e.outcome='rejected') rejected
+    from tally_exports t left join employees ce on ce.id=t.cancelled_by order by t.generated_at desc`)).rows;
+}
+/** The status Transit Desk can actually verify. A downloaded file is "exported"; only a recorded test-company result says anything about Tally accepting it. */
+export function tallyStatusLabel(e: { status: string; downloads: number; accepted: number; rejected: number; voucher_count: number }): { label: string; tone: 'good' | 'warn' | 'bad' | 'due' } {
+  if (e.status === 'cancelled') return { label: 'Cancelled', tone: 'bad' };
+  if (e.accepted || e.rejected) return { label: `Tally result recorded: ${e.accepted} accepted, ${e.rejected} rejected`, tone: e.rejected ? 'warn' : 'good' };
+  if (e.downloads > 0) return { label: 'Exported · Tally acceptance unverified', tone: 'warn' };
+  return { label: 'File generated · not downloaded', tone: 'due' };
+}
 export async function tallyAudit(db: Db, actor: Actor, id: string) { requireAbility(actor, 'tally.view'); return (await db.query(`select a.id, a.action, a.at, e.full_name actor, a.reason, a.detail from audit_events a left join employees e on e.id=a.actor_employee_id where a.entity_type='tally_export' and a.entity_id=$1 order by a.at, a.id`, [id])).rows; }
 
 export async function downloadTally(db: Db, actor: Actor, id: string) {

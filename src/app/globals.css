@@ -58,7 +58,6 @@ nav.side a[aria-current=page] { background: var(--brand-tint); color: var(--bran
 nav.side small { color: var(--muted); margin-left: 6px; }
 main { padding: 0 32px 64px; max-width: 1240px; }
 header.top { display: flex; align-items: center; gap: 12px; background: var(--bg); border-bottom: 1px solid var(--line); margin: 0 -32px 24px; padding: 10px 32px; position: sticky; top: 0; z-index: var(--z-sticky); }
-header.top .muted { margin-left: auto; font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .topsearch input { width: 280px; }
 .scope { background: var(--brand-tint); color: var(--brand2-hover); border-radius: 10px; padding: 1px 8px; font-size: 12px; }
 .skip { position: absolute; left: -999px; } .skip:focus { left: 8px; top: 8px; background: var(--surface); padding: 6px 10px; z-index: var(--z-toast); }
@@ -227,19 +226,25 @@ form.toolbar > select { flex: 0 1 170px; }
 .sample { border: 2px dashed #b00; color: #b00; padding: 4px 8px; display: inline-block; font-weight: 700; margin-bottom: 8px; }
 @media print { nav.side, header.top, .noprint, .skip { display: none !important; } .shell { display: block; } main { padding: 0; } }
 
-/* ---------- small screens: the menu becomes one scrolling row; every link stays reachable ---------- */
+/* ---------- small screens: a Menu button opens the sidebar links as a panel ---------- */
+.sidehead { display: contents; } .menu-toggle { display: none; }
+.acct { position: relative; margin-left: auto; } .acct > summary { list-style: none; cursor: pointer; padding: 6px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); font-size: 13px; font-weight: 600; min-height: 36px; display: flex; align-items: center; }
+.acct > summary::-webkit-details-marker { display: none; } .acct > summary::after { content: ''; width: 6px; height: 6px; margin-left: 8px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-2px); }
+.acctpanel { position: absolute; right: 0; top: calc(100% + 6px); min-width: 230px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); padding: 12px 14px; z-index: var(--z-dropdown); }
+.acctpanel p { margin: 0 0 8px; }
 @media (max-width: 760px) {
-  .shell { grid-template-columns: 1fr; }
-  nav.side { position: static; height: auto; display: flex; overflow-x: auto; white-space: nowrap; gap: 0 2px; padding: 6px 8px; align-items: center; border-right: 0; border-bottom: 1px solid var(--line); }
-  nav.side h1 { margin: 0 10px 0 0; } nav.side h1::before { display: none; }
-  .navgroup, .navgroup .items, .navgroup .items > div { display: contents; }
-  .navgroup > button { display: none; }
-  .navgroup.closed .items > div { visibility: visible; }
-  nav.side a { padding: 8px 10px; }
+  .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  nav.side { position: sticky; top: 0; z-index: var(--z-sticky); height: auto; max-height: 100vh; padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .sidehead { display: flex; align-items: center; justify-content: space-between; }
+  nav.side h1 { margin: 0; } .menu-toggle { display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px; }
+  .sidebody { display: none; max-height: calc(100vh - 64px); overflow-y: auto; padding: 8px 0 16px; }
+  nav.side[data-open=true] .sidebody { display: block; }
+  nav.side a { padding: 11px 10px; }
+  .navgroup > button { min-height: 40px; }
   main { padding: 0 14px 40px; }
-  header.top { margin: 0 -14px 14px; padding: 10px 14px; flex-wrap: wrap; position: static; }
-  .topsearch { flex: 1 1 100%; } .topsearch input, .toolbar input { width: 100%; }
-  header.top .muted { margin-left: 0; justify-content: flex-start; }
+  header.top { margin: 0 -14px 14px; padding: 8px 14px; flex-wrap: wrap; position: static; }
+  .topsearch { flex: 1 1 100%; order: 3; } .topsearch input, .toolbar input { width: 100%; }
+  .acct { margin-left: auto; } .acctpanel { right: 0; }
   table { display: block; overflow-x: auto; }
   .stats { grid-template-columns: repeat(2, 1fr); } .goods { grid-template-columns: 1fr 1fr; }
   a.bitem { grid-template-columns: 1fr auto; } a.bitem span:nth-child(3) { grid-column: 1 / -1; text-align: left; }
@@ -255,6 +260,11 @@ form.toolbar > select { flex: 0 1 170px; }
 details.later > summary { cursor: pointer; color: var(--muted); font-size: 13px; } details.later[open] > summary { margin-bottom: 8px; }
 html { scroll-behavior: smooth; } section[id] { scroll-margin-top: 72px; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+.signin { max-width: 400px; margin: 10vh auto; padding: 28px 28px 24px; }
+.signin h1 { font-size: 22px; margin: 0 0 6px; } .signin > p.muted { margin: 0 0 18px; }
+.signin .form { gap: 12px; } .signin button.wide { width: 100%; }
+.or { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; margin: 16px 0; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .otp { font-size: 24px; letter-spacing: .3em; font-variant-numeric: tabular-nums; max-width: 12ch; }
 .bell { display: inline-flex; align-items: center; gap: 10px; margin-right: 12px; }
 .bell .count { margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent, oklch(0.55 0.1 195)); color: #fff; font-size: 12px; display: inline-block; text-align: center; }
@@ -262,3 +272,75 @@ html { scroll-behavior: smooth; } section[id] { scroll-margin-top: 72px; }
 .inbox { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 8px; }
 .inbox li { display: flex; justify-content: space-between; gap: 16px; padding: 12px 14px; border: 1px solid var(--line, oklch(0.9 0 0)); border-radius: 8px; }
 .inbox li.unread { background: oklch(0.97 0.02 195); }
+
+/* ---------- Work cards ---------- */
+.workcards { list-style: none; padding: 0; margin: 0 0 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.workcard { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 2px; align-items: center; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); color: var(--ink); text-decoration: none; min-height: 72px; transition: border-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease); }
+.workcard:hover { border-color: var(--brand2); box-shadow: 0 0 0 1px var(--brand2); color: var(--ink); }
+.workcard strong { grid-row: 1 / span 2; font-size: 26px; line-height: 1; color: var(--warn-ink); min-width: 1.6ch; text-align: center; }
+.workcard .go { color: var(--brand2); font-size: 12.5px; }
+.plainlist { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+
+/* ---------- record tabs (URL-driven, e.g. ?tab=advances) ---------- */
+.tabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin: 14px 0 16px; }
+.tabs a { padding: 9px 14px; margin-bottom: -1px; border: 1px solid transparent; border-radius: var(--r-md) var(--r-md) 0 0; color: var(--muted); text-decoration: none; font-weight: 600; font-size: 13.5px; min-height: 40px; display: inline-flex; align-items: center; }
+.tabs a:hover { color: var(--ink); background: var(--surface-2); }
+.tabs a[aria-current=page] { color: var(--brand); background: var(--surface); border-color: var(--line); border-bottom-color: var(--surface); }
+/* forms that wrap a table must not widen the page; header controls are real touch targets */
+.inline-form { max-width: 100%; } .inline-form:has(> table) { display: block; }
+.bell a, .bell .linkish { display: inline-flex; align-items: center; min-height: 36px; padding: 0 6px; }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-4px); } }
+.acct[open] .acctpanel { animation: pop-in var(--t-fast) var(--ease); }
+/* ---------- record trail (state is text first, colour second) ---------- */
+.steps { list-style: none; margin: 0 0 14px; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.steps li { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
+.steps li strong { font-size: 13px; } .steps .state { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.steps li.done { border-color: var(--ok-line); background: var(--ok-tint); } .steps li.done .state { color: var(--ok); }
+.steps li.current { border-color: var(--brand2); box-shadow: 0 0 0 1px var(--brand2); } .steps li.current .state { color: var(--brand2-hover); }
+.paid { margin: 6px 0; }
+.reviewbar { position: sticky; bottom: 0; z-index: var(--z-sticky); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-pop); padding: 10px 14px; margin-top: 14px; display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: center; }
+.reviewbar .tot { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); } .reviewbar .tot strong { font-size: 15px; color: var(--ink); }
+.reviewbar .actions { margin: 0 0 0 auto; }
+
+/* ---------- task lists as cards on narrow screens; wide reconciliation tables keep their own scroll area ---------- */
+.scrollx { overflow-x: auto; max-width: 100%; }
+@media (max-width: 760px) {
+  table.stacked, table.stacked tbody { display: block; width: 100%; overflow: visible; }
+  table.stacked thead { position: absolute; left: -9999px; }
+  table.stacked tr { display: block; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 8px 12px; margin: 0 0 10px; background: var(--surface); }
+  table.stacked td, table.stacked th[scope=row] { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border: 0; text-align: right; }
+  table.stacked td::before { content: attr(data-label); color: var(--muted); font-size: 12px; text-align: left; flex: 0 0 38%; }
+  table.stacked td[colspan] { display: block; text-align: left; } table.stacked td[colspan]::before { content: none; }
+  table.stacked td.num { text-align: right; }
+  table.stacked input { max-width: 55%; }
+}
+
+/* ---------- calendar (month grid on desktop, agenda on narrow screens; label text, never colour alone) ---------- */
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; list-style: none; padding: 0; margin: 8px 0; }
+.evk { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.ev { display: block; text-decoration: none; padding: 4px 6px; border-radius: 6px; font-size: 12.5px; line-height: 1.3; background: var(--surface); border: 1px solid var(--line); color: var(--ink); }
+.ev small { display: block; color: var(--muted); }
+.ev-planned { color: oklch(40% 0.08 250); } .ev-expected { color: oklch(45% 0.1 75); } .ev-actual { color: oklch(38% 0.09 150); } .ev-deadline { color: oklch(42% 0.14 25); }
+.ev strong { color: var(--ink); }
+.calgrid { width: 100%; min-width: 860px; table-layout: fixed; border-collapse: collapse; }
+.calgrid th { text-align: left; padding: 6px; } .calgrid td { vertical-align: top; border: 1px solid var(--line); height: 110px; padding: 4px; }
+.calgrid td.today { background: var(--brand-tint); } .calgrid .dn { font-weight: 600; font-size: 12px; } .calgrid ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 3px; }
+.agday { margin: 0 0 12px; } .agday h3 { margin: 0 0 6px; font-size: 15px; } .agday.today h3 { color: var(--brand); } .agday .plainlist { display: grid; gap: 6px; }
+.cal-agendawrap { display: none; }
+.cal-auto .cal-gridwrap, .cal-grid .cal-gridwrap { display: block; } .cal-agenda .cal-gridwrap { display: none; } .cal-agenda .cal-agendawrap { display: block; }
+@media (max-width: 760px) { .cal-auto .cal-gridwrap { display: none; } .cal-auto .cal-agendawrap { display: block; } }
+/* ---------- dashboard carousel (native scroll + snap; buttons are an enhancement) ---------- */
+.carousel { position: relative; } .carousel-track { display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 2px 10px; list-style: none; margin: 0; scroll-behavior: smooth; }
+.carousel-track > li { flex: 0 0 min(260px, 80%); scroll-snap-align: start; }
+.carousel-ctl { display: flex; gap: 8px; align-items: center; margin: 0 0 6px; }
+@media (prefers-reduced-motion: reduce) { .carousel-track { scroll-behavior: auto; } }
+
+/* Slice 5: ledger entry facts */
+.facts { margin: 6px 0; display: grid; gap: 4px; }
+.facts div { display: grid; grid-template-columns: minmax(110px, 30%) 1fr; gap: 8px; font-size: 13px; }
+.facts dt { color: var(--muted); } .facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .facts div { grid-template-columns: 1fr; gap: 0; } }
+
+/* Slice 6 */
+.meta { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+.grouphead { margin: 22px 0 6px; font-size: 17px; }

@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
 import { acknowledgeOverdueItem } from '@/lib/overdue';
 import { proposeResolution, decideResolution, reverseResolution } from '@/lib/resolutions';
-import { prepareArchive, verifyArchive, approveRemoval, cleanupDryRun } from '@/lib/archive';
+import { prepareArchive, verifyArchive, approveRemoval, cleanupDryRun, retrieveLr } from '@/lib/archive';
 import { prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, recordOnboardingAdvance } from '@/lib/settlements';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
@@ -62,5 +62,14 @@ export async function archiveStep(id: string, step: string, _p: FormState, fd: F
       throw new Error('Unknown step');
     });
     revalidatePath('/archive'); return { ok: true, message: 'Saved' };
+  } catch (e) { return toState(e, plain(fd)); }
+}
+
+/** Read-only retrieval of one LR from the archive or its backup copy. Shows what was found; scope rules live in retrieveLr. */
+export async function archiveRetrieveAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
+  try {
+    const which = str(fd, 'source') === 'backup' ? 'backup' : 'archive';
+    const r = await run((db, a) => retrieveLr(db, a, id, str(fd, 'lr'), which));
+    return { ok: true, message: `Found LR ${r.trip.lr_no} (FY ${r.archive.fy}) in the ${which} copy: ${r.proofs.length} proof file(s), POD ${r.pod ? 'on file' : 'not on file'}. Nothing was changed.` };
   } catch (e) { return toState(e, plain(fd)); }
 }

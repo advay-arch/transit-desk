@@ -75,6 +75,8 @@ export async function recordReceipt(db: Db, actor: Actor, input: ReceiptInput, n
   for (const a of parsed) {
     if (a.bank + a.tds === 0n) continue;
     allocations.push((await db.query(`insert into receipt_allocations (org_id, receipt_id, invoice_id, bank_paise, tds_paise) values ($1,$2,$3,$4,$5) returning *`, [actor.orgId, receipt.id, a.invoice_id, a.bank, a.tds])).rows[0]);
+    const row = allocations[allocations.length - 1];
+    await postLedger(db, actor, { party: 'client', partyId: input.client_id!, type: 'receipt', amount: -(a.bank + a.tds), key: `rcpt:${row.id}`, invoiceId: a.invoice_id });
     const after = await invoiceBalance(db, a.invoice_id);
     await ev(db, actor, 'invoice', a.invoice_id, 'receipt_applied', { effectiveDate: input.received_date, detail: { receiptId: receipt.id, bank: a.bank.toString(), tds: a.tds.toString(), before: before[a.invoice_id].toString(), after: after.outstanding.toString() } });
   }
@@ -99,7 +101,8 @@ export async function decideReceiptReversal(db: Db, actor: Actor, receiptId: str
   if (r.status !== 'reversal_pending') throw conflict('No reversal is waiting for a decision on this receipt');
   if (r.reversal_requested_by === actor.employeeId) throw forbidden('A different person must decide the reversal you requested');
   if (decision === 'reject') { const u = (await db.query(`update receipts set status='active' where id=$1 returning *`, [receiptId])).rows[0]; await ev(db, actor, 'receipt', receiptId, 'reversal_rejected', { reason }); return u; }
-  await db.query('update receipt_allocations set reversed=true where receipt_id=$1', [receiptId]);
+  for (const al of (await db.query('update receipt_allocations set reversed=true where receipt_id=$1 and not reversed returning *', [receiptId])).rows)
+    await postLedger(db, actor, { party: 'client', partyId: r.client_id, type: 'receipt', amount: BigInt(al.bank_paise) + BigInt(al.tds_paise), key: `rcpt:${al.id}:rev`, invoiceId: al.invoice_id });
   const u = (await db.query(`update receipts set status='reversed', reversed_by=$2, reversed_at=now() where id=$1 returning *`, [receiptId, actor.employeeId])).rows[0];
   await ev(db, actor, 'receipt', receiptId, 'reversed', { reason: reason.trim() || null });
   return u;

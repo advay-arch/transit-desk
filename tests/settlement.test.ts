@@ -8,7 +8,7 @@ import { tripSettlementInputs } from '../src/lib/settlement-inputs';
 import { listLedger } from '../src/lib/ledger';
 import { previewSettlement, prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, recordOnboardingAdvance, getSettlement, overdueVendorBalances } from '../src/lib/settlements';
 import { FIX, inOrg, expectAppError } from './helpers';
-import { V, D_, TODAY, actors, settings, issue, advanced, pod, prep } from './settlement-helpers';
+import { V, D_, TODAY, actors, settings, issue, advanced, pod, prep, invoiceLr } from './settlement-helpers';
 
 describe('preview: eligible LRs and a reason for every exclusion', () => {
   it('pending POD, late POD moved on, day 45 versus day 46, and already settled are each explained', async () => {
@@ -166,6 +166,7 @@ describe('closed-month rollover', () => {
       // the POD was received on time in January but accepted after the close: eligible in February, rolled from January
       const r = await reviewPod(db, a.ines, late.id, 'accept', '', { acceptedDate: '2027-02-06' }, D_('2027-02-06'));
       expect(r).toMatchObject({ eligible_month: '2027-02', rolled_from_month: '2027-01', late: false });
+      await invoiceLr(db, a, late.id, '2027-02-06');
       const jan = await previewSettlement(db, a.ines, V.roadFleet, '2027-01');
       expect(jan.month_closed).toBe(true); expect(jan.lines).toHaveLength(0);
       expect(jan.excluded.filter((x: any) => [early.id, late.id].includes(x.trip_id)).map((x: any) => x.code)).toEqual(['moved_later', 'moved_later']);

@@ -2,6 +2,9 @@
 // Nothing is sent unless SMTP_HOST is set. The message body (it carries a one-time link) is never logged. No third-party package: a small SMTP client.
 import net from 'node:net';
 import tls from 'node:tls';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 export interface MailConfig { host: string; port: number; secure: boolean; user?: string; pass?: string; from: string }
 export function mailConfig(env = process.env): MailConfig | null {
@@ -10,6 +13,12 @@ export function mailConfig(env = process.env): MailConfig | null {
   return { host: env.SMTP_HOST, port: Number(env.SMTP_PORT ?? (env.SMTP_SECURE === 'false' ? 587 : 465)), secure: env.SMTP_SECURE !== 'false', user: env.SMTP_USER, pass: env.SMTP_PASS, from: env.MAIL_FROM };
 }
 /** Public base URL for links in email. Prefer the configured one: a Host header the caller controls must never decide where a sign-in link points. */
+/** Test adapter: with MAIL_ADAPTER=test and no SMTP_HOST, messages are written to <STORAGE_DIR>/mail-outbox instead of sent. A real SMTP_HOST always wins. */
+export const mailMode = (env = process.env): 'smtp' | 'test' | null => env.SMTP_HOST ? 'smtp' : env.MAIL_ADAPTER === 'test' ? 'test' : null;
+async function outbox(m: { to: string; subject: string; text: string }) {
+  const dir = join(resolve(process.env.STORAGE_DIR ?? '.storage'), 'mail-outbox'); await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, `${Date.now()}-${randomUUID()}.json`), JSON.stringify({ ...m, at: new Date().toISOString() }));
+}
 export const appBaseUrl = (requestOrigin: string, env = process.env) => (env.APP_BASE_URL ?? requestOrigin).replace(/\/+$/, '');
 
 const ADDR = /^[^\s<>@,;:"\r\n]+@[^\s<>@,;:"\r\n]+\.[^\s<>@,;:"\r\n]+$/;
@@ -41,8 +50,10 @@ export async function sendMail(cfg: MailConfig, m: { to: string; subject: string
 /** Sends the 6-digit sign-in code; same silent-failure contract as sendLink. */
 export async function sendCode(to: string, code: string): Promise<boolean> {
   try {
+    const msg = { to, subject: `Your Transit Desk code: ${code}`, text: `Your Transit Desk sign-in code is ${code}\n\nIt works once and expires in 15 minutes. Never share it. If you did not try to sign in, ignore this email.\n` };
+    if (mailMode() === 'test') { await outbox(msg); return true; }
     const cfg = mailConfig(); if (!cfg) return false;
-    await sendMail(cfg, { to, subject: `Your Transit Desk code: ${code}`, text: `Your Transit Desk sign-in code is ${code}\n\nIt works once and expires in 15 minutes. Never share it. If you did not try to sign in, ignore this email.\n` });
+    await sendMail(cfg, msg);
     return true;
   } catch (e) { console.error(`mail not sent (${(e as Error).message})`); return false; }
 }
@@ -50,9 +61,11 @@ export async function sendCode(to: string, code: string): Promise<boolean> {
 /** Sends a one-time link; returns false (never throws, never says why to the caller) so the page cannot reveal whether an address exists. */
 export async function sendLink(to: string, kind: 'signin' | 'invite', link: string): Promise<boolean> {
   try {
-    const cfg = mailConfig(); if (!cfg) return false;
-    await sendMail(cfg, { to, subject: kind === 'invite' ? 'Your Transit Desk invitation' : 'Your Transit Desk sign-in link',
-      text: `${kind === 'invite' ? 'You have been invited to Transit Desk.' : 'Use this link to sign in to Transit Desk.'}\n\n${link}\n\nThe link works once and expires. If you did not expect this email, ignore it.\n` });
+    const cfg0 = mailMode() === 'test'; const cfg = cfg0 ? null : mailConfig(); if (!cfg && !cfg0) return false;
+    const msg = { to, subject: kind === 'invite' ? 'Your Transit Desk invitation' : 'Your Transit Desk sign-in link',
+      text: `${kind === 'invite' ? 'You have been invited to Transit Desk.' : 'Use this link to sign in to Transit Desk.'}\n\n${link}\n\nThe link works once and expires. If you did not expect this email, ignore it.\n` };
+    if (cfg0) { await outbox(msg); return true; }
+    await sendMail(cfg!, msg);
     return true;
   } catch (e) { console.error(`mail not sent (${(e as Error).message})`); return false; }
 }

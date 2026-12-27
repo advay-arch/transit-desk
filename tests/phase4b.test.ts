@@ -31,7 +31,7 @@ async function invoiced(db: Db, a: A, trip: string, client = true) {
   return (await db.query('select * from invoices where id=$1', [inv.id])).rows[0];
 }
 /** A synthetic LR with a paid advance, delivery and an accepted POD, ready to invoice. */
-async function lr(db: Db, a: A, tag: string) { await settings(db, a); const t = await advanced(db, a, tag); await pod(db, a, t.id, '2027-01-21', '2027-01-22'); return t.id; }
+async function lr(db: Db, a: A, tag: string) { await settings(db, a); const t = await advanced(db, a, tag); await pod(db, a, t.id, '2027-01-21', '2027-01-22', '2027-01-22', false); return t.id; }
 const ids = (xs: { id: string }[]) => xs.map((x) => x.id);
 
 describe('customer receipts: the due-date boundary and missing deadlines', () => {

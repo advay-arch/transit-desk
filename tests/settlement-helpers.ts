@@ -2,7 +2,8 @@
 import { loadActor } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
 import { saveSettings } from '../src/lib/workflow';
-import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip } from '../src/lib/trips';
+import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, confirmZeroAdvance } from '../src/lib/trips';
+import { createInvoice, approveInvoice } from '../src/lib/invoices';
 import { saveAdvance, submitAdvance, financeDecide, createBatch, verifyBatch, recordPayment, setAdvancePayee } from '../src/lib/advances';
 import { recordDelivery, recordPod, reviewPod } from '../src/lib/delivery';
 import { prepareSettlement } from '../src/lib/settlements';
@@ -27,10 +28,18 @@ export async function advanced(db: Db, a: A, tag: string, o: { payee?: string } 
   await recordPayment(db, a.finch, b.id, { vendorId: o.payee ?? V.roadFleet, utr: `STLUTR${tag}`, paidOn: TODAY, amount: '7000' });
   return t;
 }
-export async function pod(db: Db, a: A, tripId: string, del: string, rec: string, acc = rec) {
+/** Delivery and an accepted POD, then (unless `invoice` is false) an approved, ledger-posted client invoice: vendor F&F needs both. A trip with no advance is first confirmed as needing none. */
+export async function pod(db: Db, a: A, tripId: string, del: string, rec: string, acc = rec, invoice = true) {
   await recordDelivery(db, a.ines, tripId, { delivered_at: `${del}T10:00` }, D_(rec));
   await recordPod(db, a.ines, tripId, { reference: 'P', physical_received_date: rec }, D_(rec));
-  return reviewPod(db, a.ines, tripId, 'accept', '', { acceptedDate: acc }, D_(acc));
+  const out = await reviewPod(db, a.ines, tripId, 'accept', '', { acceptedDate: acc }, D_(acc));
+  if (invoice) await invoiceLr(db, a, tripId, acc);
+  return out;
+}
+export async function invoiceLr(db: Db, a: A, tripId: string, date: string) {
+  if (!(await db.query('select 1 from advances where trip_id=$1', [tripId])).rowCount) await confirmZeroAdvance(db, a.finch, tripId, 'No advance on this synthetic LR');
+  const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: date, trip_ids: [tripId] }, D_(date));
+  return approveInvoice(db, a.casey, inv.id, D_(date));
 }
 export const prep = (db: Db, a: A, month = '2027-01', extra: Record<string, string> = {}) => prepareSettlement(db, a.ines, { vendor_id: V.roadFleet, month, ...extra }, D_('2027-02-01'));
 

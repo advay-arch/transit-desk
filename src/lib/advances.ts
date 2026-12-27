@@ -9,10 +9,12 @@ import { pumpDiscountOn } from './dated';
 import { getBankSnapshot } from './masters/vendor';
 import { isValidDate, istDate } from './time';
 import { paiseToRupees, rupeesToPaise } from './money';
-import { tripVisible, type Row } from './trips';
+import { reopenTripApproval, tripVisible, type Row } from './trips';
 import { effectiveSettings } from './workflow';
 
 export const COMPONENTS = ['cash_trf', 'fastag', 'loading', 'unloading', 'bhatta', 'other'] as const;
+/** Who an advance decision is waiting on (shown to every role that can see the trip; amounts stay behind advance.view). */
+export const ADVANCE_WAITING: Record<string, string> = { draft: 'Requester', returned: 'Requester (revise, then Trip Approval re-confirms)', finance_review: 'Finance', pending_manager: 'Operations Manager', pending_admin: 'Administrator', pending_finance: 'Finance', approved: 'Finance (put on a sheet)', in_batch: 'Finance checker', verified: 'Finance (record payment)', paid: '—' };
 export const ADVANCE_LABEL: Record<string, string> = {
   draft: 'Draft', finance_review: 'Finance review', pending_manager: 'Awaiting Operations Manager', pending_admin: 'Awaiting Administrator', pending_finance: 'Back with Finance (final)',
   approved: 'Approved, ready for a sheet', returned: 'Returned', in_batch: 'On a sheet', verified: 'Sheet verified', paid: 'Paid',
@@ -63,6 +65,7 @@ export interface AdvanceOpts { now?: Date; manualDieselPolicy?: boolean }
 export async function saveAdvance(db: Db, actor: Actor, tripId: string, raw: AdvanceInput, opts: AdvanceOpts = {}): Promise<Row> {
   requireAbility(actor, 'advance.request');
   const t = await tripFor(db, actor, tripId, true);
+  if (t.status === 'trip_submitted' && t.lr_no) throw conflict('The returned advance first needs Trip Approval to re-confirm this trip');
   if (t.status !== 'issued' || !t.quote) throw conflict('An advance can only be requested after the LR is issued');
   const q = t.quote; const e: Record<string, string> = {};
   // P2-02: a fixed LR has no per-LR price. The advance is a % of the vendor amount Finance approved (e.g. 10,000 at 75% = 7,500).
@@ -130,6 +133,7 @@ export async function saveAdvance(db: Db, actor: Actor, tripId: string, raw: Adv
       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25) returning *`, [actor.orgId, tripId, actor.employeeId, ...vals])).rows[0];
   }
   await db.query('update advances set contract_type=$2 where id=$1', [a.id, q.contractType ?? null]); a.contract_type = q.contractType ?? null;
+  if (t.advance_zero_at) { await db.query('update trips set advance_zero_by=null, advance_zero_at=null, advance_zero_reason=null where id=$1', [tripId]); await ev(db, actor, a.id, 'zero_advance_withdrawn', null, null, 'An advance was requested'); }
   for (const [kind, amt] of [['toll', toll], ['unloading', rUnload]] as const)
     if (amt > 0n) await db.query(`insert into reimbursable_actuals (org_id, trip_id, advance_id, kind, amount_paise, created_by) values ($1,$2,$3,$4,$5,$6)`, [actor.orgId, tripId, a.id, kind, amt.toString(), actor.employeeId]);
   await ev(db, actor, a.id, existing ? 'revised' : 'created', existing?.status ?? null, 'draft', null, { total: total.toString(), target: target.toString() });
@@ -163,6 +167,7 @@ async function move(db: Db, actor: Actor, a: Row, t: Row, to: string, kind: stri
   const r = (await db.query(`update advances set status=$2, updated_at=now()${set} where id=$1 returning *`, [a.id, to])).rows[0];
   await ev(db, actor, a.id, kind, a.status, to, reason);
   await audit(db, actor, { entityType: 'advance', entityId: a.id, action: kind, from: a.status, to, reason, scope: { clientId: t.client_id } });
+  if (to === 'returned') await reopenTripApproval(db, actor, t, reason); // the trip is re-confirmed before the advance is revised
   return r as Row;
 }
 const needReason = (reason?: string) => { if (!reason?.trim()) throw invalid({ reason: 'Give a reason' }); };
@@ -261,7 +266,7 @@ export async function getBatch(db: Db, actor: Actor, id: string) {
   if (!can(actor, 'advance.prepare') && !can(actor, 'advance.verify') && !can(actor, 'advance.utr')) throw forbidden('Advance sheets are restricted to Finance');
   const b = (await db.query('select * from advance_batches where id=$1', [id])).rows[0];
   if (!b) throw notFound('Sheet not found');
-  const rows = (await db.query(`select br.*, t.lr_no, t.hard_lr_ref, t.trip_date, t.client_id, v.number vehicle_number, rt.name route_name, ven.name vendor_name, a.diesel_litres, a.diesel_discount_paise, a.status advance_status
+  const rows = (await db.query(`select br.*, a.trip_id, t.lr_no, t.hard_lr_ref, t.trip_date, t.client_id, v.number vehicle_number, rt.name route_name, ven.name vendor_name, a.diesel_litres, a.diesel_discount_paise, a.status advance_status
     from advance_batch_rows br join advances a on a.id=br.advance_id join trips t on t.id=a.trip_id join vehicles v on v.id=t.vehicle_id join routes rt on rt.id=t.route_id join vendors ven on ven.id=br.vendor_id where br.batch_id=$1 order by ven.name, t.lr_no`, [id])).rows;
   const visible = rows.filter((r) => actor.assignedClientIds.length === 0 || actor.assignedClientIds.includes(r.client_id));
   type Group = { vendorId: string; vendor: string; total: bigint; diesel: bigint; bank: bigint; rows: Row[] };

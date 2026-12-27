@@ -10,6 +10,8 @@ import { ev, events, addDays } from './delivery';
 import { nextSeq, type Row } from './trips';
 import { clientScope, tripScope } from './scope';
 import { pctToBp, taxOn } from './tax';
+import { advanceBlocker, podTypeBlocker } from './clearance';
+import { postLedger } from './ledger';
 
 export const MAX_LRS = 100; // the operating manual's limit until the owner changes it
 export const INVOICE_LABEL: Record<string, string> = { pending_approval: 'Awaiting approval', approved: 'Approved', rejected: 'Rejected' };
@@ -22,11 +24,13 @@ const big = (v: unknown) => BigInt((v as string | number | bigint | null) ?? 0);
 /** Why a LR cannot be billed right now (empty = billable). Same checks at create and again at approval. */
 export async function lrBlockers(db: Db, t: Row): Promise<string[]> {
   const out: string[] = [];
-  if (t.status !== 'issued') out.push('LR is not issued');
+  if (t.status !== 'issued' && !(t.status === 'trip_submitted' && t.lr_no)) out.push('LR is not issued');
+  const adv = await advanceBlocker(db, t); if (adv) out.push(adv);
   const rev = t.quote?.components?.revenue;
   if (rev === undefined || rev === null || !t.quote?.ok || big(rev) <= 0n) out.push('No supported price is saved on this LR');
-  const pod = (await db.query('select status, due_date, eligible_month from pod_records where trip_id=$1', [t.id])).rows[0];
+  const pod = (await db.query('select status, mode, soft_copy, physical_received_date, due_date, eligible_month from pod_records where trip_id=$1', [t.id])).rows[0];
   if (!pod) out.push('POD has not been recorded'); else if (pod.status !== 'accepted') out.push(`POD is ${pod.status}, not accepted`);
+  else { const typed = podTypeBlocker(pod, (await db.query('select pod_mode from clients where id=$1', [t.client_id])).rows[0]?.pod_mode ?? null); if (typed) out.push(typed); }
   const d = (await db.query('select outcome, exception_kind, exception_cleared_by from deliveries where trip_id=$1', [t.id])).rows[0];
   if (d?.outcome === 'failed') out.push('Delivery failed');
   else if (d && (d.outcome !== 'delivered' || d.exception_kind) && !d.exception_cleared_by) out.push('Delivery exception is not cleared');
@@ -144,6 +148,7 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
   const no = `${bs.invoice_prefix}/${fy}/${String(await nextSeq(db, actor.orgId, `invoice:${fy}`, bs.invoice_start ?? 1)).padStart(4, '0')}`;
   const r = (await db.query(`update invoices set status='approved', invoice_no=$4, fy=$5, numbered_at=now(), approved_by=$2, approved_at=now(), snapshot=$3, version=version+1, updated_at=now() where id=$1 returning *`,
     [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap }), no, fy])).rows[0];
+  await postLedger(db, actor, { party: 'client', partyId: inv.client_id, type: 'invoice', amount: big(inv.gross_paise), key: `inv:${id}`, invoiceId: id }); // posted once, when the invoice is issued
   await ev(db, actor, 'invoice', id, 'approved', { effectiveDate: istDate(now), detail: { invoice_no: no, fy } });
   return r;
 }
@@ -266,18 +271,19 @@ export async function invoiceBalance(db: Db, invoiceId: string) {
   return { gross, bank, tds, credits, debits, resolutions, outstanding: gross - credits + debits - bank - tds - resolutions };
 }
 
-export async function listInvoices(db: Db, actor: Actor, f: { status?: string; clientId?: string; q?: string; window?: { asOf: string; history: boolean } } = {}) {
+export async function listInvoices(db: Db, actor: Actor, f: { status?: string; clientId?: string; q?: string; from?: string; to?: string; window?: { asOf: string; history: boolean } } = {}) {
   requireAbility(actor, 'invoice.view');
   const p: unknown[] = []; const w = clientScope(actor, p, 'i.client_id');
   if (f.status) { p.push(f.status); w.push(`i.status = $${p.length}`); }
   if (f.clientId) { p.push(f.clientId); w.push(`i.client_id = $${p.length}`); }
+  if (f.from) { p.push(f.from); w.push(`i.invoice_date >= $${p.length}`); } if (f.to) { p.push(f.to); w.push(`i.invoice_date <= $${p.length}`); } // an explicit period returns the whole period
   if (f.q?.trim()) { p.push(`%${f.q.trim().toLowerCase()}%`); w.push(`(lower(i.invoice_no) like $${p.length} or lower(i.billing_name) like $${p.length})`); }
   const rows = (await db.query(`select i.*, c.name client_name, (select count(*)::int from invoice_lrs l where l.invoice_id=i.id and l.active) lr_count from invoices i join clients c on c.id=i.client_id ${w.length ? 'where ' + w.join(' and ') : ''} order by i.created_at desc limit 200`, p)).rows;
   const out = [];
   for (const i of rows) {
     const balance = await invoiceBalance(db, i.id);
     // retention window: older resolved invoices drop out of the normal view; anything unresolved stays
-    if (f.window && !inWindow(String(i.invoice_date).slice(0, 10), i.status === 'pending_approval' || (i.status === 'approved' && balance.outstanding > 0n), f.window.asOf, f.window.history)) continue;
+    if (f.window && !f.from && !f.to && !inWindow(String(i.invoice_date).slice(0, 10), i.status === 'pending_approval' || (i.status === 'approved' && balance.outstanding > 0n), f.window.asOf, f.window.history)) continue;
     out.push({ ...i, balance });
   }
   return out;

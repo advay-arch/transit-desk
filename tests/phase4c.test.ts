@@ -4,7 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Db } from '../src/lib/db';
-import { prepareSettlement, approveSettlement, recordBasePayment, verifyVendorGst, placeHold, releaseHold } from '../src/lib/settlements';
+import { prepareSettlement, approveSettlement, recordBasePayment, verifyVendorGst, placeHold, releaseHold, previewSettlement } from '../src/lib/settlements';
+import { createInvoice } from '../src/lib/invoices';
 import { previewBankBatch, prepareBankBatch, approveBankBatch, reconcileBatch, downloadBankBatch, cancelBankBatch, bankAudit } from '../src/lib/bank';
 import { SYNTHETIC_MAP, previewTally, generateTally, downloadTally, cancelTally, tallyAudit, recordTallyOutcome, tallyStatus, validateMonthAgainstSample } from '../src/lib/tally';
 import { FIX, inOrg, expectAppError } from './helpers';
@@ -100,10 +101,10 @@ describe('HDFC batch: maker/checker (synthetic template)', () => {
       // recording the sheet payment (the existing, separate step) moves it from awaiting to paid and removes it from new previews
       await recordPayment(db, a.finch, sh.bt.id, { vendorId: V.roadFleet, utr: 'ADVHDFC00001', paidOn: '2027-02-02', amount: rs(bank) }, D_('2027-02-03'));
       expect((await reconcileBatch(db, a.finch, b.id)).rows[0]).toMatchObject({ state: 'paid', utr: 'ADVHDFC00001' }); expect((await previewBankBatch(db, a.finch)).lines.some((l) => l.key === key)).toBe(false);
-      // an LR that is already on an approved settlement cannot also be paid as an advance line
-      const sh2 = await unpaidSheet(db, a); await pod(db, a, sh2.t.id, '2027-01-21', '2027-01-22');
-      const st = await prepareSettlement(db, a.ines, { vendor_id: V.roadFleet, month: '2027-01' }, D_('2027-02-01')); await approveSettlement(db, a.finch, st.id, {}, D_('2027-02-02'));
-      expect((await previewBankBatch(db, a.finch)).lines.find((l) => l.key === `adv:${sh2.bt.id}:${V.roadFleet}`)!.problems.join()).toMatch(/already on approved settlement/);
+      // an LR whose advance is still unpaid cannot be invoiced, so it can never reach a vendor settlement while its advance line is open
+      const sh2 = await unpaidSheet(db, a); await pod(db, a, sh2.t.id, '2027-01-21', '2027-01-22', '2027-01-22', false);
+      const pre = await previewSettlement(db, a.ines, V.roadFleet, '2027-01'); expect(pre.excluded.find((x: any) => x.trip_id === sh2.t.id)).toMatchObject({ code: 'invoice_pending' });
+      await expectAppError(createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-01-22', trip_ids: [sh2.t.id] }, D_('2027-01-22')), 'validation', 'trip_ids');
     });
   });
 });

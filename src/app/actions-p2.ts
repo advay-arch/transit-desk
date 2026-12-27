@@ -5,6 +5,7 @@ import { run, toState, type FormState } from '@/lib/server';
 import { setReportingManager, escalateReview, approveCapException, approveFixedAmount, createMissingTrip, reviewMissingTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip, cancelDraft } from '@/lib/trips';
 import { setAdvancePayee, linkExistingUtr, adminDecide, createBatch, financeDecide, managerDecide, recordPayment, returnPayment, reviewReimbursable, saveAdvance, submitAdvance, verifyBatch } from '@/lib/advances';
 import { correctReading, recordReading } from '@/lib/readings';
+import { closeTrip, confirmZeroAdvance } from '@/lib/trips';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const file = async (fd: FormData, k: string) => { const f = fd.get(k); return f instanceof File && f.size > 0 ? { filename: f.name, bytes: Buffer.from(await f.arrayBuffer()) } : undefined; };
@@ -40,6 +41,8 @@ export async function tripStep(id: string, step: string, _p: FormState, fd: Form
     await run(async (db, a) => {
       const reason = str(fd, 'reason'); const quoteHash = str(fd, 'quote_hash') || null; const rateLineId = str(fd, 'rate_line_id') || null;
       switch (step) {
+        case 'close_trip': return closeTrip(db, a, id);
+        case 'zero_advance': return confirmZeroAdvance(db, a, id, reason);
         case 'submit_requisition': return submitRequisition(db, a, id, new Date(), str(fd, 'manager_id') || null);
         case 'escalate_review': return escalateReview(db, a, id, reason);
         case 'cap_exception': return approveCapException(db, a, id, reason);

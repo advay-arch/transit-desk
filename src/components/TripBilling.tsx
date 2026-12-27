@@ -8,11 +8,11 @@ import { randomUUID } from 'node:crypto';
 import { deliveryAction, podAction, podReviewAction, correctionRequestAction, adjustmentProposeAction, adjustmentStepAction, billingGstinAction } from '@/app/actions-p3';
 
 /** Delivery, POD and post-delivery charges for one LR. Delivery TAT and POD TAT are shown separately. */
-export function TripBilling({ t, g, adjustments, can, me }: { t: any; g: any; adjustments: any[]; me: string; can: { delivery: boolean; pod: boolean; podReview: boolean; adjPropose: boolean; adjReview: boolean; adjAdmin: boolean; adjPay: boolean; correction: boolean; gstin: boolean } }) {
+export function TripBilling({ part, t, g, adjustments, can, me }: { part: 'pod' | 'billing'; t: any; g: any; adjustments: any[]; me: string; can: { delivery: boolean; pod: boolean; podReview: boolean; adjPropose: boolean; adjReview: boolean; adjAdmin: boolean; adjPay: boolean; correction: boolean; gstin: boolean } }) {
   const d = g.delivery, p = g.pod;
   const tone = p?.status === 'accepted' ? 'good' : p?.status === 'rejected' || p?.status === 'insufficient' ? 'bad' : 'warn';
   return (<>
-    <Panel title="Delivery & POD" sub="Actual delivery is recorded here; proof of delivery follows its own deadline.">
+    {part === 'pod' && <Panel title="Delivery & POD" sub="Actual delivery is recorded here; proof of delivery follows its own deadline.">
       {d ? <dl className="kv"><dt>Delivered</dt><dd>{formatIst(d.delivered_at)} · outcome {d.outcome}</dd>
         <dt>Delivery TAT</dt><dd>{g.deliveryTatDays} day(s) from trip date{g.commitmentDays !== null ? ` · commitment ${g.commitmentDays} day(s)${g.lateVsCommitment ? ' · late' : ' · on time'}` : ''}</dd>
         {d.exception_kind && <><dt>Exception</dt><dd><Pill tone={d.exception_cleared_at ? 'good' : 'bad'}>{d.exception_kind}</Pill> {d.exception_note}{d.exception_cleared_at ? ' (cleared)' : ' — blocks invoicing until cleared'}</dd></>}</dl>
@@ -43,11 +43,11 @@ export function TripBilling({ t, g, adjustments, can, me }: { t: any; g: any; ad
           <ActionForm action={podReviewAction.bind(null, t.id, 'insufficient')} label="Mark insufficient"><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm>
           <ActionForm action={podReviewAction.bind(null, t.id, 'reject')} label="Reject" danger><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm></div>}
       </>}
-    </Panel>
-    {t.status === 'issued' && can.gstin && <Panel title="Billing GSTIN" sub="An invoice carries one client and one billing GSTIN. The default is the client's GSTIN.">
+    </Panel>}
+    {part === 'billing' && t.status === 'issued' && can.gstin && <Panel title="Billing GSTIN" sub="An invoice carries one client and one billing GSTIN. The default is the client's GSTIN.">
       <p>{t.billing_gstin ?? 'Client default'}</p>
       <details><summary>Bill this LR under a different GSTIN</summary><ActionForm action={billingGstinAction.bind(null, t.id)} label="Save GSTIN"><input name="billing_gstin" placeholder="15-character GSTIN" aria-label="Billing GSTIN" /><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm></details></Panel>}
-    {t.status === 'issued' && (can.adjPropose || can.adjReview || can.adjAdmin || can.adjPay) && <Panel title="Post-delivery charges and credits" sub="Billing enters them, Finance verifies against the contract or client approval, and Admin approves any extra the client will not reimburse. Quoted, actual, approved and reconciled amounts stay separate.">
+    {part === 'billing' && t.status === 'issued' && (can.adjPropose || can.adjReview || can.adjAdmin || can.adjPay) && <Panel title="Post-delivery charges and credits" sub="Billing enters them, Finance verifies against the contract or client approval, and Admin approves any extra the client will not reimburse. Quoted, actual, approved and reconciled amounts stay separate.">
       <table><thead><tr><th>Item</th><th className="num">Vendor cost</th><th className="num">Expected recovery</th><th className="num">Margin impact</th><th>Status</th><th></th></tr></thead><tbody>
         {adjustments.map((a) => <tr key={a.id}><td>{CATEGORIES.find(([k]) => k === a.category)?.[1] ?? a.category}<div className="muted">{a.reason}</div>
           <div className="muted">Client: {a.client_effect === 'none' ? '—' : `${a.client_effect} ${formatInr(a.client_amount_paise)}`} · Vendor: {a.vendor_effect === 'none' ? '—' : `${a.vendor_effect} ${formatInr(a.vendor_amount_paise)}`}{a.verification_basis ? ` · verified against ${a.verification_basis.replace('_', ' ')}: ${a.verification_ref}` : ''}</div>

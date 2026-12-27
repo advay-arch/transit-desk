@@ -2,23 +2,24 @@
 import { useActionState } from 'react';
 import type { FormState } from '@/lib/server';
 
-export function EmployeeForm({ action, values, clients, existing }: { action: (s: FormState, fd: FormData) => Promise<FormState>; values: Record<string, any>; clients: { id: string; name: string }[]; existing: boolean }) {
+export function EmployeeForm({ action, values, clients, managers, existing }: { action: (s: FormState, fd: FormData) => Promise<FormState>; values: Record<string, any>; clients: { id: string; name: string }[]; managers?: { id: string; full_name: string }[]; existing: boolean }) {
   const [s, a, pending] = useActionState(action, undefined);
   const e = s?.errors ?? {};
   const F = (k: string, label: string, props: any = {}) => (
     <div className={`field ${e[k] ? 'has-err' : ''}`}><label htmlFor={k}>{label}{props.req ? <span className="req"> *</span> : null}</label>
-      <input id={k} name={k} defaultValue={(s?.values ?? values)[k] ?? ''} readOnly={props.ro} disabled={props.ro} {...(props.type ? { type: props.type } : {})} />{props.ro && <div className="help">Read-only on an existing employee</div>}{e[k] && <div className="err">{e[k]}</div>}</div>);
+      <input id={k} name={k} defaultValue={(s?.values ?? values)[k] ?? ''} readOnly={props.ro} disabled={props.ro} {...(props.type ? { type: props.type } : {})} />{props.ro && <div className="help">Read-only on an existing employee</div>}{props.hint && <div className="help">{props.hint}</div>}{e[k] && <div className="err">{e[k]}</div>}</div>);
   return (
     <form action={a} className="form" aria-busy={pending}>
       {s?.message && <div className={s.ok ? 'ok' : 'err'}>{s.message}</div>}
       <section className="fsec"><h3>Person</h3><div className="grid">
-        {F('code', existing ? 'Employee code' : 'Employee code (leave blank to number automatically)', { ro: existing })}{existing ? <><input type="hidden" name="code" value={values.code} /><input type="hidden" name="work_email" value={values.work_email} /></> : null}
-        {F('work_email', 'Work email (used for sign-in)', { req: true, ro: existing })}{F('full_name', 'Full name', { req: true })}
+        {F('code', existing ? 'Employee code' : 'Employee code (leave blank to number automatically)', { ro: existing })}{existing ? <><input type="hidden" name="code" value={values.code} /></> : null}
+        {F('work_email', 'Work email (used for sign-in)', { req: true, hint: existing ? 'Changing it ends this person\u2019s open sessions; they sign in with the new address.' : 'They can sign in with a code sent here, or with Google on this address, as soon as access is on.' })}{F('full_name', 'Full name', { req: true })}
       </div></section>
       <section className="fsec"><h3>Access</h3><div className="grid">
         <div className={`field ${e.role ? 'has-err' : ''}`}><label htmlFor="role">Role *</label><select id="role" name="role" defaultValue={values.role ?? ''} disabled={values.role === 'administrator'}>
           <option value="">Select…</option>{[['operations_executive', 'Operations Executive'], ['operations_manager', 'Operations Manager'], ['operations_head', 'Operations Head'], ['finance_head', 'Finance Head'], ['invoicing', 'Invoicing']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
           {values.role === 'administrator' && <div className="help">Administrator access is managed separately.</div>}{e.role && <div className="err">{e.role}</div>}</div>
+        {!existing && managers && <div className="field"><label htmlFor="reporting_manager_id">Reporting manager</label><select id="reporting_manager_id" name="reporting_manager_id" defaultValue=""><option value="">None (requisitions start at the Operations Head)</option>{managers.map((m) => <option key={m.id} value={m.id}>{m.full_name}</option>)}</select><div className="help">Used for Operations Executives and Heads.</div></div>}
         <div className="field"><label htmlFor="status">Status</label><select id="status" name="status" defaultValue={values.status ?? 'active'}><option value="active">Active</option><option value="inactive">Inactive</option></select>{e.status && <div className="err">{e.status}</div>}</div>
       </div></section>
       <details className="fsec" open={!!(e.effective_from || e.assigned_client_ids || e.manager_scope_type || e.manager_scope_value || e.finance_direct_limit || e.mobile)}><summary>Advanced options</summary><div className="grid">

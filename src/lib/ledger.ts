@@ -3,7 +3,7 @@ import type { Db } from './db';
 import type { Actor } from './access';
 import { conflict } from './errors';
 
-export interface LedgerInput { party: 'client' | 'vendor'; partyId: string | null; type: 'credit_note' | 'debit_note' | 'vendor_charge' | 'vendor_recovery' | 'extra_payment' | 'vendor_settlement' | 'vendor_advance_applied' | 'vendor_tds' | 'vendor_onboarding_recovery' | 'vendor_gst' | 'vendor_payment' | 'balance_adjustment'; amount: bigint; key: string; invoiceId?: string | null; tripId?: string | null; adjustmentId?: string | null; noteId?: string | null; settlementId?: string | null }
+export interface LedgerInput { party: 'client' | 'vendor'; partyId: string | null; type: 'credit_note' | 'debit_note' | 'vendor_charge' | 'vendor_recovery' | 'extra_payment' | 'vendor_settlement' | 'vendor_advance_applied' | 'vendor_tds' | 'vendor_onboarding_recovery' | 'vendor_gst' | 'vendor_payment' | 'balance_adjustment' | 'invoice' | 'receipt'; amount: bigint; key: string; invoiceId?: string | null; tripId?: string | null; adjustmentId?: string | null; noteId?: string | null; settlementId?: string | null }
 export async function postLedger(db: Db, actor: Actor, l: LedgerInput) {
   if (!l.partyId) throw conflict('The LR has no vendor to post this to; resolve the vendor first');
   const r = await db.query(`insert into ledger_entries (org_id, party_type, party_id, entry_type, amount_paise, source_key, invoice_id, trip_id, adjustment_id, note_id, posted_by, settlement_id)

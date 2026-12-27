@@ -3,7 +3,8 @@ import pg from 'pg';
 import ExcelJS from 'exceljs';
 import { loadActor, type Actor } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
-import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, getTrip } from '../src/lib/trips';
+import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, getTrip, confirmZeroAdvance } from '../src/lib/trips';
+import { createBatch, verifyBatch, recordPayment } from '../src/lib/advances';
 import { saveAttachment } from '../src/lib/files';
 import { recordDelivery, recordPod, reviewPod, getDelivery, resolvePodPolicy, requestCorrection, decideCorrection, eligibilityHandoff, clearException, addDays } from '../src/lib/delivery';
 import { proposeAdjustment, reviewAdjustment, resubmitAdjustment, reconcileAdjustment, listAdjustments } from '../src/lib/adjustments';
@@ -35,6 +36,13 @@ const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 
 async function freshIssued(db: Db, a: A, tripDate = '2027-01-20') {
   const t = await saveRequisition(db, a.omar, { hard_lr_ref: `P3-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', extra: EXTRA });
   await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve');
+}
+
+/** The fixture's LR-B advance is accepted but unpaid, and Client B's LR has none: pay the first and have Finance confirm the second, so both can be invoiced. */
+async function clearFixtureAdvances(db: Db, a: A) {
+  const advB = (await db.query('select id from advances where trip_id=$1 and status <> $2', [FIX.trip.lrB, 'paid'])).rows[0];
+  if (advB) { const sh = await createBatch(db, a.finch, { sheetDate: '2027-02-05', advanceIds: [advB.id] }, D_('2027-02-05')); await verifyBatch(db, a.casey, sh.id, 'verify'); await recordPayment(db, a.finch, sh.id, { vendorId: FIX.vendor.roadFleet, utr: `P3CLR${Date.now()}`, paidOn: new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10), amount: '5400.00' }, new Date()); }
+  if (!(await db.query('select 1 from advances where trip_id=$1', [FIX.trip.clientB])).rowCount) await confirmZeroAdvance(db, a.finch, FIX.trip.clientB, 'No advance on this synthetic LR');
 }
 
 describe('delivery and POD', () => {
@@ -185,7 +193,7 @@ describe('post-delivery adjustments', () => {
 describe('invoice, submission, notes and receipts (worked example)', () => {
   it('LR-A 12,500 + LR-B 8,000 + 1,000 extra = 21,500; 18% = 3,870; gross 25,370; Client B stays apart; reject releases LRs; submit 12 Feb gives due 14 Mar', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db);
+      const a = await actors(db); await clearFixtureAdvances(db, a);
       await acceptHard(db, a, FIX.trip.lrA, '2027-02-08'); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
       await proof(db, a.ines, FIX.trip.clientB); await recordPod(db, a.ines, FIX.trip.clientB, { reference: 'B1', received_date: '2027-02-05', soft_copy: true }, D_('2027-02-05')); await reviewPod(db, a.ines, FIX.trip.clientB, 'accept', '', { acceptedDate: '2027-02-05' }, D_('2027-02-05'));
       const extra = await proposeAdjustment(db, a.ines, FIX.trip.lrA, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Detention', request_key: 'e1' }); await reviewAdjustment(db, a.finch, extra.id, 'approve', '', { basis: 'client_approval', ref: 'MAIL-1' });
@@ -275,7 +283,7 @@ describe('queues, bands, ageing and reporting', () => {
   });
   it('queue rows, band cards and the list share one predicate: counts and pre-tax value reconcile; scope and money visibility hold', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); const asOf = '2027-02-20';
+      const a = await actors(db); await clearFixtureAdvances(db, a); const asOf = '2027-02-20';
       const pod = await queueRows(db, a.hari, 'pod', asOf);
       expect(pod.map((r) => r.ref).sort()).toEqual(['TD-000001', 'TD-000002', 'TD-000003']);
       expect(pod.find((r) => r.ref === 'TD-000001')).toMatchObject({ age: 19, basis: 'actual delivery date' });
@@ -310,7 +318,7 @@ describe('queues, bands, ageing and reporting', () => {
   });
   it('reminders: one per item, owner and day; replay changes nothing; escalates to Operations Head after 3 days; stops once resolved', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
+      const a = await actors(db); await clearFixtureAdvances(db, a); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
       const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-10', trip_ids: [FIX.trip.lrB] }, D_('2027-02-10')); await approveInvoice(db, a.casey, inv.id, D_('2027-02-10'));
       const mine = async (who: A[keyof A], d: string) => (await myReminders(db, who as Actor, d)).filter((r) => r.item_id === inv.id);
       const first = await runReminderJob(db, FIX.orgA, '2027-02-11'); expect(first.created).toBeGreaterThan(0);
@@ -345,8 +353,9 @@ describe('limits, rollback, scope and Phase 2 continuity', () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       await db.query(`insert into trips select (jsonb_populate_record(null::trips, to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'hard_lr_ref', 'BULK-'||g, 'lr_no', 'BULK-LR-'||g, 'trip_no', 'BULK-T-'||g))).* from trips t, generate_series(1, 101) g where t.id=$1`, [FIX.trip.lrB]);
-      await db.query(`insert into pod_records (org_id, trip_id, mode, tat_days, tat_source, base_date, base_source, due_date, status, accepted_date, reviewed_by, service_month, eligible_month, qualifying_received_date, late)
-        select org_id, id, 'hard', 3, 'client', trip_date, 'trip_date', trip_date + 3, 'accepted', trip_date + 2, $1, '2027-01', '2027-01', trip_date + 2, false from trips where hard_lr_ref like 'BULK-%'`, [E.hari]);
+      await db.query(`insert into pod_records (org_id, trip_id, mode, tat_days, tat_source, base_date, base_source, due_date, status, accepted_date, reviewed_by, service_month, eligible_month, qualifying_received_date, physical_received_date, late)
+        select org_id, id, 'hard', 3, 'client', trip_date, 'trip_date', trip_date + 3, 'accepted', trip_date + 2, $1, '2027-01', '2027-01', trip_date + 2, trip_date + 2, false from trips where hard_lr_ref like 'BULK-%'`, [E.hari]);
+      await db.query(`update trips set advance_zero_by=$1, advance_zero_at=now(), advance_zero_reason='synthetic' where hard_lr_ref like 'BULK-%'`, [E.finch]); // no advance on these copies: Finance confirmed
       const ids = (await db.query(`select id from trips where hard_lr_ref like 'BULK-%' order by hard_lr_ref`)).rows.map((r) => r.id as string);
       expect(ids).toHaveLength(101); expect(MAX_LRS).toBe(100);
       await expectAppError(createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-10', trip_ids: ids }, D_('2027-02-10')), 'validation', 'trip_ids');
@@ -359,7 +368,7 @@ describe('limits, rollback, scope and Phase 2 continuity', () => {
   });
   it('a failed approval changes nothing; the missing GST policy stops invoicing visibly', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); await acceptHard(db, a, FIX.trip.lrA, '2027-02-08'); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
+      const a = await actors(db); await clearFixtureAdvances(db, a); await acceptHard(db, a, FIX.trip.lrA, '2027-02-08'); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
       const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-10', trip_ids: [FIX.trip.lrA, FIX.trip.lrB] }, D_('2027-02-10'));
       await db.query(`update pod_records set status='submitted' where trip_id=$1`, [FIX.trip.lrA]); // drift after the invoice was prepared
       await expectAppError(approveInvoice(db, a.casey, inv.id, D_('2027-02-10')), 'validation', 'approval');

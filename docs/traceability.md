@@ -168,3 +168,78 @@ Closes G-01 to G-06 from the first closeout (except where noted). Tests: `tests/
 | Encrypted archive | `archive.ts` | phase4b-retrieval.test |
 | Mixed-target / reset / pooler guards, preflight | `db-target.ts`, `migrate.ts`, `run-reminders.ts`, `scripts/staging-preflight.ts`, migration 015 | hosted-guards.test |
 | Reminder boundary after three days | `reminders.ts` | alignment.test |
+
+## Unified revamp, slice 1
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Role-aware Work first screen; each count opens the list it counts | `src/app/(app)/page.tsx` | browser journey "Work queue" (55 totals, 5 roles) |
+| Narrow-screen menu, account menu, keyboard close | `Shell.tsx`, `SideNav.tsx`, `globals.css` | journey "Record tabs and mobile menu" |
+| Record page with Overview / Dispatch & POD / Advances / Billing & Settlement / History as stable URLs; role-limited content | `trips/[id]/page.tsx`, `TripBilling.tsx` | same journey; smoke reads `?tab=all` as every role (Executive sees no revenue/margin) |
+| Linked invoice and settlement from the trip, scoped | `trips/[id]/page.tsx` | D-UX-02 |
+| POD-hold notice on the Trips list, actor-scoped | `trips/page.tsx`, `podhold.ts` | D-UX-06; `tests/workflow-gates.test.ts` (redaction) |
+| Downloads not prefetched | `<a>` links | console-error views 22 → 2 (`docs/evidence/revamp/*/matrix.json`) |
+Handoff, matrix and open items: `docs/handoff/revamp-slice-1.md`.
+
+## Unified revamp, slice 2
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Advance list/sheet around next action, decision status, bank vs diesel; allocations and history behind tabs | `advances/page.tsx`, `advances/[batch]/page.tsx`, `ADVANCE_WAITING` | journeys "Independent batch…", "Changed pages…" |
+| Exact LR / POD link from advance and trip; one reason when Billing cannot proceed | `trips/[id]/page.tsx`, `blockerTab` | "Whole chain, one record" (Blocked → Fix it → Advances tab) |
+| Billing queues Ready / Blocked / Awaiting Finance approval / Awaiting client-booked date | `lib/reports.ts`, `billing/page.tsx` | `tests/workflow-gates.test.ts`, journey |
+| Invoice list/prepare/detail; issued invoice and client-ledger posting on one trail | `invoices/page.tsx`, `new/page.tsx`, `InvoiceForm.tsx`, `[id]/page.tsx` | journey asserts one `inv:<id>` entry and the trail/Ledger tab |
+| Concurrent trip-creation under the ₹1,00,000 hold | `tests/concurrent-hold.test.ts` | D-UX-12 |
+| Single record to closure with part receipt + TDS and balance still visible | `trips/[id]/page.tsx`, journey | "Whole chain, one record" |
+| React #418 | root cause (form in `<p>`) fixed | D-UX-13; raw-HTML scan in `scripts/screens.ts` |
+Handoff: `docs/handoff/revamp-slice-2.md`.
+
+## Unified revamp, slice 3
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Collections views: awaiting client-booked date, open, overdue, completed receipts | `collections/page.tsx` | journey "Whole chain" (views), matrix |
+| Outstanding and next action first on the invoice; bank, TDS, certificate, remaining together; exact ledger reconciliation | `invoices/[id]/page.tsx`, `collections/ReceiptForm.tsx` | journey: TDS flag, review, "matches the open balance" |
+| Each LR eligible/blocked with reason and fix link; distinct preview, preparation, approval, net, GSTR-2B, GST | `settlements/page.tsx`, `settlements/[id]/page.tsx` | journeys "Vendor settlement", "Whole chain" |
+| Trip closure panel; closed but client owes stays in Collections | `trips/[id]/page.tsx`, `getTrip().progress` | journey "Whole chain" |
+| 390 px cards, scroll-contained reconciliation | `globals.css` (`table.stacked`, `.scrollx`) | 636-view capture: 0 overflow |
+Handoff: `docs/handoff/revamp-slice-3.md`.
+
+## Unified revamp, slice 4
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Role next actions first; approvals, POD, ready, overdue receipts, settlement holds; exact drill-downs; carousel for optional summaries | `(app)/page.tsx`, `components/Carousel.tsx`, `/settlements?view=holds`, `/fuel?filter=awaiting_me` | journey "Dashboard: every card opens the exact list it counts…" |
+| Calendar: agenda on mobile, month on desktop; planned, expected, actual, POD, payment dates; links to sources; no invented due date | `lib/calendar.ts`, `(app)/calendar/page.tsx` | journey "Calendar: dates match source records…" |
+| Already-settled LR opens its settlement | `lib/settlements.ts` (`settlement_id`), `settlements/page.tsx` | journey "Already-settled LR opens its own settlement…" |
+Handoff: `docs/handoff/revamp-slice-4.md`.
+
+## Unified revamp, slice 5 (Finance path)
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Bank: attention first, reasons and authorised links, batch tabs, file vs payment, synthetic label, supported types | `lib/bank.ts` (`bankAttention`, `BANK_PAYMENT_TYPES`, `BATCH_LABEL`), `(app)/bank/page.tsx`, `(app)/bank/[id]/page.tsx` | `tests/slice5.test.ts`; journeys "Whole chain…" (6a), "HDFC batch and Tally…", "Finance screens…" |
+| Tally: period, exportable, blockers with source links, preview/past/cancelled tabs, verifiable statuses | `lib/tally.ts` (`blockers`, `tallyStatusLabel`), `(app)/tally/page.tsx`, `(app)/tally/[id]/page.tsx` | `tests/slice5.test.ts`; journeys "Whole chain…" (9), "HDFC batch and Tally…" |
+| Ledger: find party, period, opening/movements/closing, entry details and links | `lib/ledger-detail.ts`, `(app)/ledger/page.tsx` | `tests/slice5.test.ts`; "Whole chain…" (9) compares closing to the database sum |
+| Reports by task, as-of/scope/filters, drill-downs, export parity, independent grants | `(app)/reports/page.tsx`, `listInvoices`/`listTrips` `from`/`to`/`vendorId`, invoices and trips filter notes | `tests/slice5.test.ts`; journeys "Reports: a headline figure…", "Finance screens…" |
+Handoff: `docs/handoff/revamp-slice-5.md`.
+
+## Unified revamp, slice 6 (Admin, access, Masters, CSV, inbox, Archive)
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Admin landing: set up, staff and access, exceptions, exact links | `(app)/admin/page.tsx`, `components/AccessTabs.tsx`, `(app)/admin/access/{roles,managers}/page.tsx` | "Admin and Masters" journey (card counts vs rows) |
+| Settings grouped with who/when/history | `(app)/admin/settings/page.tsx` | "Settings" journey |
+| Admin-managed username and password, reset, lockout, session revocation, last Admin | `db/migrations/023_admin_credentials.sql`, `lib/credentials.ts`, `lib/employees.ts`, `LoginForm.tsx` | `tests/slice6-credentials.test.ts`; "Staff credentials" journey |
+| Masters by work, tabs, prerequisites | `(app)/masters/page.tsx`, `(app)/masters/[entity]/[id]/page.tsx` | "Admin and Masters" journey |
+| CSV on each screen, coverage matrix | `lib/import-coverage.ts`, `(app)/imports/page.tsx`, import links on Masters and Trips | existing `imports`, `daily-import`, `history-import` tests |
+| One inbox | `(app)/notifications/page.tsx` | "Inbox, Archive and Import guide" journey; `notifications` tests |
+| Archive guide and read-only retrieval | `(app)/archive/page.tsx`, `archiveRetrieveAction` | `phase4b-retrieval` tests; journey above |
+Handoff: `docs/handoff/revamp-slice-6.md`.
+
+## Slice 7 (email-code sign-in, CSV-to-closure acceptance, clean environment)
+| Requirement | Where implemented | Evidence |
+|---|---|---|
+| Email code leads; password and Google off by default | `lib/signin-methods.ts`, `sign-in/page.tsx`, `LoginForm.tsx`, `actions.ts` | "Gate 1" journey; clean-environment check |
+| Admin adds staff with role, scope, reporting manager | `EmployeeForm.tsx`, `admin/access/new`, `saveEmployee` | "Gate 1" journey; acceptance run |
+| Administrator password denial, no revival | `lib/credentials.ts` | `tests/slice6-credentials.test.ts` (regression) |
+| Mail test adapter | `lib/mailer.ts` (`mailMode`) | `tests/mailer.test.ts`; "Gate 1" journey reads the outbox |
+| CSV masters, daily indents, history, opening balances on a fresh database | `scripts/accept.sh`, `scripts/acceptance.ts`, batch page row links | `docs/evidence/slice7/acceptance.json` |
+| Imported indent to operational closure, reconciled | `scripts/acceptance.ts` (`chain`, `reconcile`) | same |
+| Fresh install, upgrade from 001-020, clean environment | `scripts/clean-rehearsal.sh`, `clean-env-check.ts`, `migrate.ts --up-to` | `docs/evidence/slice7/onboarding-*.json` |
+Handoff: `docs/handoff/revamp-slice-7.md`.
+

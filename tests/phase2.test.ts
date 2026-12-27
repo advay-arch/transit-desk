@@ -188,6 +188,8 @@ describe('approvals, separation, return and issue', () => {
       await db.query(`update vehicles set permit_valid_to='2027-12-31' where id=$1`, [FIX.vehicle.v1]);
       await submitTrip(db, a.omar, t.id); await reviewTrip(db, a.hari, t.id, 'return', { reason: 'Wrong charge' });
       expect((await getTrip(db, a.hari, t.id)).events.map((e: any) => e.kind)).toEqual(['created', 'requisition_submitted', 'requisition_returned', 'edited', 'requisition_submitted', 'requisition_approved', 'trip_submitted', 'trip_returned']);
+      expect((await getTrip(db, a.hari, t.id)).trip.status).toBe('requisition_returned'); // back to the original indent, not a trip draft
+      await expectAppError(submitTrip(db, a.omar, t.id), 'conflict'); // no direct trip resubmit
     });
   });
   it('stale quote is caught at approval; an explicit rate choice resolves equal competing rates', async () => {
@@ -385,9 +387,10 @@ describe('advance approval routing', () => {
       const t = await issued(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id);
       await expectAppError(financeDecide(db, a.finch, adv.id, 'return'), 'validation', 'reason');
       await financeDecide(db, a.finch, adv.id, 'return', 'Split diesel out');
+      await reviewTrip(db, a.hari, t.id, 'approve'); // the returned advance reopened Trip Approval; re-confirm (same LR) before revising
       const rev = await saveAdvance(db, a.omar, t.id, { cash_trf: '6500', fastag: '500' }); expect(rev.revision).toBe(2);
       await submitAdvance(db, a.omar, rev.id);
-      expect((await getAdvance(db, a.finch, rev.id)).events.map((e: any) => e.kind)).toEqual(['created', 'submitted', 'finance_returned', 'revised', 'submitted']);
+      expect((await getAdvance(db, a.finch, rev.id)).events.map((e: any) => e.kind)).toEqual(['created', 'submitted', 'finance_returned', 'revised', 'submitted']); // advance history is unchanged by the reopen
     });
   });
 });

@@ -8,6 +8,9 @@ import { formatIst } from '@/lib/time';
 import { AppError } from '@/lib/errors';
 import { HISTORY, isHistoryKind, kindAbility } from '@/lib/history-import';
 
+/** Where a committed row's record can be opened; history kinds that create no screen record link nowhere. */
+const recordHref = (master: string, id: string) => master === 'daily_trips' ? `/trips/${id}` : isHistoryKind(master) ? '/history' : `/masters/${master}/${id}`;
+
 export default async function Batch({ params }: { params: Promise<{ batch: string }> }) {
   const { batch } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(batch)) notFound();
@@ -38,6 +41,7 @@ export default async function Batch({ params }: { params: Promise<{ batch: strin
       <tr><th>Rows</th><td>{d.b.total_rows}: {n('create')} new · {n('update')} update · {n('unchanged')} unchanged · {d.b.error_rows} blocked</td></tr>
       <tr><th>Reconciliation</th><td>{committed ? (d.linked === expected ? <span className="badge good">{d.linked} of {expected} changed rows linked to a record</span> : <span className="badge bad">{d.linked} linked, {expected} expected — investigate</span>) : 'Not committed yet: nothing has been written.'}</td></tr></tbody></table></div>
     <h3>Row mapping</h3>
-    <table><thead><tr><th>Row</th><th>Source key</th><th>Outcome</th><th>Problems</th></tr></thead><tbody>
-      {d.rows.map((r) => <tr key={r.row_no}><td>{r.row_no}</td><td>{r.legacy_id ?? '—'}</td><td>{r.ok ? <span className="badge good">{r.action}</span> : <span className="badge bad">blocked</span>}</td><td className="err">{(r.errors as string[]).join('; ')}</td></tr>)}</tbody></table></>);
+    {d.b.error_rows > 0 && <p><a download="import_row_errors.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent('row,problem\n' + d.rows.filter((r) => !r.ok).map((r) => `${r.row_no},"${(r.errors as string[]).join('; ').replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`).join('\n'))}`}>Download row errors (CSV)</a></p>}
+    <table><thead><tr><th>Row</th><th>Source key</th><th>Outcome</th><th>Record</th><th>Problems (column: reason)</th></tr></thead><tbody>
+      {d.rows.map((r) => <tr key={r.row_no}><td>{r.row_no}</td><td>{r.legacy_id ?? '—'}</td><td>{r.ok ? <span className="badge good">{({ create: 'new', update: 'updated', unchanged: 'unchanged (duplicate of the existing record)' } as Record<string, string>)[r.action ?? ''] ?? r.action}</span> : <span className="badge bad">blocked</span>}</td><td>{r.entity_id && committed ? <Link href={recordHref(d.b.master, r.entity_id)}>Open record →</Link> : '—'}</td><td className="err">{(r.errors as string[]).join('; ')}</td></tr>)}</tbody></table></>);
 }
