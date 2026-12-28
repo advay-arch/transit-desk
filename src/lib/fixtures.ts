@@ -89,7 +89,7 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     const bela = await actorFor(db, FIX.orgB, FIX.emp.bela);
     await createEmployee(db as any, bela, { id: FIX.emp.bina, code: 'INV900', work_email: FIX.email('bina'), full_name: 'Bina Invoicing (Org B)', role: 'invoicing', status: 'active', effective_from: '2020-01-01T00:00' });
     const bina = await actorFor(db, FIX.orgB, FIX.emp.bina);
-    await createRecord(db as any, bina, 'client', { name: 'OtherCo', credit_days: '15', credit_start: 'invoice_submission', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' }, { fixedId: FIX.client.otherCo });
+    await createRecord(db as any, bina, 'client', { name: 'OtherCo', credit_days: '15', credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate' }, { fixedId: FIX.client.otherCo });
 
     await db.query(`select set_config('app.org_id', $1, true)`, [FIX.orgA]);
     const hari = await actorFor(db, FIX.orgA, FIX.emp.hari);
@@ -109,13 +109,13 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     // --- Clients (Invoicing) ---
     await createRecord(D, ines, 'client', {
       name: 'BuildCo', gstin: '07AAAAB0001C1Z5', address: '1 Synthetic Road, New Delhi', client_type: 'Infrastructure', billing_contact: 'Billing Desk', whatsapp_number: '9000000101',
-      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', vendor_cost_mode: 'contract_rate',
+      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', revenue_mode: 'contract_rate',
       charge_rules: { unloading: 'add_to_revenue', fastag: 'record_only' },
       mandatory_fields: { driver: true, consignee_address: true, goods_invoice_number: true, goods_invoice_date: true, eway_bill: true },
     }, { fixedId: FIX.client.buildco });
     await createRecord(D, ines, 'client', {
       name: 'Client B', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', client_type: 'Retail', billing_contact: 'AP Team', whatsapp_number: '9000000102',
-      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', vendor_cost_mode: 'contract_rate', charge_rules: {}, mandatory_fields: { shipment_ref: true },
+      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate', charge_rules: {}, mandatory_fields: { shipment_ref: true },
     }, { fixedId: FIX.client.clientB });
 
     // Manager North and Invoicing-scoped-to-Client-B (need clients to exist)
@@ -125,6 +125,7 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
 
     // --- Vendors (Invoicing registers; placement and bank via their own actions) ---
     const gst = (n: number) => ({ gst_registered: true, gstin: `07AAAAV000${n}C1Z${n}`, gst_registration_date: '2020-04-01', gst_billing: true, gst_effective_from: '2020-04-01T00:00', trade_name: `Trade ${n}` });
+    for (const name of ['Truck 20ft', 'Truck']) await createRecord(D, hari, 'truck_type', { name });
     const vendor = (k: keyof typeof FIX.vendor, name: string, code: string, extra: any) => createRecord(D, ines, 'vendor', { name, supplier_code: code, state: 'Delhi', mobile: '9000000200', email: `${code.toLowerCase()}@example.test`, contact_person: 'Synthetic Contact', ...extra }, { fixedId: FIX.vendor[k] });
     await vendor('roadFleet', 'RoadFleet', 'SUP-001', { ...gst(1), tds_pct: '2' });
     await vendor('fixedFleet', 'FixedFleet', 'SUP-002', { ...gst(2), tds_pct: '2' });
@@ -148,13 +149,13 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
 
     // --- Rates (Invoicing) ---
     const rate = (k: keyof typeof FIX.rate, r: any, supersedes?: string) => createRecord(D, ines, 'rate_line', r, { fixedId: FIX.rate[k], supersedes });
-    await rate('r1a', { line_ref: 'R1-A', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, route_id: FIX.route.r1, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
+    await rate('r1a', { line_ref: 'R1-A', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
       applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '12000', vendor_payable_paise: '10000', advance_override_pct: '70', invoice_prep_days: '5' });
-    await rate('r1b', { line_ref: 'R1-B', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, route_id: FIX.route.r1, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
+    await rate('r1b', { line_ref: 'R1-B', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
       applicable_from: '2027-02-01', activation_at: '2027-02-01T09:00', revenue_paise: '13000', vendor_payable_paise: '10000', advance_override_pct: '70', invoice_prep_days: '5' }, FIX.rate.r1a);
-    await rate('r2a', { line_ref: 'R2-A', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, route_id: FIX.route.r2, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
+    await rate('r2a', { line_ref: 'R2-A', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
       applicable_from: '2027-01-01', applicable_to: '2027-12-31', activation_at: '2026-12-01T00:00', revenue_paise: '8000', vendor_payable_paise: '6000', advance_override_pct: '90' });
-    await rate('bA', { line_ref: 'B-A', signed_ref: 'AGR-CLIENTB-2027', client_id: FIX.client.clientB, route_id: FIX.route.r3, vendor_id: FIX.vendor.roadFleet, business_model: 'flexible_per_tonne', advance_category: 'non_cement',
+    await rate('bA', { line_ref: 'B-A', signed_ref: 'AGR-CLIENTB-2027', client_id: FIX.client.clientB, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, vendor_id: FIX.vendor.roadFleet, business_model: 'flexible_per_tonne', advance_category: 'non_cement',
       applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', customer_rate_per_tonne_paise: '800', vendor_rate_per_tonne_paise: '600' });
     await rate('fixA', { line_ref: 'FIX-A', signed_ref: 'AGR-BUILDCO-FIX-2027', client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.vFix, vendor_id: FIX.vendor.fixedFleet, business_model: 'monthly_rental',
       applicable_from: '2027-02-01', applicable_to: '2027-02-14', activation_at: '2026-12-01T00:00', vendor_rent_paise: '28000', vendor_maint_per_km_paise: '5', proration_basis: 'calendar_days',

@@ -18,7 +18,7 @@ async function xlsx(headers: string[], rows: (string | number | { formula: strin
 
 describe('templates', () => {
   it('downloads xlsx and csv templates for every importable master; not for bank or employees', async () => {
-    for (const e of ['client', 'place', 'vendor', 'route', 'driver', 'vehicle', 'petrol_pump', 'rate_line']) {
+    for (const e of ['client', 'place', 'vendor', 'driver', 'vehicle', 'petrol_pump', 'rate_line']) {
       const x = await buildTemplate(e, 'xlsx'); expect(x.bytes.subarray(0, 2).toString()).toBe('PK');
       expect((await buildTemplate(e, 'csv')).bytes.toString()).toContain('legacy_id');
     }
@@ -31,7 +31,7 @@ describe('templates', () => {
 });
 
 describe('dry run, problem rows, commit and replay', () => {
-  const good = clientRow({ name: 'Import Co', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', vendor_cost_mode: 'contract_rate', default_advance_pct: '70', legacy_id: 'LEG-1', charge_unloading: 'add_to_revenue' });
+  const good = clientRow({ name: 'Import Co', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate', default_advance_pct: '70', legacy_id: 'LEG-1', charge_unloading: 'add_to_revenue' });
   it('previews without writing, commits once, and a replay of the same file creates nothing', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const file = csv([clientHeader, good]);
@@ -52,10 +52,10 @@ describe('dry run, problem rows, commit and replay', () => {
   });
   it('reports problem rows and blocks commit; nothing is imported', async () => {
     await as(FIX.emp.ines, async (db, a) => {
-      const file = csv([clientHeader, good, clientRow({ name: 'Bad Pct', credit_days: '30', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'contract_rate', default_advance_pct: '170' }),
-        clientRow({ name: 'import co', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' }), // dup of row 2 in file
-        clientRow({ name: 'BuildCo', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' }), // dup of existing
-        clientRow({ name: 'Bad Date', credit_days: 'x', credit_start: 'whenever', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' })]);
+      const file = csv([clientHeader, good, clientRow({ name: 'Bad Pct', credit_days: '30', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'contract_rate', default_advance_pct: '170' }),
+        clientRow({ name: 'import co', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'contract_rate' }), // dup of row 2 in file
+        clientRow({ name: 'BuildCo', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'contract_rate' }), // dup of existing
+        clientRow({ name: 'Bad Date', credit_days: 'x', credit_start: 'whenever', pod_mode: 'soft', revenue_mode: 'contract_rate' })]);
       const p = await previewImport(db, a, { master: 'client', filename: 'c.csv', bytes: file });
       expect(p).toMatchObject({ total: 5, valid: 1, errors: 4 });
       expect(p.rows[1].errors.join()).toMatch(/default_advance_pct/);
@@ -67,15 +67,12 @@ describe('dry run, problem rows, commit and replay', () => {
     });
   });
   it('resolves parents before dependants: unknown, archived and ambiguous references are row errors', async () => {
-    await as(FIX.emp.hari, async (db, a) => {
-      const h = columnsFor(MASTERS.route).map((c) => c.header);
+    await as(FIX.emp.ines, async (db, a) => {
+      const h = columnsFor(MASTERS.rate_line).map((c) => c.header);
       const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
-      const file = csv([h, row({ name: 'IR-1', origin_place_name: 'Nowhere', destination_place_name: 'Jaipur' }), row({ name: 'IR-2', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', distance_km: '12.5', pod_days: '3' }),
-        row({ name: 'IR-3', origin_place_name: 'Jaipur', destination_place_name: 'Delhi' })]);
-      const p = await previewImport(db, a, { master: 'route', filename: 'r.csv', bytes: file });
+      const file = csv([h, row({ line_ref: 'IR-1', client_name: 'BuildCo', origin_place_name: 'Nowhere', destination_place_name: 'Jaipur' })]);
+      const p = await previewImport(db, a, { master: 'rate_line', filename: 'r.csv', bytes: file });
       expect(p.rows[0].errors.join()).toMatch(/Place "Nowhere" not found/);
-      expect(p.rows[1].ok).toBe(true);
-      expect(p.rows[2].errors.join()).toMatch(/origin_place_id: This place is not allowed as an origin/);
     });
   });
   it('requires the master write ability (row permissions); rate lines respect client scope per row', async () => {

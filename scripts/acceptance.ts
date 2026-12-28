@@ -273,7 +273,7 @@ async function inWork(p: Page, who: string, id: string, step: string, next: stri
 async function createStaff(asha: Page, o: { code: string; name: string; role: string; scope?: { type: string; value: string }; manager?: string }) {
   await go(asha, '/admin/access/new');
   await asha.locator('[name=full_name]').fill(o.name); await asha.locator('[name=work_email]').fill(emailOf(o.code)); await asha.locator('[name=role]').selectOption(o.role);
-  if (o.manager) await asha.locator('[name=reporting_manager_id]').selectOption({ label: o.manager });
+  if (o.manager) await asha.locator('[name=reporting_manager_id]').selectOption({ label: `${o.manager} (Operations Manager)` });
   if (o.scope) { await asha.locator('details.fsec summary', { hasText: 'Advanced' }).click(); await asha.locator('[name=manager_scope_type]').selectOption(o.scope.type); await asha.locator('[name=manager_scope_value]').fill(o.scope.value); }
   await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\/admin\/access\/[0-9a-f-]{36}\?saved=1/);
   return asha.url().match(/access\/([0-9a-f-]{36})/)![1];
@@ -318,22 +318,22 @@ async function main() {
 
     // ===== Gate 2: masters from CSV =====
     await step('G2 clients: template -> preview -> Finance approval -> record', () => loadMaster('client', 'clients', ines, finch, [
-      { name: 'BuildCo Accept', gstin: '07AAAAB0001C1Z5', address: '1 Synthetic Road, New Delhi', client_type: 'Infrastructure', billing_contact: 'Billing Desk', whatsapp_number: '9000000101', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', vendor_cost_mode: 'contract_rate', charge_unloading: 'add_to_revenue', charge_fastag: 'record_only', require_driver: 'yes', require_consignee_address: 'yes', require_goods_invoice_number: 'yes', require_goods_invoice_date: 'yes', require_eway_bill: 'yes' },
-      { name: 'Retail Accept', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', client_type: 'Retail', billing_contact: 'AP Team', whatsapp_number: '9000000102', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', vendor_cost_mode: 'contract_rate' }], 'Clients'));
+      { name: 'BuildCo Accept', gstin: '07AAAAB0001C1Z5', address: '1 Synthetic Road, New Delhi', client_type: 'Infrastructure', billing_contact: 'Billing Desk', whatsapp_number: '9000000101', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', revenue_mode: 'contract_rate', charge_unloading: 'add_to_revenue', charge_fastag: 'record_only', require_driver: 'yes', require_consignee_address: 'yes', require_goods_invoice_number: 'yes', require_goods_invoice_date: 'yes', require_eway_bill: 'yes' },
+      { name: 'Retail Accept', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', client_type: 'Retail', billing_contact: 'AP Team', whatsapp_number: '9000000102', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate' }], 'Clients'));
     await step('G2 places', () => loadMaster('place', 'places', hari, null, [{ name: 'Delhi', state: 'Delhi', allowed_as: 'both' }, { name: 'Jaipur', state: 'Rajasthan', allowed_as: 'destination' }, { name: 'Ludhiana', state: 'Punjab', allowed_as: 'origin' }], 'Places'));
     await step('G2 vendors', () => loadMaster('vendor', 'vendors', ines, finch, [
       { name: 'RoadFleet Accept', supplier_code: 'SUP-A01', state: 'Delhi', address: '3 Fleet Yard, Delhi', mobile: '9000000200', email: 'sup-a01@accept.example', contact_person: 'Synthetic Contact', pan: 'AAAAA0001A', gst_registered: 'yes', gstin: '07AAAAV0001C1Z1', gst_registration_date: '2020-04-01', trade_name: 'Trade One', gst_billing: 'yes', gst_effective_from: '2020-04-01T00:00', tds_pct: '2' },
       { name: 'PendingFleet Accept', supplier_code: 'SUP-A02', state: 'Delhi', mobile: '9000000201', email: 'sup-a02@accept.example', contact_person: 'Synthetic Contact', gst_registered: 'no' }], 'Vendors'));
-    await step('G2 routes (delivery TAT and POD days)', () => loadMaster('route', 'routes', hari, null, [{ name: 'Delhi-Jaipur', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', default_consignee: 'BuildCo Jaipur Site', approval_region: 'North', approval_location: 'Delhi', distance_km: '280', transit_days: '2', pod_days: '3' }], 'Routes'));
     await step('G2 drivers', () => loadMaster('driver', 'drivers', hari, null, [{ name: 'Driver One', phone: '9000000301', vendor_name: 'RoadFleet Accept' }], 'Drivers'));
+    await step('G2 truck types', () => loadMaster('truck_type', 'truck_types', hari, null, [{ name: 'Truck 20ft' }], 'Truck types'));
     await step('G2 vehicles', () => loadMaster('vehicle', 'vehicles', hari, null, [
       { number: 'DL01AC0001', primary_vendor_name: 'RoadFleet Accept', vehicle_type: 'Truck 20ft', rated_tonnes: '10', insurance_valid_to: day(300), permit_valid_to: day(300), fitness_valid_to: day(300), default_driver_name: 'Driver One' },
       { number: 'DL01AC0009', primary_vendor_name: 'PendingFleet Accept', vehicle_type: 'Truck 20ft', rated_tonnes: '10', insurance_valid_to: day(300), permit_valid_to: day(300), fitness_valid_to: day(300) }], 'Vehicles'));
     await step('G2 petrol pumps', () => loadMaster('petrol_pump', 'petrol_pumps', finch, null, [{ name: 'Accept Fuel Station', location: 'Delhi', state: 'Delhi', discount_rupees: '1.50' }], 'Petrol pumps'));
     await step('G2 rates (created pending; Finance approves each; the future-dated line does not price today)', async () => {
       await loadMaster('rate_line', 'rate_lines', ines, finch, [
-        { line_ref: 'R1-A', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', route_name: 'Delhi-Jaipur', vendor_name: 'RoadFleet Accept', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(-30), applicable_to: day(9), activation_at: `${day(-30)}T00:00`, revenue_rupees: '12000', vendor_payable_rupees: '10000', advance_override_pct: '70', invoice_prep_days: '5' },
-        { line_ref: 'R1-B', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', route_name: 'Delhi-Jaipur', vendor_name: 'RoadFleet Accept', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(10), activation_at: `${day(-1)}T00:00`, revenue_rupees: '13000', vendor_payable_rupees: '10000', advance_override_pct: '70', invoice_prep_days: '5' }], 'Rates');
+        { line_ref: 'R1-A', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', transit_days: '2', pod_days: '3', distance_km: '280', default_consignee: 'BuildCo Jaipur Site', approval_region: 'North', approval_location: 'Delhi', vendor_name: 'RoadFleet Accept', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(-30), applicable_to: day(9), activation_at: `${day(-30)}T00:00`, revenue_rupees: '12000', vendor_payable_rupees: '10000', advance_override_pct: '70', invoice_prep_days: '5' },
+        { line_ref: 'R1-B', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', vendor_name: 'RoadFleet Accept', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(10), activation_at: `${day(-1)}T00:00`, revenue_rupees: '13000', vendor_payable_rupees: '10000', advance_override_pct: '70', invoice_prep_days: '5' }], 'Rates');
       assert(await dbCount(`select count(*)::int n from rate_lines where approval_status='pending'`) === 2, 'imported rates are not pending approval');
       const ids2 = await withOrg(ORG, async (db) => (await db.query(`select id from rate_lines order by line_ref`)).rows.map((r) => r.id as string));
       for (const id of ids2) { await go(casey, `/masters/rate_line/${id}`); await act(casey, 'Approve'); }
@@ -347,15 +347,15 @@ async function main() {
       assert(await dbCount(`select count(*)::int n from vendors where placement_status='approved'`) === 1, 'placement not approved');
     });
     await step('G2 downstream: route TAT, the imported vehicle of an approved vendor is selectable', async () => {
-      const rid = await withOrg(ORG, async (db) => (await db.query(`select id from routes where name='Delhi-Jaipur'`)).rows[0].id as string);
-      await go(hari, `/masters/route/${rid}`); assert(/expected to be delivered on[\s\S]*Delivery TAT 2 days/.test(await body(hari)), 'the imported route does not supply its delivery TAT');
+      const tat = await withOrg(ORG, async (db) => (await db.query(`select transit_days, pod_days from routes where name like 'Delhi%Jaipur%'`)).rows[0]);
+      assert(tat?.transit_days === 2 && tat?.pod_days === 3, 'the imported rate row did not supply its lane delivery days');
       await go(omar, '/trips/new'); const opts = await omar.locator('select[name=vehicle_id] option').allInnerTexts(); assert(opts.some((t) => t.includes('DL01AC0001')), 'the eligible imported vehicle is not selectable');
     });
     EV.gates.masters = BATCHES;
 
     // ===== Gate 2: mixed-validity daily file, then the good file =====
     const ref = (s: string) => `ACC-${RUN}-${s}`;
-    const goodRow = (s: string, o2: Record<string, string> = {}) => ({ hard_lr_ref: ref(s), trip_date: day(-3), client_name: 'BuildCo Accept', vehicle_no: 'DL01AC0001', route_name: 'Delhi-Jaipur', consignee: 'BuildCo Jaipur Site', tonnes: '10', category: 'cement', driver_name: 'Driver One', goods_description: 'Cement bags (synthetic)', goods_net_kg: '10000', goods_gross_kg: '10200', consignee_address: '9 Synthetic Site Rd', goods_invoice_number: `GI-${s}`, goods_invoice_date: day(-4), eway_bill: '123456789012', charge_unloading: '500', ...o2 });
+    const goodRow = (s: string, o2: Record<string, string> = {}) => ({ hard_lr_ref: ref(s), trip_date: day(-3), client_name: 'BuildCo Accept', vehicle_no: 'DL01AC0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: 'BuildCo Jaipur Site', tonnes: '10', category: 'cement', driver_name: 'Driver One', goods_description: 'Cement bags (synthetic)', goods_net_kg: '10000', goods_gross_kg: '10200', consignee_address: '9 Synthetic Site Rd', goods_invoice_number: `GI-${s}`, goods_invoice_date: day(-4), eway_bill: '123456789012', charge_unloading: '500', ...o2 });
     const dh = await templateOf(omar, 'daily_trips');
     let tripA = '', tripB = '';
     await step('G2 daily CSV: a mixed-validity file is blocked as a whole, names row and column, and nothing is created', async () => {

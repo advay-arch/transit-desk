@@ -4,7 +4,7 @@ import { MASTERS } from '@/lib/masters/registry';
 import { listRecords } from '@/lib/masters/service';
 
 // Searches names only. Bank numbers, KYC documents and other confidential values are never queried here.
-const SEARCHABLE = ['client', 'vendor', 'place', 'route', 'driver', 'vehicle', 'petrol_pump'];
+const SEARCHABLE = ['client', 'vendor', 'place', 'driver', 'vehicle', 'petrol_pump'];
 export default async function Search({ searchParams }: { searchParams: Promise<Record<string, string>> }) {
   const q = ((await searchParams).q ?? '').trim();
   const hits = q.length < 2 ? [] : await run(async (db, a) => {

@@ -3,13 +3,12 @@ import { useActionState, useState } from 'react';
 import { createAuthClient } from '@neon/auth/next';
 import { signIn, verifySignIn, passwordSignIn, helpRequestAction } from '../actions';
 
-export function LoginForm(props: { googleInvalid?: boolean; startEmail?: string; startDev?: string; googleEnabled?: boolean; emailEnabled?: boolean; passwordEnabled?: boolean }) {
+export function LoginForm(props: { startEmail?: string; startDev?: string; googleEnabled?: boolean; emailEnabled?: boolean; passwordEnabled?: boolean }) {
   const [round, setRound] = useState(0); // "Use a different email" remounts the form: clean state, no page reload
   return <Steps key={round} {...props} again={() => setRound((n) => n + 1)} />;
 }
 
-function Steps({ googleInvalid = false, startEmail, startDev, googleEnabled = false, emailEnabled = true, passwordEnabled = false, again }: { googleInvalid?: boolean; startEmail?: string; startDev?: string; googleEnabled?: boolean; emailEnabled?: boolean; passwordEnabled?: boolean; again: () => void }) {
-  const [popup, setPopup] = useState(googleInvalid);
+function Steps({ startEmail, startDev, googleEnabled = false, emailEnabled = true, passwordEnabled = false, again }: { startEmail?: string; startDev?: string; googleEnabled?: boolean; emailEnabled?: boolean; passwordEnabled?: boolean; again: () => void }) {
   const [email, setEmail] = useState(startEmail ?? '');
   const [oauthErr, setOauthErr] = useState('');
   const [oauthPending, setOauthPending] = useState(false);
@@ -24,7 +23,7 @@ function Steps({ googleInvalid = false, startEmail, startDev, googleEnabled = fa
     setOauthErr(''); setOauthPending(true);
     try {
       const client = createAuthClient();
-      const res = await client.signIn.social({ provider: 'google', callbackURL: '/api/google-done' });
+      const res = await client.signIn.social({ provider: 'google', callbackURL: '/api/google-done', errorCallbackURL: '/sign-in?google=error' });
       if (res?.error) { setOauthErr(res.error.message ?? 'Google sign-in failed'); setOauthPending(false); }
     } catch (e) {
       setOauthErr(e instanceof Error ? e.message : 'Google sign-in failed');
@@ -33,10 +32,6 @@ function Steps({ googleInvalid = false, startEmail, startDev, googleEnabled = fa
   }
 
   return <>
-    {popup && <div role="alertdialog" aria-modal="true" aria-labelledby="gi-h" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', zIndex: 50, display: 'grid', placeItems: 'center', padding: 12 }}>
-      <div className="card" style={{ maxWidth: 380 }}><h2 id="gi-h" style={{ marginTop: 0 }}>Invalid credentials</h2>
-        <p>This Google account has not been added to Transit Desk. Ask an Administrator to add your work email, then try again.</p>
-        <button type="button" autoFocus onClick={() => { setPopup(false); history.replaceState(null, '', '/sign-in'); }}>OK</button></div></div>}
     {emailEnabled && (!s?.ok ? <form action={ask} className="form">{s?.message && <div className="err" role="alert">{s.message}</div>}<div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="username" required autoFocus /></div>
       <div className="help">A 6-digit code is sent only to an email an Administrator has added.</div>
       <button disabled={asking} className="wide">{asking ? 'Sending…' : 'Email me a code'}</button></form>

@@ -1,13 +1,13 @@
 import type { Db } from './db';
 import { AppError, forbidden } from './errors';
 
-export const ROLES = ['administrator', 'operations_executive', 'operations_manager', 'operations_head', 'finance_head', 'invoicing'] as const;
+export const ROLES = ['administrator', 'operations_executive', 'operations_manager', 'operations_head', 'finance_head', 'finance_executive', 'invoicing'] as const;
 export type Role = (typeof ROLES)[number];
 /** Roles assignable on the employee form. Administrator is managed separately (grant-admin script). */
-export const SELECTABLE_ROLES: Role[] = ['operations_executive', 'operations_manager', 'operations_head', 'finance_head', 'invoicing'];
+export const SELECTABLE_ROLES: Role[] = ['operations_executive', 'operations_manager', 'operations_head', 'finance_head', 'finance_executive', 'invoicing'];
 export const ROLE_LABEL: Record<Role, string> = {
   administrator: 'Administrator', operations_executive: 'Operations Executive', operations_manager: 'Operations Manager',
-  operations_head: 'Operations Head', finance_head: 'Finance Head', invoicing: 'Invoicing',
+  operations_head: 'Operations Head', finance_head: 'Finance Head', finance_executive: 'Finance Executive', invoicing: 'Invoicing',
 };
 
 const ALL: Role[] = [...ROLES];
@@ -45,14 +45,14 @@ export const ABILITIES = {
   'trip.review': ['operations_manager', 'operations_head', 'administrator'], // plus scope (managerInScope) and maker/reviewer separation
   'trip.missing.head': ['operations_head'],
   'trip.missing.final': ['finance_head'],
-  'trip.financials.view': ['finance_head', 'administrator', 'invoicing', 'operations_head'],
+  'trip.financials.view': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'finance_executive'],
   'trip.evidence': ['operations_executive', 'operations_head', 'administrator', 'invoicing'],
   'advance.request': ['operations_executive', 'operations_head'],
-  'advance.view': ['finance_head', 'administrator', 'operations_manager', 'operations_head'],
+  'advance.view': ['finance_head', 'administrator', 'operations_manager', 'operations_head', 'finance_executive'],
   'advance.finance': ['finance_head'],
   'advance.manager': ['operations_manager'],
   'advance.admin': ['administrator'],
-  'advance.prepare': ['finance_head'],
+  'advance.prepare': ['finance_head', 'finance_executive'],
   'advance.verify': ['finance_head'],
   'advance.utr': ['finance_head'],
   'advance.payee': ['finance_head'], // D-P2-02: Finance chooses the advance beneficiary
@@ -71,23 +71,23 @@ export const ABILITIES = {
   'adjustment.admin': ['administrator'], // Admin approves extras the client will not reimburse
   'adjustment.pay': ['finance_head'],
   'client.gst.set': ['finance_head', 'administrator'],
-  'invoice.view': ['invoicing', 'finance_head', 'administrator', 'operations_head'],
+  'invoice.view': ['invoicing', 'finance_head', 'administrator', 'operations_head', 'finance_executive'],
   'invoice.create': ['invoicing'],
   'invoice.approve': ['finance_head', 'administrator'],
   'invoice.submit': ['invoicing'],
   'invoice.duedate': ['finance_head', 'administrator'],
-  'receipt.record': ['finance_head'],
+  'receipt.record': ['finance_head', 'finance_executive'],
   'receipt.reverse.request': ['finance_head'],
   'receipt.reverse.approve': ['administrator'],
   'note.propose': ['invoicing'],
   'note.review': ['finance_head', 'administrator'],
-  'followup.write': ['invoicing', 'finance_head'],
-  'report.counts': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'operations_manager'],
-  'report.money': ['finance_head', 'administrator', 'invoicing', 'operations_head'],
-  'report.export': ['finance_head', 'administrator', 'invoicing'], // viewing and exporting are granted separately
-  'report.vendor_payments': ['finance_head', 'administrator'],
+  'followup.write': ['invoicing', 'finance_head', 'finance_executive'],
+  'report.counts': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'operations_manager', 'finance_executive'],
+  'report.money': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'finance_executive'],
+  'report.export': ['finance_head', 'administrator', 'invoicing', 'finance_executive'], // viewing and exporting are granted separately
+  'report.vendor_payments': ['finance_head', 'administrator', 'finance_executive'],
   // Phase 4A vendor settlement: Billing prepares, Finance approves, pays and verifies GST. Administrator may view.
-  'settlement.view': ['invoicing', 'finance_head', 'administrator'],
+  'settlement.view': ['invoicing', 'finance_head', 'administrator', 'finance_executive'],
   'settlement.prepare': ['invoicing'],
   'settlement.approve': ['finance_head'],
   'settlement.pay': ['finance_head'],
@@ -96,8 +96,8 @@ export const ABILITIES = {
   'vendor.onboarding_advance': ['finance_head'],
   // Phase 4B: overdue alerts and the archive workflow
   // Phase 4C: file generation is Finance only; Admin can view batches and exports but never downloads account numbers.
-  'bank.view': ['finance_head', 'administrator'], 'bank.prepare': ['finance_head'], 'bank.approve': ['finance_head'], 'bank.download': ['finance_head'], 'tally.view': ['finance_head', 'administrator'], 'tally.export': ['finance_head'],
-  'overdue.vendor': ['finance_head', 'administrator'], // the vendor overdue queue (popup, counts, list, API, export); Billing keeps settlement.view/prepare for the settlement itself
+  'bank.view': ['finance_head', 'administrator', 'finance_executive'], 'bank.prepare': ['finance_head', 'finance_executive'], 'bank.approve': ['finance_head'], 'bank.download': ['finance_head'], 'tally.view': ['finance_head', 'administrator', 'finance_executive'], 'tally.export': ['finance_head'],
+  'overdue.vendor': ['finance_head', 'administrator', 'finance_executive'], // the vendor overdue queue (popup, counts, list, API, export); Billing keeps settlement.view/prepare for the settlement itself
   'overdue.acknowledge': ['finance_head', 'administrator'], // acknowledging keeps the item visible as overdue; only a linked resolution clears it
   'resolution.propose': ['finance_head'],
   'resolution.approve': ['administrator'],
@@ -105,7 +105,7 @@ export const ABILITIES = {
   'archive.verify': ['finance_head'],
   'archive.approve_removal': ['administrator'],
   'report.margin': ['finance_head', 'administrator'], // P3-16: sensitive margin and vendor-payment views carry their own grant
-  'reading.view': ['operations_executive', 'operations_manager', 'operations_head', 'administrator', 'finance_head'],
+  'reading.view': ['operations_executive', 'operations_manager', 'operations_head', 'administrator', 'finance_head', 'finance_executive'],
 } as const satisfies Record<string, readonly Role[]>;
 export type Ability = keyof typeof ABILITIES;
 
@@ -119,6 +119,8 @@ export interface Actor {
   managerScopeType: 'all' | 'client' | 'region' | 'location' | null;
   managerScopeValue: string | null;
   financeLimitPaise: bigint | null;
+  /** Differences from the code defaults: the role's preset changes, then this person's own exceptions (the person wins). */
+  overrides?: Record<string, boolean>;
 }
 
 /** Loads the access revision effective at `at` (default now). Called on every backend action so revocation is immediate. */
@@ -132,7 +134,11 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
   const row = r.rows[0];
   if (!row) throw new AppError('unauthenticated', 'Unknown employee');
   if (!row.role) throw new AppError('unauthenticated', 'No access rights are effective yet');
+  const ov: Record<string, boolean> = {};
+  for (const o of (await db.query('select ability, allowed from role_abilities where role = $1', [row.role])).rows) ov[o.ability] = o.allowed;
+  for (const o of (await db.query('select ability, allowed from employee_abilities where employee_id = $1', [employeeId])).rows) ov[o.ability] = o.allowed;
   return {
+    overrides: ov,
     employeeId: row.id, orgId: row.org_id, role: row.role, status: row.status, effectiveFrom: row.effective_from,
     assignedClientIds: row.assigned_client_ids ?? [], managerScopeType: row.manager_scope_type, managerScopeValue: row.manager_scope_value,
     financeLimitPaise: row.finance_direct_limit_paise === null ? null : BigInt(row.finance_direct_limit_paise),
@@ -142,7 +148,9 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
 export function can(actor: Actor, ability: Ability): boolean {
   if (actor.status !== 'active') return false;
   if (actor.role === 'administrator') return true; // owner decision: the Administrator can do everything
-  return (ABILITIES[ability] as readonly Role[]).includes(actor.role);
+  if (ability === 'employee.manage') return false; // managing access is never granted to anyone else
+  const o = actor.overrides?.[ability];
+  return o !== undefined ? o : (ABILITIES[ability] as readonly Role[]).includes(actor.role);
 }
 export const isAdmin = (actor: Actor) => actor.status === 'active' && actor.role === 'administrator';
 /** "You cannot approve your own work": true when the actor is that person and is not the Administrator. */

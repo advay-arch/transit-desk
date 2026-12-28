@@ -10,7 +10,7 @@ import { FIX, as, inOrg, expectAppError } from './helpers';
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
 const csv = (rows: string[][]) => Buffer.from(rows.map((r) => r.join(',')).join('\n'));
-const RATE = { line_ref: 'D-1', client_id: FIX.client.buildco, route_id: FIX.route.r3, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-03-01', activation_at: '2027-03-01T09:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
+const RATE = { line_ref: 'D-1', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-03-01', activation_at: '2027-03-01T09:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
 
 describe('owner decisions', () => {
   it('D-04: Invoicing keys a rate, Finance or Administrator approves, never the maker; edits reset approval', async () => {

@@ -97,7 +97,7 @@ describe('rate selection rules', () => {
   });
   it('reports a client with no configured rate, and clients lacking a current rate', async () => {
     await as(FIX.emp.ines, async (db, a) => {
-      const c = await createRecord(db, a, 'client', { name: 'No Rate Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'manual' });
+      const c = await createRecord(db, a, 'client', { name: 'No Rate Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' });
       const r = await selectRate(db, a, { clientId: c.id, tripDate: '2027-01-15', at: T('2027-01-15T10:00') });
       expect(r).toMatchObject({ status: 'none', reason: 'This client has no configured rate' });
       expect((await clientsWithoutCurrentRate(db, a, T('2027-01-15T10:00'))).map((x) => x.name)).toContain('No Rate Co');
@@ -193,6 +193,29 @@ describe('pre-loading eligibility and obligations', () => {
       const r = await selectRate(db, a, { clientId: FIX.client.buildco, tripDate: '2027-02-14', at: T('2027-02-14T10:00'), vehicleId: FIX.vehicle.vFix, vendorId: FIX.vendor.fixedFleet });
       expect(r.rate).toMatchObject({ line_ref: 'FIX-A', vendor_rent_paise: '2800000', vendor_maint_per_km_paise: '500', proration_basis: 'calendar_days' });
       expect((await selectRate(db, a, { clientId: FIX.client.buildco, tripDate: '2027-02-15', at: T('2027-02-15T10:00'), vehicleId: FIX.vehicle.vFix, vendorId: FIX.vendor.fixedFleet })).status).toBe('none');
+    });
+  });
+});
+
+describe('rate rows carry their own From → To (no Routes screen)', () => {
+  it('From and To find or create the lane and fill its blanks; only route.write changes existing values; one without the other is refused', async () => {
+    await as(FIX.emp.ines, async (db, a) => {
+      const base = { client_id: FIX.client.buildco, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
+      await expectAppError(createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-0', origin_place_id: FIX.place.delhi }), 'validation', 'destination_place_id');
+      const r = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-1', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, transit_days: '4', pod_days: '5' });
+      expect(r.route_id).toBe(FIX.route.r1); // Delhi → Jaipur already had a lane
+      const lane = (await db.query('select transit_days, pod_days from routes where id=$1', [FIX.route.r1])).rows[0];
+      expect(lane).toEqual({ transit_days: 2, pod_days: 3 }); // Finance may not change values the lane already has (route.write does)
+      const n = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-2', origin_place_id: FIX.place.chandigarh, destination_place_id: FIX.place.delhi, transit_days: '1' });
+      expect(n.route_id).not.toBeNull(); expect((await db.query('select transit_days from routes where id=$1', [n.route_id])).rows[0].transit_days).toBe(1);
+    });
+  });
+});
+describe('lane details by route.write', () => {
+  it('the Administrator can change a lane value through a rate row', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
+      await createRecord(db, a, 'rate_line', { client_id: FIX.client.buildco, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', revenue_paise: '5000', vendor_payable_paise: '4000', line_ref: 'LN-A', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, transit_days: '4' });
+      expect((await db.query('select transit_days from routes where id=$1', [FIX.route.r1])).rows[0].transit_days).toBe(4);
     });
   });
 });

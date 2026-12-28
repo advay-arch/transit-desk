@@ -133,11 +133,11 @@ describe('requisition validation and pre-loading checks', () => {
       expect(row).toEqual({ primary_vendor_id: FIX.vendor.unregFleet, allocating_vendor_id: FIX.vendor.roadFleet, billing_vendor_id: FIX.vendor.roadFleet });
     });
   });
-  it('route must match origin and destination; Executive, Head and Admin create (Invoicing cannot); client scope is enforced', async () => {
+  it('the lane follows origin and destination; Executive, Head and Admin create (Invoicing cannot); client scope is enforced', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       const t = await saveRequisition(db, a.omar, BASE({ origin_place_id: FIX.place.ludhiana }));
-      expect((await expectAppError(submitRequisition(db, a.omar, t.id), 'validation')).fields.route_id).toMatch(/does not run between/);
+      expect(t.route_id).not.toBe(FIX.route.r1); // Ludhiana → Jaipur found or created its own lane; no Route is chosen
       expect((await saveRequisition(db, a.hari, BASE({ hard_lr_ref: `HEAD-${Date.now()}` }))).created_by).toBe(E.hari); // Q1: Operations Head and Admin may create trips too
       expect((await saveRequisition(db, a.asha, BASE({ hard_lr_ref: `ADM-${Date.now()}` }))).created_by).toBe(E.asha);
       await expectAppError(saveRequisition(db, a.ines, BASE()), 'forbidden');
@@ -202,7 +202,7 @@ describe('approvals, separation, return and issue', () => {
       await expectAppError(reviewTrip(db, a.hari, t.id, 'approve', { quoteHash: seen }), 'conflict', 'changed since you reviewed');
       await reviewTrip(db, a.hari, t.id, 'approve', { quoteHash: (await tripQuote(db, a.hari, t.id)).hash });
       // equal competing rates for a new client
-      const c = await createRecord(db, a.ines, 'client', { name: 'Tie Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' });
+      const c = await createRecord(db, a.ines, 'client', { name: 'Tie Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'contract_rate' });
       const mk = async (ref: string) => { const r = await createRecord(db, a.ines, 'rate_line', { line_ref: ref, client_id: c.id, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '5000', vendor_payable_paise: '3000', advance_override_pct: '50' }); await approveRate(db, a.finch, r.id, 'approved'); return r; };
       const t1 = await mk('TIE-1'); await mk('TIE-2');
       const tt = await saveRequisition(db, a.omar, BASE({ client_id: c.id }));
@@ -220,6 +220,24 @@ describe('approvals, separation, return and issue', () => {
       expect(after.rate?.line_ref).toBe('R1-B'); expect(after.components.base).toBe('1300000');
     });
   });
+  it('margin rules at submit: ad hoc revenue not above cost goes straight to the Administrator; missing revenue is refused; vendor supply type is enforced', async () => {
+    await inOrg(FIX.orgA, async (db) => {
+      const a = await actors(db);
+      const c = await createRecord(db, a.ines, 'client', { name: 'Margin Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' });
+      const mk = async (over: any) => saveRequisition(db, a.omar, BASE({ client_id: c.id, ...over }));
+      const bad = await mk({ manual_revenue: '10000', manual_vendor_cost: '10000' });
+      const sub = await submitRequisition(db, a.omar, bad.id);
+      expect(sub.review_level).toBe('administrator'); expect(sub.review_manager_id).toBeNull();
+      const good = await mk({ manual_revenue: '10000', manual_vendor_cost: '8000' });
+      expect((await submitRequisition(db, a.omar, good.id)).review_level).not.toBe('administrator');
+      const none = await mk({ manual_vendor_cost: '8000' });
+      await expectAppError(submitRequisition(db, a.omar, none.id), 'validation', 'manual_revenue');
+      const veh = (await db.query('select primary_vendor_id from vehicles where id=$1', [FIX.vehicle.v1])).rows[0].primary_vendor_id;
+      await db.query(`update vendors set supply_type='fixed' where id=$1`, [veh]);
+      await expectAppError(mk({ manual_revenue: '10000', manual_vendor_cost: '8000' }), 'validation', 'vehicle_id');
+      await db.query(`update vendors set supply_type='both' where id=$1`, [veh]);
+    });
+  });
   it('vendor cost: manual cost above revenue is blocked; client-disabled charges are blocked; above 95% is held; percent-of-revenue works', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
@@ -228,20 +246,28 @@ describe('approvals, separation, return and issue', () => {
         const r = await createRecord(db, a.ines, 'rate_line', { line_ref: `${name}-R`, client_id: c.id, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '12000', vendor_payable_paise: vendorPayable, advance_override_pct: '70' });
         await approveRate(db, a.finch, r.id, 'approved'); return c;
       };
-      const man = await mkClient('Manual Co', { vendor_cost_mode: 'manual' });
       const q = async (cid: string, over: any) => buildQuote(db, a.finch, await saveRequisition(db, a.omar, BASE({ client_id: cid, charges: { unloading: '500' }, ...over })));
-      expect((await q(man.id, { manual_vendor_cost: '12501' })).blockers.map((b) => b.code)).toContain('manual_cost_over_revenue');
-      expect((await q(man.id, { manual_vendor_cost: '12000' })).blockers.map((b) => b.code)).toContain('cost_over_cap');
-      expect((await q(man.id, {})).blockers.map((b) => b.code)).toContain('vendor_cost_missing');
-      const ok = await q(man.id, { manual_vendor_cost: '11000' }); expect(ok.ok).toBe(true); expect(ok.components.margin).toBe('150000');
-      const pct = await mkClient('Share Co', { vendor_cost_mode: 'percent_of_revenue', vendor_share_pct: '80' });
-      expect((await q(pct.id, {})).components).toMatchObject({ revenue: '1250000', vendorCost: '1000000' });
-      const pct97 = await mkClient('Share97 Co', { vendor_cost_mode: 'percent_of_revenue', vendor_share_pct: '97' });
-      expect((await q(pct97.id, {})).blockers.map((b) => b.code)).toContain('cost_over_cap');
-      const pct95 = await mkClient('Share95 Co', { vendor_cost_mode: 'percent_of_revenue', vendor_share_pct: '91' }); // 91% of 12,500 revenue = 11,375, under 95% of the 12,000 base freight
-      expect((await q(pct95.id, {})).ok).toBe(true);
+      const adhoc = await mkClient('Adhoc Co', { revenue_mode: 'adhoc_rate' });
+      expect((await q(adhoc.id, {})).blockers.map((b) => b.code)).toContain('revenue_missing');
+      expect((await q(adhoc.id, { manual_revenue: '12500' })).blockers.map((b) => b.code)).toContain('vendor_cost_missing');
+      const low = await q(adhoc.id, { manual_revenue: '12500', manual_vendor_cost: '13000' }); // revenue 13,000 with the billed charge: cost equal to revenue
+      expect(low.blockers.map((b) => b.code)).toContain('margin_not_positive'); expect(low.needsAdmin).toBe(true);
+      const ok = await q(adhoc.id, { manual_revenue: '12500', manual_vendor_cost: '11000' }); expect(ok.ok).toBe(true); expect(ok.components).toMatchObject({ revenue: '1300000', vendorCost: '1100000', margin: '200000' }); expect(ok.needsAdmin).toBeFalsy();
+      // a contract client with an ad hoc vehicle keys the cost too; revenue comes from the rate row
+      const con = await mkClient('Contract Co', { revenue_mode: 'contract_rate' });
+      expect((await q(con.id, { manual_vendor_cost: '12501' })).blockers.map((b) => b.code)).toContain('margin_not_positive');
+      // a fixed vehicle takes its cost from the rate row and cannot go below 5% margin
+      await db.query('update vehicles set fixed_vehicle = true where id=$1', [BASE().vehicle_id]);
+      const fx = await mkClient('FixedHi Co', {}, '12100'); // 12,500 revenue vs 12,100 cost = 3.2%
+      expect((await q(fx.id, {})).blockers.map((b) => b.code)).toContain('fixed_min_margin');
+      const fxOk = await mkClient('FixedLo Co', {}, '10000'); expect((await q(fxOk.id, {})).blockers.map((b) => b.code)).not.toContain('fixed_min_margin');
+      const setMin = (pct: string) => saveSettings(db, a.asha, 'advance_policy', { cement_pct: '70', non_cement_pct: '90', pump_rate_gate: 'off', min_margin_fixed_pct: pct });
+      await expectAppError(saveSettings(db, a.finch, 'advance_policy', { cement_pct: '70', non_cement_pct: '90', min_margin_fixed_pct: '2' }), 'forbidden'); // Administrator only
+      await setMin('2'); expect((await q(fx.id, {})).blockers.map((b) => b.code)).not.toContain('fixed_min_margin'); // 3.2% now clears
+      await setMin('25'); expect((await q(fxOk.id, {})).blockers.map((b) => b.code)).toContain('fixed_min_margin'); // 20% no longer does
+      await db.query('update vehicles set fixed_vehicle = false where id=$1', [BASE().vehicle_id]);
       // cap is on BASE freight (12,000 here, before the 500 unloading): 12,200 is 101.7%, held until an Administrator excepts it
-      const hi = await mkClient('HiCost Co', { vendor_cost_mode: 'contract_rate' }, '12200');
+      const hi = await mkClient('HiCost Co', { revenue_mode: 'contract_rate' }, '12200');
       const tr = await saveRequisition(db, a.omar, BASE({ client_id: hi.id, charges: { unloading: '500' } }));
       expect((await buildQuote(db, a.finch, tr)).blockers.map((b) => b.code)).toContain('cost_over_cap');
       await expectAppError(approveCapException(db, a.finch, tr.id, 'x'), 'forbidden'); // Finance cannot
@@ -249,9 +275,9 @@ describe('approvals, separation, return and issue', () => {
       await approveCapException(db, a.asha, tr.id, 'Owner approved higher vendor rate');
       const hq = await buildQuote(db, a.finch, (await getTrip(db, a.finch, tr.id)).trip); expect(hq.ok).toBe(true); expect(hq.warnings![0].code).toBe('cost_over_cap_excepted');
       expect(hq.components).toMatchObject({ revenue: '1250000', vendorCost: '1220000', margin: '30000' });
-      const within = await mkClient('Within Co', { vendor_cost_mode: 'contract_rate' }, '11400'); // exactly 95% of base freight
+      const within = await mkClient('Within Co', { revenue_mode: 'contract_rate' }, '11400'); // exactly 95% of base freight
       expect((await q(within.id, {})).ok).toBe(true);
-      const noCharge = await mkClient('NoCharge Co', { vendor_cost_mode: 'contract_rate', charge_rules: {} });
+      const noCharge = await mkClient('NoCharge Co', { revenue_mode: 'contract_rate', charge_rules: {} });
       expect((await q(noCharge.id, {})).blockers.map((b) => b.code)).toContain('charge_not_enabled');
     });
   });

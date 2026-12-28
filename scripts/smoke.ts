@@ -17,8 +17,8 @@ async function cookieFor(code: string): Promise<string> {
 const get = (path: string, cookie?: string, init: RequestInit = {}) => fetch(BASE + path, { redirect: 'manual', ...init, headers: { ...(cookie ? { cookie } : {}), ...(init.headers ?? {}) } });
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF smoke');
-const PAGES = ['/', '/masters/client', '/masters/client/new', `/masters/client/${FIX.client.buildco}`, `/clients/${FIX.client.buildco}/rates`, '/masters/rate_line', '/masters/place', '/masters/route', '/masters/vendor', `/masters/vendor/${FIX.vendor.roadFleet}`,
-  '/masters/driver', '/masters/vehicle', `/masters/vehicle/${FIX.vehicle.v1}`, '/masters/petrol_pump', '/fuel', '/admin/work-allocation', '/imports', '/masters', '/search?q=Road', '/masters/vendor?filter=placement_pending', '/masters/vehicle?filter=docs_expiring'];
+const PAGES = ['/', '/masters/client', '/masters/client/new', `/masters/client/${FIX.client.buildco}`, `/clients/${FIX.client.buildco}/rates`, '/masters/rate_line', '/masters/place', '/masters/vendor', `/masters/vendor/${FIX.vendor.roadFleet}`,
+  '/masters/driver', '/masters/truck_type', '/masters/vehicle', `/masters/vehicle/${FIX.vehicle.v1}`, '/masters/petrol_pump', '/fuel', '/admin/work-allocation', '/imports', '/masters', '/search?q=Road', '/masters/vendor?filter=placement_pending', '/masters/vehicle?filter=docs_expiring'];
 
 async function main() {
   check('health', (await get('/api/health')).status === 200);
@@ -62,6 +62,9 @@ async function main() {
   }
   const rx = await get('/api/reports/receivables', cookies.finch);
   check('Finance receivables export', rx.status === 200);
+  { const cl = await (await get(`/masters/client/${FIX.client.buildco}`, cookies.ines)).text();
+    check('client record carries its Rates, with Edit links', cl.includes('id="rates"') && cl.includes('R1-A') && /Delhi[^<]*→[^<]*Jaipur/.test(cl));
+    check('Routes has no screen', (await (await get('/masters/route', cookies.asha)).text()).includes('could not be found') && !(await (await get('/masters', cookies.asha)).text()).includes('>Route<')); }
   check('Invoicing receivables export allowed by ability', [200, 403].includes((await get('/api/reports/receivables', cookies.ines)).status));
   check('Operations Executive receivables export denied', (await get('/api/reports/receivables', cookies.omar)).status === 403);
   check('Manager sales export denied', (await get('/api/reports/sales', cookies.north)).status === 403);

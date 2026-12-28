@@ -252,3 +252,19 @@ Not done in this slice (still open, see `docs/handoff/revamp-slice-1.md`): optio
 | D-IMP-1 | **A CSV batch is all-or-nothing and says so.** The preview message states that a file with any blocked row imports nothing and to fix "Row N, column, reason"; the batch page links each committed row to its record and offers a row-error download. |
 | D-ENV-1 | **Clean environment = database, storage and settings checked separately** by `scripts/clean-env-check.ts`: only the authorised Administrator bootstrap rows exist (organisation, employee, one access revision, one grant audit event, migration ledger), no session/code/notification/email/upload, no master or transaction, storage holds no file, no dev shortcut or prefilled value on the sign-in page. `scripts/inspect-target.ts` is the read-only inspector for any existing target before cleanup. |
 
+| D-ACC-1 | **Access is editable by the Administrator only (owner decision, 2026-12-27).** Seven job types (new: Finance Executive: prepares and records, never approves or pays) each have an editable preset (`role_abilities`); any person can have individual exceptions (`employee_abilities`). Order: code default, then role preset, then the person's own exception. The Administrator always has every permission; `employee.manage` is never grantable; nobody approves their own work whatever they are granted. Every change is audited. Reverses the earlier "permissions are fixed by release". Design: `docs/superpowers/specs/2026-12-27-access-control-design.md`. |
+| D-ACC-2 | **Reporting links**: anyone active can report to anyone who may review trips (`trip.review`, from the role or granted), with no loops; editable on the person's page and shown as a tree. The review-chain check uses `trip.review` instead of the Operations Manager role name. |
+
+## D-PRC-1 · Client revenue method, vendor cost by vehicle kind, minimum margin (2026-12-27)
+- Client: `revenue_mode` = Contract rate (price from the client's rate rows) or Adhoc rate (executive types the revenue on the requisition). The old vendor cost method and share % are retired (hidden, no longer read).
+- Vehicle: a **fixed** vehicle's vendor cost comes from the contract rate row; an **ad hoc** vehicle's cost is keyed on the requisition and checked by the manager.
+- Margin: a fixed vehicle below 5% margin (`MIN_FIXED_MARGIN_PCT`) cannot go forward. An ad hoc trip whose revenue is not above its cost is routed to the Administrator at submit; only the Administrator's exception clears it (same exception as the cost cap).
+- Vendor: `supply_type` (fixed / ad hoc / both) is checked against each vehicle's kind when a requisition is saved.
+- Not yet: showing a vendor's lanes on its page; the 5% as a setting.
+
+## D-PRC-2 · Routes removed from the screens; Rates live on the client; minimum margin is a setting (2026-12-27)
+- No Routes tab. A requisition picks From and To; the lane record behind the pair (delivery days, POD days, distance, default consignee, approval region/location) is found or created automatically (`src/lib/lanes.ts`). A rate row names From and To and writes those lane details through. The `routes` table stays as internal storage because trips, PODs, invoices and manager scope join it.
+- A rate row with From and To empty applies on any lane. One without the other is refused.
+- Rates are shown, added and edited on the client record (`#rates`); the Rate menu item is gone and `/clients/<id>/rates` redirects there.
+- Minimum margin for fixed vehicles is `advance_policy.min_margin_fixed_pct` (default 5), editable only by the Administrator under Settings, effective-dated like the other settings. The margin check reads it per quote.
+- Migrations 026 and 027 are local only; hosted staging still has 001–024.

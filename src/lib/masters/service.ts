@@ -1,8 +1,10 @@
+import { ensureLane } from '../lanes';
 import type { Db } from '../db';
 import { type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
 import { MASTERS, masterDef, parseInput, type MasterDef } from './registry';
+import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
 export type Row = Record<string, any>;
 
@@ -38,6 +40,44 @@ async function checkRefs(db: Db, def: MasterDef, values: Row, existing?: Row): P
     else if (r.rows[0].status === 'archived') errors[f.key] = 'This record is archived and cannot be selected';
   }
   return errors;
+}
+
+/** A managed-list field (truck type) takes the list's own spelling, matched without letter case; a name not on the list is refused. */
+async function resolveLookups(db: Db, def: MasterDef, values: Row, existing?: Row): Promise<FieldErrors> {
+  const errors: FieldErrors = {};
+  for (const f of def.fields) {
+    if (f.type !== 'lookup' || values[f.key] == null) continue;
+    if (existing && String(existing[f.key] ?? '').toLowerCase() === String(values[f.key]).toLowerCase()) { values[f.key] = existing[f.key]; continue; } // unchanged legacy value tolerated
+    const t = masterDef(f.lookupEntity!);
+    const r = (await db.query(`select name from ${t.table} where lower(name) = lower($1) and status = 'active'`, [values[f.key]])).rows[0];
+    if (r) values[f.key] = r.name; else errors[f.key] = `"${values[f.key]}" is not in the ${t.label.toLowerCase()} list. Add it under Masters, ${t.plural}.`;
+  }
+  return errors;
+}
+
+/** Administrator or the list's owner loads the standard places or truck types; anything already there (any letter case) is left alone. */
+export async function loadStandardList(db: Db, actor: Actor, entity: string): Promise<{ added: number; skipped: number }> {
+  const def = masterDef(entity);
+  requireAbility(actor, def.writeAbility);
+  const items = entity === 'place' ? STANDARD_PLACES.map((p) => ({ name: p.name, state: p.state })) : entity === 'truck_type' ? STANDARD_TRUCK_TYPES.map((name) => ({ name })) : null;
+  if (!items) throw invalid({ name: 'No standard list for this master' });
+  const r = await db.query(entity === 'place'
+    ? `insert into places (org_id, name, state, allowed_as, created_by, updated_by) select $1, n, s, 'both', $2, $2 from unnest($3::text[], $4::text[]) as t(n, s) on conflict (org_id, lower(name)) do nothing`
+    : `insert into truck_types (org_id, name, created_by, updated_by) select $1, n, $2, $2 from unnest($3::text[]) as t(n) on conflict (org_id, lower(name)) do nothing`,
+    entity === 'place' ? [actor.orgId, actor.employeeId, items.map((i) => i.name), items.map((i: any) => i.state)] : [actor.orgId, actor.employeeId, items.map((i) => i.name)]);
+  const added = r.rowCount ?? 0;
+  await audit(db, actor, { entityType: entity, entityId: actor.orgId, action: 'load_standard_list', scope: {}, detail: { added, skipped: items.length - added } });
+  return { added, skipped: items.length - added };
+}
+
+/** A rate row names From and To; the lane record behind the pair is found or created and the lane details are written through to it. */
+async function resolveLane(db: Db, actor: Actor, merged: Row, out: Row) {
+  const o = merged.origin_place_id ?? null, d = merged.destination_place_id ?? null;
+  if (!!o !== !!d) throw invalid({ [o ? 'destination_place_id' : 'origin_place_id']: 'Give both From and To, or leave both empty' });
+  if (!o) { if (merged.route_id) out.route_id = null; return; }
+  const lane = await ensureLane(db, actor, o, d, { transit_days: merged.transit_days ?? null, pod_days: merged.pod_days ?? null, distance_km: merged.distance_km ?? null, default_consignee: merged.default_consignee ?? null, approval_region: merged.approval_region ?? null, approval_location: merged.approval_location ?? null }, can(actor, 'route.write'));
+  await audit(db, actor, { entityType: 'route', entityId: lane.id, action: 'lane_details_via_rate', scope: {}, detail: { rate_line: merged.line_ref ?? null } });
+  out.route_id = lane.id;
 }
 
 async function entityRules(db: Db, actor: Actor, def: MasterDef, merged: Row, existing?: Row): Promise<FieldErrors> {
@@ -110,8 +150,9 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
       const c = (await db.query('select status from clients where id=$1', [values.client_id])).rows[0];
       if (c?.status === 'archived') throw invalid({ client_id: 'Client is archived' });
     }
-    Object.assign(errors, await entityRules(db, actor, def, values));
+    Object.assign(errors, await entityRules(db, actor, def, values), await resolveLookups(db, def, values));
     if (Object.keys(errors).length) throw invalid(errors);
+    if (def.entity === 'rate_line') await resolveLane(db, actor, values, values);
 
     const cols = Object.keys(values);
     const legacy = raw.legacy_id ? String(raw.legacy_id) : null;
@@ -155,7 +196,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     Object.assign(errors, def.validate?.(merged, { editing: true }) ?? {});
     if (Object.keys(errors).length) throw invalid(errors);
     Object.assign(errors, await checkRefs(db, def, values, existing));
-    Object.assign(errors, await entityRules(db, actor, def, merged, existing));
+    Object.assign(errors, await entityRules(db, actor, def, merged, existing), await resolveLookups(db, def, values, existing));
     if (def.entity === 'rate_line' && !isAdmin(actor) && new Date(existing.activation_at) <= new Date()) { // issued trips keep their own stored quote
       for (const k of Object.keys(values)) {
         if (FROZEN_AFTER_ACTIVATION_EXCEPT.has(k)) continue;
@@ -163,6 +204,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
       }
     }
     if (Object.keys(errors).length) throw invalid(errors);
+    if (def.entity === 'rate_line') await resolveLane(db, actor, merged, values);
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const k of Object.keys(values)) if (changed(existing[k], values[k])) changes[k] = { from: existing[k] ?? null, to: values[k] };

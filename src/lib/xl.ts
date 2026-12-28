@@ -10,7 +10,7 @@ export const safeText = (v: unknown): string => { const s = String(v ?? ''); ret
 export async function buildWorkbook(title: string, asOf: string, sheets: Sheet[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const info = wb.addWorksheet('Info');
-  info.addRows([['Report', safeText(title)], ['As-of date (IST)', asOf], ['Source', 'Transit Desk (synthetic data); amounts in rupees, derived from integer paise'], ['Note', 'Identifiers are stored as text; money is before GST unless stated']]);
+  info.addRows([['Report', safeText(title)], ['As-of date (IST)', asOf], ['Source', 'TripPe (synthetic data); amounts in rupees, derived from integer paise'], ['Note', 'Identifiers are stored as text; money is before GST unless stated']]);
   for (const s of sheets) {
     const ws = wb.addWorksheet(s.name.slice(0, 31));
     ws.columns = s.columns.map((c) => ({ header: c.header, key: c.key, width: Math.max(12, c.header.length + 2) }));

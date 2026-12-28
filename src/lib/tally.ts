@@ -85,7 +85,7 @@ export async function listTallyExports(db: Db, actor: Actor) {
       (select count(*)::int from tally_export_entries e where e.export_id=t.id and e.outcome='accepted') accepted, (select count(*)::int from tally_export_entries e where e.export_id=t.id and e.outcome='rejected') rejected
     from tally_exports t left join employees ce on ce.id=t.cancelled_by order by t.generated_at desc`)).rows;
 }
-/** The status Transit Desk can actually verify. A downloaded file is "exported"; only a recorded test-company result says anything about Tally accepting it. */
+/** The status TripPe can actually verify. A downloaded file is "exported"; only a recorded test-company result says anything about Tally accepting it. */
 export function tallyStatusLabel(e: { status: string; downloads: number; accepted: number; rejected: number; voucher_count: number }): { label: string; tone: 'good' | 'warn' | 'bad' | 'due' } {
   if (e.status === 'cancelled') return { label: 'Cancelled', tone: 'bad' };
   if (e.accepted || e.rejected) return { label: `Tally result recorded: ${e.accepted} accepted, ${e.rejected} rejected`, tone: e.rejected ? 'warn' : 'good' };

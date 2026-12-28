@@ -3,8 +3,9 @@ import type { Ability } from '../access';
 import { isValidDate, istLocalToUtc, utcToIstParts } from '../time';
 import { rupeesToPaise, paiseToRupees } from '../money';
 import type { FieldErrors } from '../errors';
+import { STATES } from './standard-lists';
 
-export type FieldType = 'text' | 'longtext' | 'int' | 'pct' | 'decimal' | 'money' | 'date' | 'datetime' | 'bool' | 'enum' | 'ref' | 'idlist' | 'group';
+export type FieldType = 'text' | 'longtext' | 'int' | 'pct' | 'decimal' | 'money' | 'date' | 'datetime' | 'bool' | 'enum' | 'lookup' | 'ref' | 'idlist' | 'group';
 
 export interface Field {
   key: string;                // DB column and input key
@@ -13,6 +14,7 @@ export interface Field {
   required?: boolean;
   options?: { value: string; label: string }[]; // enum
   refEntity?: string;         // ref
+  lookupEntity?: string;      // lookup: stored as the list entry's name (spelled as in the list), picked from a managed list
   group?: { key: string; label: string }[];     // group sub-keys (value validated against groupOptions)
   groupOptions?: { value: string; label: string }[];
   groupKind?: 'enum' | 'bool';
@@ -79,28 +81,28 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the route or default.' },
       { key: 'gst_pct', label: 'GST treatment (%)', type: 'pct', hidden: true, import: false, help: 'Blank = default 18%. Set only by Finance, on the client page.' },
       { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
-      { key: 'vendor_cost_mode', label: 'Vendor cost method', type: 'enum', required: true, options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }] },
-      { key: 'vendor_share_pct', label: 'Vendor share of revenue (%)', type: 'pct' },
+      { key: 'revenue_mode', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
+        help: 'Contract rate: the price comes from this client\u2019s rate rows. Adhoc rate: the executive types the client price on each requisition.' },
+      { key: 'vendor_cost_mode', label: 'Vendor cost method (retired)', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }], hidden: true, import: false },
+      { key: 'vendor_share_pct', label: 'Vendor share of revenue (%)', type: 'pct', hidden: true, import: false },
       { key: 'charge_rules', label: 'Client charge rules', type: 'group', group: CHARGES, groupKind: 'enum', groupOptions: [{ value: 'no', label: 'No' }, { value: 'record_only', label: 'Record only' }, { value: 'add_to_revenue', label: 'Add to revenue' }] },
       { key: 'mandatory_fields', label: 'Required trip fields', type: 'group', group: MANDATORY, groupKind: 'bool' },
     ],
-    validate: (v) => {
-      const e: FieldErrors = {};
-      if (v.vendor_cost_mode === 'percent_of_revenue' && (v.vendor_share_pct === null || v.vendor_share_pct === undefined)) e.vendor_share_pct = 'Required when the vendor cost method is Percent of revenue';
-      if (v.vendor_cost_mode !== 'percent_of_revenue' && v.vendor_share_pct != null) e.vendor_share_pct = 'Only applies to the Percent of revenue method';
-      return e;
-    },
   },
   place: {
     entity: 'place', table: 'places', label: 'Place', plural: 'Places', writeAbility: 'place.write', nameField: 'name', importable: true,
     fields: [
       { key: 'name', label: 'Place name', type: 'text', required: true, maxLen: 120, list: true },
-      { key: 'state', label: 'State', type: 'text', required: true, maxLen: 80, list: true },
+      { key: 'state', label: 'State', type: 'enum', required: true, options: STATES.map((s) => ({ value: s, label: s })), list: true },
       { key: 'allowed_as', label: 'Allowed on LRs as', type: 'enum', required: true, options: o('origin', 'destination', 'both'), list: true },
     ],
   },
+  truck_type: {
+    entity: 'truck_type', table: 'truck_types', label: 'Truck type', plural: 'Truck types', writeAbility: 'vehicle.write', nameField: 'name', importable: true,
+    fields: [{ key: 'name', label: 'Truck type', type: 'text', required: true, maxLen: 80, list: true }],
+  },
   route: {
-    entity: 'route', table: 'routes', label: 'Route', plural: 'Routes', writeAbility: 'route.write', nameField: 'name', importable: true,
+    entity: 'route', table: 'routes', label: 'Route', plural: 'Routes', writeAbility: 'route.write', nameField: 'name', importable: false,
     fields: [
       { key: 'name', label: 'Route name / code', type: 'text', required: true, maxLen: 120, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', required: true, list: true },
@@ -133,6 +135,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'trade_name', label: 'Trade name', type: 'text', maxLen: 200 },
       { key: 'gst_billing', label: 'Vendor issues GST bills', type: 'bool' },
       { key: 'gst_effective_from', label: 'GST applicable from (IST)', type: 'datetime' },
+      { key: 'supply_type', label: 'Vehicles this vendor supplies', type: 'enum', options: [{ value: 'fixed', label: 'Fixed vehicles only' }, { value: 'adhoc', label: 'Ad hoc vehicles only' }, { value: 'both', label: 'Both' }], list: true, help: 'A fixed vehicle is on a contract rate with this vendor; an ad hoc vehicle is hired trip by trip with the cost typed on the requisition.' },
       { key: 'tds_pct', label: 'TDS rate in your records (%)', type: 'pct' },
       { key: 'placement_status', label: 'Placement approval', type: 'enum', options: o('pending', 'approved', 'suspended'), list: true, hidden: true, import: false },
       { key: 'kyc_status', label: 'KYC status', type: 'enum', options: o('pending', 'verified', 'rejected'), hidden: true, import: false },
@@ -173,7 +176,7 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [
       { key: 'number', label: 'Vehicle number', type: 'text', required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
       { key: 'primary_vendor_id', label: 'Primary vendor', type: 'ref', refEntity: 'vendor', required: true, list: true },
-      { key: 'vehicle_type', label: 'Truck type', type: 'text', maxLen: 80 },
+      { key: 'vehicle_type', label: 'Truck type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Masters, Truck types.' },
       { key: 'rated_tonnes', label: 'Rated capacity (tonnes)', type: 'decimal' },
       { key: 'insurance_valid_to', label: 'Insurance valid up to', type: 'date', required: true, list: true },
       { key: 'permit_valid_to', label: 'Permit valid up to', type: 'date', required: true },
@@ -181,7 +184,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'allocated_by_other', label: 'Vehicle allocated by other vendor', type: 'bool' },
       { key: 'allocating_vendor_id', label: 'Allocating vendor', type: 'ref', refEntity: 'vendor' },
       { key: 'default_driver_id', label: 'Default driver', type: 'ref', refEntity: 'driver' },
-      { key: 'fixed_vehicle', label: 'Fixed vehicle', type: 'bool' },
+      { key: 'fixed_vehicle', label: 'Fixed vehicle (on a contract rate; otherwise ad hoc)', type: 'bool', list: true },
     ],
     validate: (v) => {
       const e: FieldErrors = {};
@@ -206,7 +209,15 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'line_ref', label: 'Rate line reference', type: 'text', required: true, maxLen: 80, list: true, readOnlyOnEdit: true },
       { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120 },
       { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
-      { key: 'route_id', label: 'Route', type: 'ref', refEntity: 'route', list: true },
+      { key: 'origin_place_id', label: 'From (origin)', type: 'ref', refEntity: 'place', list: true, help: 'Leave From and To empty for a rate that applies on any lane.' },
+      { key: 'destination_place_id', label: 'To (destination)', type: 'ref', refEntity: 'place', list: true },
+      { key: 'route_id', label: 'Lane (kept automatically)', type: 'ref', refEntity: 'route', hidden: true, import: false },
+      { key: 'transit_days', label: 'Delivery days (TAT) on this lane', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate on this From → To.' },
+      { key: 'pod_days', label: 'POD turnaround (days) on this lane', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
+      { key: 'distance_km', label: 'Standard distance (km)', type: 'decimal' },
+      { key: 'default_consignee', label: 'Default consignee on this lane', type: 'text', maxLen: 200 },
+      { key: 'approval_region', label: 'Approval region of this lane', type: 'text', maxLen: 80 },
+      { key: 'approval_location', label: 'Dispatch location for approvals', type: 'text', maxLen: 80 },
       { key: 'vehicle_id', label: 'Dedicated vehicle', type: 'ref', refEntity: 'vehicle' },
       { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
       { key: 'business_model', label: 'Business model', type: 'enum', required: true, options: [{ value: 'monthly_rental', label: 'Monthly rental' }, { value: 'flexible_per_tonne', label: 'Flexible per tonne' }, { value: 'fixed_term', label: 'Fixed-term deployment' }], list: true },
@@ -241,7 +252,7 @@ export const MASTERS: Record<string, MasterDef> = {
   },
 };
 
-export const IMPORT_ORDER = ['client', 'place', 'vendor', 'route', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
+export const IMPORT_ORDER = ['client', 'place', 'truck_type', 'vendor', 'route', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
 export const ENTITY_ALIASES: Record<string, string> = Object.fromEntries(Object.values(MASTERS).map((m) => [m.table, m.entity]));
 export const masterDef = (e: string): MasterDef => { const d = MASTERS[e]; if (!d) throw new Error(`unknown master ${e}`); return d; };
 
@@ -287,7 +298,7 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
       continue;
     }
     switch (f.type) {
-      case 'text': case 'longtext': {
+      case 'text': case 'longtext': case 'lookup': {
         const s = String(v);
         if (typeof raw[f.key] === 'number') { errors[f.key] = 'Enter as text (a numeric value may have lost leading zeros)'; break; }
         if (f.maxLen && s.length > f.maxLen) errors[f.key] = `At most ${f.maxLen} characters`;

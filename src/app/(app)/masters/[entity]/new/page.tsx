@@ -10,9 +10,9 @@ import { saveMaster } from '@/app/actions';
 export default async function NewMaster({ params, searchParams }: { params: Promise<{ entity: string }>; searchParams: Promise<Record<string, string>> }) {
   const { entity } = await params; const sp = await searchParams;
   const def = MASTERS[entity];
-  if (!def || entity === 'vendor_bank') notFound();
+  if (!def || entity === 'vendor_bank' || entity === 'route') notFound();
   const d = await run(async (db, actor) => {
-    let values: Record<string, any> = { credit_start: 'invoice_submission', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' };
+    let values: Record<string, any> = { credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate' };
     if (entity === 'rate_line') {
       values = { business_model: 'fixed_term' };
       if (sp.client) values.client_id = sp.client;

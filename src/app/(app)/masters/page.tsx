@@ -9,10 +9,10 @@ import { PageHead, Panel, Pill } from '@/components/ui';
 const GROUPS: { title: string; sub: string; items: { entity: string; needs: string; flag?: { filter: string; label: string } }[] }[] = [
   { title: 'Indent entry', sub: 'What a requisition needs before an Operations Executive can start it. The Indent Requisition remains the start of daily operations.', items: [
     { entity: 'client', needs: 'Billing, credit days, POD format, default advance, charge policy, required trip fields' }, { entity: 'place', needs: 'State and origin/destination direction' },
-    { entity: 'route', needs: 'Approved places, delivery TAT, POD days' }, { entity: 'rate_line', needs: 'A client; route/vehicle/vendor scope; trip dates; approval by a second person', flag: { filter: 'rate_pending', label: 'awaiting approval' } }] },
+    { entity: 'rate_line', needs: 'Lives on each client: from/to, vehicle/vendor scope, trip dates; approval by a second person', flag: { filter: 'rate_pending', label: 'awaiting approval' } }] },
   { title: 'Placement and advances', sub: 'What must be true of a vendor, vehicle, driver and pump before a trip is placed and an advance paid.', items: [
     { entity: 'vendor', needs: 'Supplier code, GST, KYC, placement approval; bank details by Finance', flag: { filter: 'placement_pending', label: 'awaiting placement approval' } },
-    { entity: 'vehicle', needs: 'Primary vendor, documents with valid dates', flag: { filter: 'docs_expiring', label: 'documents expiring' } }, { entity: 'driver', needs: 'Vendor where assigned' }, { entity: 'petrol_pump', needs: 'Dated discount per litre' }] },
+    { entity: 'vehicle', needs: 'Primary vendor, documents with valid dates', flag: { filter: 'docs_expiring', label: 'documents expiring' } }, { entity: 'truck_type', needs: 'The list vehicles pick their truck type from' }, { entity: 'driver', needs: 'Vendor where assigned' }, { entity: 'petrol_pump', needs: 'Dated discount per litre' }] },
 ];
 export default async function MastersHome() {
   const d = await run(async (db, a) => {

@@ -33,7 +33,7 @@ export function SideNav({ sections }: { sections: NavSection[] }) {
   const found = term ? sections.flatMap((s) => s.items).filter((i, n, all) => i.label.toLowerCase().includes(term) && all.findIndex((x) => x.href === i.href) === n) : [];
   return (
     <nav ref={root} className="side" aria-label="Main" data-open={menu}>
-      <div className="sidehead"><h1>Transit Desk</h1><button type="button" className="menu-toggle secondary sm" aria-expanded={menu} aria-controls="sidebody" onClick={() => setMenu((o) => !o)}>{menu ? 'Close menu' : 'Menu'}</button></div>
+      <div className="sidehead"><h1>TripPe</h1><button type="button" className="menu-toggle secondary sm" aria-expanded={menu} aria-controls="sidebody" onClick={() => setMenu((o) => !o)}>{menu ? 'Close menu' : 'Menu'}</button></div>
       <div id="sidebody" className="sidebody">
         <form className="navfind" onSubmit={(e) => { e.preventDefault(); if (found[0]) router.push(found[0].href); }}><Icon name="search" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a page" aria-label="Find a page" /></form>
         {term ? <div className="found">{found.length ? found.map((i) => <Link key={i.href} href={i.href}>{i.label}</Link>) : <p>No page matches.</p>}</div> : <>

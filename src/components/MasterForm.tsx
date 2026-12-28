@@ -33,6 +33,10 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
           if (f.type === 'bool') input = <input id={id} type="checkbox" name={f.key} defaultChecked={!!v} disabled={dis} />;
           else if (f.type === 'enum') input = (
             <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis}>{!f.required && <option value="">—</option>}{f.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>);
+          else if (f.type === 'lookup') input = (
+            <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis}><option value="">{f.required ? 'Select…' : '—'}</option>
+              {v && !(refOptions[f.lookupEntity!] ?? []).some((o) => o.name === v) && <option value={v}>{v} (not on the list)</option>}
+              {(refOptions[f.lookupEntity!] ?? []).map((o) => <option key={o.id} value={o.name}>{o.name}</option>)}</select>);
           else if (f.type === 'ref') input = (
             <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis}><option value="">{f.required ? 'Select…' : '—'}</option>
               {(refOptions[f.refEntity!] ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>);

@@ -9,12 +9,12 @@ import { actors, settings } from './settlement-helpers';
 const H = HISTORY.daily_trips.cols.map((c) => c.h);
 const row = (o: Record<string, string>) => H.map((h) => o[h] ?? '');
 const file = (rows: Record<string, string>[]) => Buffer.from([H, ...rows.map(row)].map((r) => r.join(',')).join('\n'));
-const GOOD = (n: string, o: Record<string, string> = {}) => ({ hard_lr_ref: `DLY-${n}-${Date.now()}`, trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', route_name: 'R1', consignee: `Site ${n}`, tonnes: '10', category: 'cement', ...o });
+const GOOD = (n: string, o: Record<string, string> = {}) => ({ hard_lr_ref: `DLY-${n}-${Date.now()}`, trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: `Site ${n}`, tonnes: '10', category: 'cement', ...o });
 
 describe('daily trip import', () => {
   it('the template lists every column; only people who can create trips may use it', async () => {
     expect((await historyTemplate('daily_trips', 'csv')).bytes.toString().trim().split(',')).toEqual(H);
-    expect(H).toEqual(expect.arrayContaining(['hard_lr_ref', 'client_name', 'vehicle_no', 'route_name', 'eway_bill', 'charge_loading']));
+    expect(H).toEqual(expect.arrayContaining(['hard_lr_ref', 'client_name', 'vehicle_no', 'from_place', 'to_place', 'eway_bill', 'charge_loading']));
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       await expectAppError(previewAny(db, a.ines, { master: 'daily_trips', filename: 'd.csv', bytes: file([GOOD('x')]) }), 'forbidden');
@@ -29,7 +29,7 @@ describe('daily trip import', () => {
       const bad = file([
         GOOD('1', { hard_lr_ref: dup }), GOOD('2', { hard_lr_ref: dup.toLowerCase(), consignee: 'Other site' }),   // same hard-copy LR twice in the file
         GOOD('3', { hard_lr_ref: FIX.hardLr.lrA }),                                                              // already used by an existing trip
-        GOOD('4', { client_name: 'Nobody Ltd', vehicle_no: 'ZZ99', route_name: 'Nope' }),                        // unknown masters
+        GOOD('4', { client_name: 'Nobody Ltd', vehicle_no: 'ZZ99', from_place: 'Nope' }),                        // unknown masters
         GOOD('5', { tonnes: '0', trip_date: '2027-13-40', category: 'gravel' }),                                  // bad formats
         GOOD('6', { consignee: '=HYPERLINK("x")' }),                                                             // formula injection
         GOOD('7', { goods_description: 'Bags', goods_gross_kg: '10', goods_net_kg: '20' }),                      // net above gross

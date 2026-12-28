@@ -18,9 +18,10 @@ export async function refNames(db: Db, def: MasterDef, rows: Record<string, any>
 export async function refOptions(db: Db, def: MasterDef): Promise<Record<string, { id: string; name: string }[]>> {
   const out: Record<string, { id: string; name: string }[]> = {};
   for (const f of def.fields) {
-    if (f.type !== 'ref' || !f.refEntity || out[f.refEntity]) continue;
-    const t = masterDef(f.refEntity);
-    out[f.refEntity] = (await db.query(`select id, ${t.nameField}::text as name from ${t.table} where status='active' order by 2 limit 500`)).rows;
+    const ent = f.type === 'lookup' ? f.lookupEntity : f.type === 'ref' ? f.refEntity : undefined;
+    if (!ent || out[ent]) continue;
+    const t = masterDef(ent);
+    out[ent] = (await db.query(`select id, ${t.nameField}::text as name from ${t.table} where status='active' order by 2 limit 500`)).rows;
   }
   return out;
 }

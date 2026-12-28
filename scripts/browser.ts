@@ -61,7 +61,7 @@ const money = (s: string) => Number(s.replace(/[^\d.]/g, ''));
 async function newTrip(omar: Page, hard: string, over: Record<string, string> = {}, submit = true) {
   await go(omar, '/trips/new');
   const { trip_date = '2027-01-29', ...sel } = over;
-  const v = { client_id: FIX.client.buildco, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, ...sel };
+  const v = { client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, ...sel };
   for (const [k, val] of Object.entries(v)) await omar.locator(`select[name=${k}]`).selectOption(val);
   await omar.locator('[name=extra\\.consignee_address]').waitFor(); // client-driven fields appear after the client is chosen
   const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
@@ -336,8 +336,8 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
   const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
   const { id, lr } = await issued(`B-P4-${U()}`, { trip_date: day(-3) });
   const ines = await as('ines'), finch = await as('finch'), asha = await as('asha'), omar = await as('omar');
-  await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
-  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
+  await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
   await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   const q = `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`;
@@ -366,8 +366,8 @@ journey('Whole chain, one record: advance returned → same-LR re-confirmation �
   const { id, lr } = await issued(`B-CHAIN-${U()}`, { trip_date: day(-3) });
   const omar = await as('omar'), hari = await as('hari'), finch = await as('finch'), casey = await as('casey'), ines = await as('ines'), north = await as('north');
   const fin = async () => { await go(finch, `/trips/${id}`); return body(finch); };
-  const asha = await as('asha'); await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
-  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
+  const asha = await as('asha'); await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
   // 1. the advance is requested, then Finance returns it: Trip Approval reopens on the same record and the LR stays
   await requestAdvance(id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', cash_trf: '3200', fastag: '1000' });
   await go(finch, `/trips/${id}`); await act(finch, 'Return', { reason: 'Beneficiary needs correcting' });
@@ -535,8 +535,8 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
   const { id, lr } = await issued(`B-P4C-${U()}`, { trip_date: day(-3) });
   const ines = await as('ines'), finch = await as('finch'), casey = await as('casey'), asha = await as('asha'), omar = await as('omar');
-  await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
-  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
+  await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
   await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   await go(ines, `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`); assert((await body(ines)).includes(lr), 'LR missing from the preview');
@@ -617,7 +617,7 @@ journey('CSV import: old trips (bad file blocked, good file committed, replay sa
 journey('Daily trip CSV: bad file blocked with row errors, good file becomes drafts, re-upload caught, Invoicing cannot import', async () => {
   const omar = await as('omar'); await go(omar, '/imports');
   const cols = HISTORY.daily_trips.cols.map((c) => c.h); const line = (o: Record<string, string>) => cols.map((c) => o[c] ?? '').join(',');
-  const tag = `DLYB${Date.now()}`; const base = { trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', route_name: 'R1', tonnes: '10' };
+  const tag = `DLYB${Date.now()}`; const base = { trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', from_place: 'Delhi', to_place: 'Jaipur', tonnes: '10' };
   const up = async (name: string, rows: string[]) => {
     await omar.locator('select[name=master]').selectOption('daily_trips');
     await Promise.all([omar.waitForResponse((r) => r.request().method() === 'POST'), omar.locator('input[name=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from([cols.join(','), ...rows].join('\n')) })]);
@@ -694,12 +694,13 @@ journey('Login: email code signs in, a wrong code is refused, sign-out ends the 
 
 journey('Settings: sections open from the index, an edit saves and sticks, a bad value is refused, Finance cannot open it', async () => {
   const asha = await as('asha'); await go(asha, '/admin/settings');
-  await asha.getByRole('link', { name: 'Billing', exact: true }).click(); assert(/#billing$/.test(asha.url()), 'index link did not jump');
+  await asha.getByRole('link', { name: 'Billing', exact: true }).click(); await asha.waitForURL(/tab=billing/); assert(await asha.locator('[name=invoice_prefix]').count() === 1 && await asha.locator('[name=lr_prefix]').count() === 0, 'Billing tab did not replace the LR section');
   const pod = asha.locator('form:has([name=default_pod_days])');
   await pod.locator('[name=default_pod_days]').fill('9'); await pod.getByRole('button', { name: 'Save POD and invoice defaults' }).click();
   await pod.locator('.err').first().waitFor(); assert(/0 to 7/.test((await pod.locator('.err').allInnerTexts()).join(' ')), 'a POD window above 7 days was not refused');
   await pod.locator('[name=default_pod_days]').fill('6'); await pod.getByRole('button', { name: 'Save POD and invoice defaults' }).click(); await pod.locator('.ok-inline').waitFor();
-  await go(asha, '/admin/settings'); assert(await asha.locator('[name=default_pod_days]').inputValue() === '6', 'saved value did not stick');
+  await go(asha, '/admin/settings?tab=billing'); assert(await asha.locator('[name=default_pod_days]').inputValue() === '6', 'saved value did not stick');
+  await go(asha, '/admin/settings?tab=history'); assert(/Default POD days: .* → 6 days/.test(await body(asha)), 'change log does not show the POD change in words');
   const finch = await as('finch'); await go(finch, '/admin/settings'); assert(!/Change history/.test(await body(finch)), 'Finance can open Settings');
 });
 
@@ -834,6 +835,35 @@ journey('Already-settled LR opens its own settlement; a role without settlement 
   return r.lr_no;
 });
 
+journey('Access control: Finance Executive preset, a role preset and one person editable, reporting links editable after saving, all Administrator-only', async () => {
+  const asha = await as('asha'); const ines = await as('ines'); const finch = await as('finch');
+  const box = (p: Page, label: string) => p.getByLabel(label, { exact: true });
+  await go(asha, '/admin/access/roles?role=finance_executive');
+  assert(await box(asha, 'Prepare a bank payment batch').isChecked() && !(await box(asha, 'Approve a bank payment batch').isChecked()) && !(await box(asha, 'Record vendor payments and verify GST').isChecked()), 'the Finance Executive preset is not "prepare and record, never approve or pay"');
+  const pid = `/admin/access/${FIX.emp.ines}`;
+  try {
+    await go(ines, '/bank'); assert(!(await ines.locator('main table').count()), 'Invoicing saw Bank Payment before it was granted');
+    await go(asha, pid); assert(await asha.locator('#access').isVisible(), 'the person page has no access section');
+    await box(asha, 'See bank payment batches').check(); await asha.locator('#access').getByRole('button', { name: 'Save access', exact: true }).click(); await asha.locator('#access .ok-inline').waitFor();
+    assert(/extra for this person/.test(await asha.locator('#access').innerText()), 'the exception is not marked as extra');
+    await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); assert(await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count() > 0, 'the granted permission did not reach the person\u2019s menu');
+    await asha.locator('#access').getByRole('button', { name: /Back to the job type/ }).click(); await asha.waitForFunction(() => !/extra for this person/.test(document.querySelector('#access')?.textContent ?? ''));
+    await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); assert(await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count() === 0, 'the reset did not take the permission away');
+    // reporting links stay editable after the person is saved
+    await go(asha, `/admin/access/${FIX.emp.omar}`); const rt = asha.locator('#reports-to'); const opt = rt.locator('select[name=manager_id] option', { hasText: 'Manager North' }).first();
+    await rt.locator('select[name=manager_id]').selectOption(await opt.getAttribute('value') as string); await rt.getByRole('button', { name: 'Add', exact: true }).click();
+    await asha.waitForFunction(() => /Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
+    await go(asha, '/admin/access/managers'); assert(/Manager North/.test(await asha.locator('ul.tree').innerText()), 'the reporting tree does not show the link');
+    await go(asha, `/admin/access/${FIX.emp.omar}`); await asha.locator('#reports-to ul').getByRole('button', { name: 'Remove' }).first().click();
+    await asha.waitForFunction(() => !/Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
+  } finally {
+    await go(asha, pid); const reset = asha.locator('#access').getByRole('button', { name: /Back to the job type/ }); if (await reset.count()) await reset.click();
+  }
+  // nobody else sees any of it
+  for (const path of ['/admin/access', '/admin/access/roles', '/admin/access/managers', pid]) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/could not be found/i.test(t) && !/People & access|What this person can do/.test(t), `${path} was shown to Finance`); }
+  assert(await finch.getByRole('link', { name: 'Employee', exact: true }).count() === 0, 'Finance sees the Employee link');
+});
+
 journey('Admin and Masters: every card counts the rows it opens; six roles, desktop and 390 px; no sideways scroll', async () => {
   const bad: string[] = []; let compared = 0;
   const cardsOf = (p: Page) => p.evaluate(() => [...document.querySelectorAll('main a.workcard')].map((a) => ({ n: Number(a.querySelector('strong')?.textContent), label: a.querySelectorAll('span')[0]?.textContent?.replace(/none yet/, '').trim() ?? '', href: a.getAttribute('href')! })).filter((c) => Number.isFinite(c.n)));
@@ -858,7 +888,7 @@ journey('Gate 1: Admin adds an employee with role, client scope and reporting ma
   const asha = await as('asha'); const tag = `gate1${Date.now()}`; const email = `${tag}@example.test`;
   await go(asha, '/admin/access/new');
   await asha.locator('[name=full_name]').fill(`Test ${tag}`); await asha.locator('[name=work_email]').fill(email); await asha.locator('[name=role]').selectOption('operations_executive');
-  const mgr = asha.locator('[name=reporting_manager_id]'); const mgrLabel = (await mgr.locator('option').nth(1).innerText()).trim(); await mgr.selectOption({ index: 1 });
+  const mgr = asha.locator('[name=reporting_manager_id]'); const mgrLabel = (await mgr.locator('option').nth(1).innerText()).trim().replace(/\s*\([^)]*\)$/, ''); await mgr.selectOption({ index: 1 });
   await asha.locator('details.fsec summary', { hasText: 'Advanced' }).click(); await asha.locator('[name=assigned_client_ids]').first().check();
   await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\/admin\/access\/[0-9a-f-]{36}\?saved=1/);
   const personUrl = asha.url(); assert(!/Username and password/.test(await body(asha)), 'Admin is offered a password for staff although password sign-in is off');
@@ -870,8 +900,9 @@ journey('Gate 1: Admin adds an employee with role, client scope and reporting ma
     assert(await pg.locator('#username').count() === 0 && !/Sign in with Google/.test(await pg.locator('main').innerText()), 'password or Google sign-in is offered although switched off');
     assert(await pg.getByRole('button', { name: 'Email me a code' }).isVisible(), 'email code is not the lead sign-in');
     // Google only identifies the person: an unknown Google account gets the pop-up, an added one lands on the code screen.
-    await pg.goto('/sign-in?google=invalid'); await pg.getByRole('alertdialog', { name: 'Invalid credentials' }).waitFor(); await pg.getByRole('button', { name: 'OK' }).click();
-    assert(await pg.getByRole('alertdialog').count() === 0, 'the invalid-credentials pop-up did not close');
+    await pg.goto('/sign-in?google=invalid'); await pg.getByRole('heading', { name: 'Invalid credentials' }).waitFor(); await pg.getByRole('link', { name: 'Back to sign in' }).click();
+    await pg.getByRole('button', { name: 'Email me a code' }).waitFor();
+    await pg.goto('/sign-in?google=error'); await pg.getByRole('link', { name: 'Back to sign in' }).waitFor();
     await pg.goto(`/sign-in?otp=${encodeURIComponent(email)}`); await pg.locator('#code').waitFor(); assert(/Google confirmed this email/.test(await pg.locator('main').innerText()), 'the code screen did not follow Google');
     await pg.goto('/sign-in');
     // an address nobody added: the same reply, and no mail

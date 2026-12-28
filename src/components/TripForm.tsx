@@ -2,12 +2,12 @@
 import { useActionState, useEffect, useState } from 'react';
 import type { FormState } from '@/lib/server';
 
-interface Opt { id: string; name: string; extra?: string }
+interface Opt { id: string; name: string; extra?: string; fixed?: boolean }
 export interface TripFormProps {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
   initial: Record<string, any>; editId?: string;
-  options: { clients: Opt[]; vehicles: Opt[]; routes: (Opt & { origin: string; destination: string })[]; places: Opt[]; drivers: Opt[] };
-  clientRules: Record<string, { mandatory: string[]; charges: Record<string, string> }>;
+  options: { clients: Opt[]; vehicles: Opt[]; places: Opt[]; drivers: Opt[] };
+  clientRules: Record<string, { mandatory: string[]; charges: Record<string, string>; adhoc?: boolean }>;
   labels: { mandatory: Record<string, string>; charges: Record<string, string> };
   canMissing: boolean;
 }
@@ -18,29 +18,29 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   const [ver, setVer] = useState(0);
   const v: Record<string, any> = state && !state.ok && state.values ? state.values : initial;
   const [clientId, setClientId] = useState<string>(v.client_id ?? '');
-  const [routeId, setRouteId] = useState<string>(v.route_id ?? '');
   const [missing, setMissing] = useState(false);
-  useEffect(() => { if (state && !state.ok && state.values) { setVer((x) => x + 1); setClientId(state.values.client_id ?? ''); setRouteId(state.values.route_id ?? ''); } }, [state]);
+  const [vehId, setVehId] = useState<string>(v.vehicle_id ?? ''); const [rev, setRev] = useState<string>(v.manual_revenue ?? ''); const [cost, setCost] = useState<string>(v.manual_vendor_cost ?? '');
+  useEffect(() => { if (state && !state.ok && state.values) { setVer((x) => x + 1); setClientId(state.values.client_id ?? ''); setVehId(state.values.vehicle_id ?? ''); setRev(state.values.manual_revenue ?? ''); setCost(state.values.manual_vendor_cost ?? ''); } }, [state]);
   const err = (k: string) => state?.errors?.[k] ? <span className="err" role="alert" id={`e-${k}`}>{state.errors[k]}</span> : null;
   const d = (k: string) => v[k] ?? '';
   const rules = clientRules[clientId];
-  const route = options.routes.find((r) => r.id === routeId);
+  const veh = options.vehicles.find((o) => o.id === vehId);
+  const rN = Number(rev), cN = Number(cost);
+  const margin = rules?.adhoc && !veh?.fixed && rN > 0 && cost !== '' && cN >= 0 ? (rN > cN ? <p className="ok-inline" role="status">Margin ₹{(rN - cN).toFixed(2)} ({((rN - cN) * 100 / rN).toFixed(1)}%)</p> : <p className="blocker" role="status">Revenue is not higher than the vendor cost. This goes to the Administrator for approval.</p>) : null;
   const field = (k: string, label: string, props: any = {}) => (<label className="f">{label}<input name={k} defaultValue={d(k)} aria-invalid={!!state?.errors?.[k]} aria-describedby={state?.errors?.[k] ? `e-${k}` : undefined} {...props} />{err(k)}</label>);
   const select = (k: string, label: string, items: Opt[], extra: any = {}) => (<label className="f">{label}<select name={k} defaultValue={d(k)} aria-invalid={!!state?.errors?.[k]} {...extra}><option value="">Select…</option>{items.map((o) => <option key={o.id} value={o.id}>{o.name}{o.extra ? ` — ${o.extra}` : ''}</option>)}</select>{err(k)}</label>);
   return (
     <form action={formAction} aria-busy={pending} key={ver}>
       {editId && <input type="hidden" name="_id" value={editId} />}
       {state?.message && !state.ok && <div className="err" role="alert">{state.message}</div>}
-      <fieldset className="card"><legend>1 · Client and route</legend>
+      <fieldset className="card"><legend>1 · Client, from and to</legend>
         <div className="grid2">
           <label className="f">Client<select name="client_id" value={clientId} onChange={(e) => setClientId(e.target.value)} aria-invalid={!!state?.errors?.client_id}><option value="">Select…</option>{options.clients.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>{err('client_id')}</label>
-          <label className="f">Route<select name="route_id" value={routeId} onChange={(e) => setRouteId(e.target.value)} aria-invalid={!!state?.errors?.route_id}><option value="">Select…</option>{options.routes.map((o) => <option key={o.id} value={o.id}>{o.name} ({o.origin} → {o.destination})</option>)}</select>{err('route_id')}</label>
           {select('origin_place_id', 'Origin', options.places)}{select('destination_place_id', 'Destination', options.places)}
         </div>
-        {route && <p className="muted">Route {route.name} runs {route.origin} → {route.destination}. Origin and destination must match it.</p>}
       </fieldset>
       <fieldset className="card"><legend>2 · Vehicle and driver</legend>
-        <div className="grid2">{select('vehicle_id', 'Vehicle', options.vehicles)}{select('driver_id', rules?.mandatory.includes('driver') ? 'Driver (required for this client)' : 'Driver', options.drivers)}</div>
+        <div className="grid2">{select('vehicle_id', 'Vehicle', options.vehicles.map((o) => ({ ...o, extra: `${o.extra ?? ''}${o.extra ? ' · ' : ''}${o.fixed ? 'fixed' : 'ad hoc'}` })), { onChange: (e: any) => setVehId(e.target.value) })}{select('driver_id', rules?.mandatory.includes('driver') ? 'Driver (required for this client)' : 'Driver', options.drivers)}</div>
       </fieldset>
       <fieldset className="card"><legend>3 · Consignment</legend>
         <div className="grid2">
@@ -61,7 +61,9 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       <fieldset className="card"><legend>5 · Charges and vendor cost</legend>
         <p className="muted">Only charges this client allows can be added. “Record only” charges are kept but never billed.</p>
         <div className="grid2">{Object.entries(rules?.charges ?? {}).filter(([, r]) => r !== 'no').map(([k, r]) => <label className="f" key={k}>{labels.charges[k]} ₹ <small>({r === 'add_to_revenue' ? 'billed' : 'record only'})</small><input name={`charges.${k}`} inputMode="decimal" defaultValue={d(`charges.${k}`)} />{err(`charges.${k}`)}</label>)}
-          {field('manual_vendor_cost', 'Manual vendor cost ₹ (only for clients on manual cost)', { inputMode: 'decimal' })}</div>
+          {rules?.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal', onChange: (e: any) => setRev(e.target.value) })}
+          {!veh?.fixed && field('manual_vendor_cost', 'Vendor cost ₹ (ad hoc vehicle: you key this in)', { inputMode: 'decimal', onChange: (e: any) => setCost(e.target.value) })}</div>
+        {margin}
         {clientId && Object.values(rules?.charges ?? {}).every((r) => r === 'no') && <p className="muted">This client has no billable charges enabled.</p>}
       </fieldset>
       {canMissing && <fieldset className="card"><legend>Missing trip</legend>

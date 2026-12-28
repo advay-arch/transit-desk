@@ -243,3 +243,6 @@ Handoff: `docs/handoff/revamp-slice-6.md`.
 | Fresh install, upgrade from 001-020, clean environment | `scripts/clean-rehearsal.sh`, `clean-env-check.ts`, `migrate.ts --up-to` | `docs/evidence/slice7/onboarding-*.json` |
 Handoff: `docs/handoff/revamp-slice-7.md`.
 
+
+## Access control revamp (D-ACC-1, D-ACC-2)
+Migration 025; `src/lib/access.ts` (`can` reads overrides), `src/lib/access-admin.ts`, `src/lib/ability-catalogue.ts`, `src/app/actions-access.ts`; screens `/admin/access/roles` (presets), `/admin/access/[id]` (Reports to, What this person can do), `/admin/access/managers` (tree). Tests: `tests/access-control.test.ts`, browser journey "Access control".

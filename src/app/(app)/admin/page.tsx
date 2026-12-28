@@ -9,7 +9,7 @@ import { PageHead, Panel, Pill } from '@/components/ui';
 // Setup steps in load order. `n` is the count of active records; a step is done when it has at least one.
 const SETUP: [string, string, string][] = [
   ['Add staff beyond the first Administrator', `select greatest(count(*)-1,0) n from employees`, '/admin/access/new'],
-  ['Clients', `select count(*) n from clients where status='active'`, '/masters/client/new'], ['Places', `select count(*) n from places where status='active'`, '/masters/place/new'], ['Routes', `select count(*) n from routes where status='active'`, '/masters/route/new'],
+  ['Clients', `select count(*) n from clients where status='active'`, '/masters/client/new'], ['Places', `select count(*) n from places where status='active'`, '/masters/place/new'],
   ['Vendors', `select count(*) n from vendors where status='active'`, '/masters/vendor/new'], ['Vehicles', `select count(*) n from vehicles where status='active'`, '/masters/vehicle/new'], ['Drivers', `select count(*) n from drivers where status='active'`, '/masters/driver/new'],
   ['Petrol pumps', `select count(*) n from petrol_pumps where status='active'`, '/masters/petrol_pump/new'], ['Approved client rates', `select count(*) n from rate_lines where approval_status='approved' and status='active'`, '/masters/rate_line'],
 ];

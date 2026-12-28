@@ -1,11 +1,12 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import type { Db } from './db';
-import { type Actor, can, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner } from './access';
+import { type Actor, can, loadActor, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner } from './access';
 import { AppError, conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { windowSql, TRIP_UNRESOLVED, type HistoryWindow } from './retention';
 import { CHARGES, MANDATORY } from './masters/registry';
 import { preLoadingCheck, effectiveBillingVendorId, type Issue } from './eligibility';
+import { ensureLane } from './lanes';
 import { buildQuote, type Quote } from './pricing';
 import { effectiveSettings } from './workflow';
 import { isValidDate, istDate, fyOf } from './time';
@@ -67,7 +68,7 @@ export function cleanTripInput(raw: TripInput): { v: Row; e: Record<string, stri
   const str = (k: string) => String(raw[k] ?? '').trim();
   const hard = str('hard_lr_ref');
   if (!hard) e.hard_lr_ref = 'Enter the hard-copy LR reference'; else if (hard.length > 40 || /[\r\n]/.test(hard)) e.hard_lr_ref = 'Use up to 40 characters on one line'; else v.hard_lr_ref = hard;
-  for (const k of ['client_id', 'vehicle_id', 'route_id', 'origin_place_id', 'destination_place_id']) { if (!str(k)) e[k] = 'Select a value'; else v[k] = str(k); }
+  for (const k of ['client_id', 'vehicle_id', 'origin_place_id', 'destination_place_id']) { if (!str(k)) e[k] = 'Select a value'; else v[k] = str(k); }
   v.driver_id = str('driver_id') || null;
   const d = str('trip_date'); if (!isValidDate(d)) e.trip_date = 'Enter a valid trip date'; else v.trip_date = d;
   const c = str('consignee'); if (!c) e.consignee = 'Enter the consignee'; else if (c.length > 200) e.consignee = 'Use up to 200 characters'; else v.consignee = c;
@@ -92,6 +93,7 @@ export function cleanTripInput(raw: TripInput): { v: Row; e: Record<string, stri
   for (const c of CHARGES) { const s = String(raw.charges?.[c.key] ?? raw[`charges.${c.key}`] ?? '').trim(); if (!s) continue; const p = rupeesToPaise(s); if (p === null) e[`charges.${c.key}`] = 'Enter rupees (up to 2 decimals)'; else if (p > 0n) charges[c.key] = p.toString(); }
   v.charges = charges;
   const m = str('manual_vendor_cost'); if (m) { const p = rupeesToPaise(m); if (p === null) e.manual_vendor_cost = 'Enter rupees (up to 2 decimals)'; else v.manual_vendor_cost_paise = p.toString(); } else v.manual_vendor_cost_paise = null;
+  const mr = str('manual_revenue'); if (mr) { const p = rupeesToPaise(mr); if (p === null || p === 0n) e.manual_revenue = 'Enter rupees above zero (up to 2 decimals)'; else v.manual_revenue_paise = p.toString(); } else v.manual_revenue_paise = null;
   return { v, e };
 }
 
@@ -140,7 +142,6 @@ async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date) {
   const client = (await db.query('select * from clients where id=$1', [t.client_id])).rows[0];
   if (!client || client.status !== 'active') e.client_id = 'Select an active client';
   const route = (await db.query('select * from routes where id=$1', [t.route_id])).rows[0];
-  if (route && (route.origin_place_id !== t.origin_place_id || route.destination_place_id !== t.destination_place_id)) { e.route_id = 'The route does not run between the chosen origin and destination'; }
   for (const k of ['origin_place_id', 'destination_place_id']) { const p = (await db.query('select status from places where id=$1', [t[k]])).rows[0]; if (!p || p.status !== 'active') e[k] = 'Select an active place'; }
   const veh = (await db.query('select status from vehicles where id=$1', [t.vehicle_id])).rows[0]; if (!veh) e.vehicle_id = 'Select a vehicle';
   if (client) for (const m of MANDATORY) {
@@ -161,7 +162,10 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
   const vehicle = (await db.query('select * from vehicles where id=$1', [v.vehicle_id])).rows[0];
   if (!vehicle) throw invalid({ vehicle_id: 'Vehicle not found' });
   if (!opts.id) { await pumpRateGate(db, new Date()); await assertNoPodHold(db, actor); } // Q5: no new trip until every daily pump rate is approved; then the POD revenue hold
+  const sup = (await db.query('select name, supply_type from vendors where id=$1', [vehicle.primary_vendor_id])).rows[0];
+  if (sup && sup.supply_type && sup.supply_type !== 'both' && (sup.supply_type === 'fixed') !== !!vehicle.fixed_vehicle) throw invalid({ vehicle_id: `${sup.name} supplies ${sup.supply_type === 'fixed' ? 'fixed' : 'ad hoc'} vehicles only, but this vehicle is ${vehicle.fixed_vehicle ? 'fixed' : 'ad hoc'}` });
   const billing = effectiveBillingVendorId(vehicle);
+  v.route_id = (await ensureLane(db, actor, v.origin_place_id, v.destination_place_id)).id; // the lane behind origin → destination; no Route to pick
   const cols: Row = { ...v, primary_vendor_id: vehicle.primary_vendor_id, allocating_vendor_id: vehicle.allocated_by_other ? vehicle.allocating_vendor_id : null, billing_vendor_id: billing };
   await db.query('savepoint save_trip');
   try {
@@ -174,9 +178,9 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
       return out;
     }
     const r = await db.query(
-      `insert into trips (id, org_id, hard_lr_ref, client_id, vehicle_id, driver_id, route_id, origin_place_id, destination_place_id, trip_date, consignee, tonnes, category, goods, extra, charges, manual_vendor_cost_paise, primary_vendor_id, allocating_vendor_id, billing_vendor_id, created_by)
-       values (coalesce($21::uuid, gen_random_uuid()),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) returning *`,
-      [actor.orgId, cols.hard_lr_ref, cols.client_id, cols.vehicle_id, cols.driver_id, cols.route_id, cols.origin_place_id, cols.destination_place_id, cols.trip_date, cols.consignee, cols.tonnes, cols.category, JSON.stringify(cols.goods), JSON.stringify(cols.extra), JSON.stringify(cols.charges), cols.manual_vendor_cost_paise, cols.primary_vendor_id, cols.allocating_vendor_id, cols.billing_vendor_id, actor.employeeId, opts.fixedId ?? null]);
+      `insert into trips (id, org_id, hard_lr_ref, client_id, vehicle_id, driver_id, route_id, origin_place_id, destination_place_id, trip_date, consignee, tonnes, category, goods, extra, charges, manual_vendor_cost_paise, primary_vendor_id, allocating_vendor_id, billing_vendor_id, created_by, manual_revenue_paise)
+       values (coalesce($21::uuid, gen_random_uuid()),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$22) returning *`,
+      [actor.orgId, cols.hard_lr_ref, cols.client_id, cols.vehicle_id, cols.driver_id, cols.route_id, cols.origin_place_id, cols.destination_place_id, cols.trip_date, cols.consignee, cols.tonnes, cols.category, JSON.stringify(cols.goods), JSON.stringify(cols.extra), JSON.stringify(cols.charges), cols.manual_vendor_cost_paise, cols.primary_vendor_id, cols.allocating_vendor_id, cols.billing_vendor_id, actor.employeeId, opts.fixedId ?? null, cols.manual_revenue_paise]);
     await ev(db, actor, r.rows[0].id, 'created', null, 'draft');
     await audit(db, actor, { entityType: 'trip', entityId: r.rows[0].id, action: 'create', scope: { clientId: v.client_id } });
     return r.rows[0];
@@ -201,7 +205,11 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
   if (notOwner(actor, t.created_by)) throw forbidden('Only the executive who created this requisition can submit it');
   await validateForSubmit(db, actor, t, now);
   if (t.missing_reason) return transition(db, actor, t, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, t.missing_reason); // a returned missing trip stays on its own path
-  const route = await reviewRoute(db, actor, managerId);
+  // Form-level money check: a fixed vehicle below the minimum margin cannot go forward; an ad hoc trip whose revenue is not above its cost goes straight to the Administrator.
+  const q = await buildQuote(db, actor, t);
+  const hard = q.blockers.filter((b) => ['fixed_min_margin', 'revenue_missing', 'vendor_cost_missing'].includes(b.code));
+  if (hard.length) throw invalid({ manual_revenue: hard.map((b) => b.message).join(' ') });
+  const route = q.needsAdmin ? { review_manager_id: null, review_level: 'administrator' } : await reviewRoute(db, actor, managerId);
   return transition(db, actor, t, 'requisition_submitted', 'requisition_submitted', { requisition_submitted_by: actor.employeeId, ...route }, null, route);
 }
 
@@ -221,7 +229,7 @@ async function reviewRoute(db: Db, actor: Actor, managerId?: string | null): Pro
 function assignedReviewer(actor: Actor, t: Row) {
   if (actor.role === 'administrator') return;
   if (actor.role === 'operations_head' && t.review_level !== 'administrator') return;
-  if (actor.role === 'operations_manager' && t.review_level === 'manager' && t.review_manager_id === actor.employeeId) return;
+  if (can(actor, 'trip.review') && t.review_level === 'manager' && t.review_manager_id === actor.employeeId) return;
   throw forbidden(`This trip is routed to ${t.review_level === 'manager' ? 'its reporting manager' : t.review_level === 'operations_head' ? 'the Operations Head' : 'the Administrator'}, not to your role`);
 }
 /** Escalation: manager -> Operations Head -> Administrator. The creator or the current reviewer can escalate a stuck review. */
@@ -460,10 +468,16 @@ export { AppError };
 export async function setReportingManager(db: Db, actor: Actor, employeeId: string, managerId: string, add: boolean): Promise<void> {
   requireAbility(actor, 'employee.manage');
   if (employeeId === managerId) throw invalid({ manager_id: 'A person cannot report to themselves' });
-  const m = (await db.query(`select 1 from employees e join lateral (select role, status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) a on true where e.id=$1 and a.role='operations_manager' and a.status='active'`, [managerId])).rowCount;
-  if (add && !m) throw invalid({ manager_id: 'Choose an active Operations Manager' });
-  if (add) await db.query('insert into reporting_managers (org_id, employee_id, manager_id, created_by) values ($1,$2,$3,$4) on conflict (employee_id, manager_id) do nothing', [actor.orgId, employeeId, managerId, actor.employeeId]);
-  else await db.query('delete from reporting_managers where employee_id=$1 and manager_id=$2', [employeeId, managerId]);
+  if (add) {
+    // A reporting manager reviews requisitions, so they must be an active person who may review trips (give the permission first if not).
+    const m = await loadActor(db, managerId).catch(() => null);
+    if (!m || m.status !== 'active') throw invalid({ manager_id: 'Choose an active person' });
+    if (!can(m, 'trip.review')) throw invalid({ manager_id: 'This person cannot review trips yet. Give them "Review a requisition and approve a trip" under their access first' });
+    // No loops: the new manager must not already report (directly or further up) to this person.
+    const loop = (await db.query(`with recursive up as (select manager_id from reporting_managers where employee_id=$1 union select r.manager_id from reporting_managers r join up on r.employee_id=up.manager_id) select 1 from up where manager_id=$2`, [managerId, employeeId])).rowCount;
+    if (loop) throw invalid({ manager_id: 'That would make a loop: this person already sits above them' });
+    await db.query('insert into reporting_managers (org_id, employee_id, manager_id, created_by) values ($1,$2,$3,$4) on conflict (employee_id, manager_id) do nothing', [actor.orgId, employeeId, managerId, actor.employeeId]);
+  } else await db.query('delete from reporting_managers where employee_id=$1 and manager_id=$2', [employeeId, managerId]);
   await audit(db, actor, { entityType: 'reporting_manager', entityId: employeeId, action: add ? 'add' : 'remove', detail: { managerId } });
 }
 export async function listReportingManagers(db: Db) {

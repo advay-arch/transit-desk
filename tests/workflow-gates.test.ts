@@ -139,7 +139,7 @@ describe('the Rs 1,00,000 POD revenue hold', () => {
       await lrWith(db, POD_HOLD_LIMIT_PAISE + 1n - base, 'csv'); // total is now Rs 1,00,000.01
       expect(await held(db)).toBe(true);
       const H = HISTORY.daily_trips.cols.map((c) => c.h);
-      const csv = (n: string) => Buffer.from([H, H.map((h) => ({ hard_lr_ref: `DLYH-${n}-${Date.now()}`, trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', route_name: 'R1', consignee: `Hold site ${n}`, tonnes: '10', eway_bill: '123456789012', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', consignee_address: '9 Synthetic Site Rd' } as Record<string, string>)[h] ?? '')].map((r) => r.join(',')).join('\n'));
+      const csv = (n: string) => Buffer.from([H, H.map((h) => ({ hard_lr_ref: `DLYH-${n}-${Date.now()}`, trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: `Hold site ${n}`, tonnes: '10', eway_bill: '123456789012', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', consignee_address: '9 Synthetic Site Rd' } as Record<string, string>)[h] ?? '')].map((r) => r.join(',')).join('\n'));
       const trips0 = (await db.query('select count(*)::int n from trips')).rows[0].n;
       await expectAppError(previewAny(db, a.omar, { master: 'daily_trips', filename: 'h.csv', bytes: csv('1') }), 'conflict', /New trips are on hold/);
       // a different invoice does not lift it: only the required POD does

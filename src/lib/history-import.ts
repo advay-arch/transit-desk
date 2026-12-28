@@ -34,7 +34,7 @@ export const HISTORY = {
     cols: [
       { h: 'hard_lr_ref', req: true, note: 'Hard-copy LR reference; must be new' }, { h: 'trip_date', req: true, note: 'YYYY-MM-DD' },
       { h: 'client_name', req: true, note: 'Exact name of an active client in your scope' }, { h: 'vehicle_no', req: true, note: 'Exact vehicle number from the Vehicle Master' },
-      { h: 'route_name', req: true, note: 'Exact route name; sets origin and destination' }, { h: 'consignee', req: true, note: 'Consignee name' }, { h: 'tonnes', req: true, note: 'Above 0, up to 3 decimals' },
+      { h: 'from_place', req: true, note: 'Exact place name of the origin' }, { h: 'to_place', req: true, note: 'Exact place name of the destination' }, { h: 'consignee', req: true, note: 'Consignee name' }, { h: 'tonnes', req: true, note: 'Above 0, up to 3 decimals' },
       { h: 'category', note: 'cement or non_cement' }, { h: 'driver_name', note: 'Exact driver name from the Driver Master' },
       { h: 'goods_description', note: 'One goods line' }, { h: 'goods_packages', note: 'Packages' }, { h: 'goods_gross_kg', note: 'Gross kg' }, { h: 'goods_net_kg', note: 'Net kg, not above gross' },
       ...EXTRA_COLS.map((k) => ({ h: k, note: 'Optional trip detail' })),
@@ -205,12 +205,12 @@ export async function listHistoricTrips(db: Db, actor: Actor, q: string) {
 async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: string[], seen: Map<string, number>, n: number) {
   const ref = async (entity: string, col: string, val?: string) => { if (!val) return null; const r = await findUnique(db, entity, val); if (r.problem) { errors.push(`${col}: ${r.problem}`); return null; } return r.row!; };
   const client = await ref('client', 'client_name', raw.client_name); const vehicle = await ref('vehicle', 'vehicle_no', raw.vehicle_no);
-  const route = await ref('route', 'route_name', raw.route_name); const driver = await ref('driver', 'driver_name', raw.driver_name);
+  const from = await ref('place', 'from_place', raw.from_place); const to = await ref('place', 'to_place', raw.to_place); const driver = await ref('driver', 'driver_name', raw.driver_name);
   if (client && !clientInScope(actor, client.id)) errors.push('client_name: this client is outside your assigned scope');
   if (raw.trip_date && isValidDate(raw.trip_date) && raw.trip_date < '2000-01-01') errors.push('trip_date: enter the real trip date');
   const input: TripInput = {
-    hard_lr_ref: raw.hard_lr_ref, trip_date: raw.trip_date, client_id: client?.id, vehicle_id: vehicle?.id, driver_id: driver?.id, route_id: route?.id,
-    origin_place_id: route?.origin_place_id, destination_place_id: route?.destination_place_id, consignee: raw.consignee, tonnes: raw.tonnes, category: raw.category,
+    hard_lr_ref: raw.hard_lr_ref, trip_date: raw.trip_date, client_id: client?.id, vehicle_id: vehicle?.id, driver_id: driver?.id,
+    origin_place_id: from?.id, destination_place_id: to?.id, consignee: raw.consignee, tonnes: raw.tonnes, category: raw.category,
     goods: raw.goods_description || raw.goods_packages || raw.goods_gross_kg || raw.goods_net_kg ? [{ description: raw.goods_description, packages: raw.goods_packages, gross_kg: raw.goods_gross_kg, net_kg: raw.goods_net_kg }] : [],
     extra: Object.fromEntries(EXTRA_COLS.filter((k) => raw[k]).map((k) => [k, raw[k]])),
     charges: Object.fromEntries(CHARGES.filter((c) => raw[`charge_${c.key}`]).map((c) => [c.key, raw[`charge_${c.key}`]])),
@@ -222,6 +222,7 @@ async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: 
     if (seen.has(k)) errors.push(`hard_lr_ref: duplicate of row ${seen.get(k)} in this file`); else seen.set(k, n);
     if ((await db.query(`select 1 from trips where lower(hard_lr_ref)=$1 or lower(coalesce(lr_no,''))=$1 union all select 1 from historic_trips where lower(lr_no)=$1`, [k])).rowCount) errors.push(`hard_lr_ref: ${raw.hard_lr_ref} already exists on another trip`);
   }
+  const route = from && to ? (await db.query(`select id from routes where origin_place_id=$1 and destination_place_id=$2 and status='active' limit 1`, [from.id, to.id])).rows[0] : undefined; // no lane yet means no earlier trip on it
   if (vehicle && route && isValidDate(raw.trip_date ?? "") && raw.consignee) { // the same sheet re-uploaded with an edited LR reference
     const k = `${vehicle.id}|${raw.trip_date}|${route.id}|${raw.consignee.toLowerCase()}`;
     if (seen.has(k)) errors.push(`vehicle_no: same vehicle, date, route and consignee as row ${seen.get(k)}`); else seen.set(k, n);

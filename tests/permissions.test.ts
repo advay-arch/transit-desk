@@ -56,7 +56,7 @@ describe('ability matrix (baseline)', () => {
 });
 
 describe('write grants and denials through the real services', () => {
-  const client = { name: 'Perm Test Client', credit_days: '10', credit_start: 'invoice_submission', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' };
+  const client = { name: 'Perm Test Client', credit_days: '10', credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate' };
   it('Invoicing creates clients; Operations Head, Finance, Executive, Manager are denied', async () => {
     await as(FIX.emp.ines, (db, a) => createRecord(db, a, 'client', client));
     for (const e of [FIX.emp.hari, FIX.emp.finch, FIX.emp.omar, FIX.emp.north])
@@ -108,7 +108,7 @@ describe('client scope, org isolation, revocation and effective dates', () => {
       await expectAppError(getRecord(db, a, 'client', FIX.client.buildco), 'not_found');
       await expectAppError(updateRecord(db, a, 'client', FIX.client.buildco, { address: 'x' }), 'forbidden');
       await expectAppError(createRecord(db, a, 'rate_line', { line_ref: 'ZZ-1', client_id: FIX.client.buildco, business_model: 'fixed_term', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }), 'forbidden');
-      await expectAppError(createRecord(db, a, 'client', { name: 'New', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'manual' }), 'forbidden');
+      await expectAppError(createRecord(db, a, 'client', { name: 'New', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' }), 'forbidden');
       const rates = await listRecords(db, a, 'rate_line', { status: 'all' });
       expect(rates.rows.every((r) => r.client_id === FIX.client.clientB)).toBe(true);
     });
@@ -143,7 +143,7 @@ describe('client scope, org isolation, revocation and effective dates', () => {
       const ines = await loadActor(db, FIX.emp.ines);
       expect(ines.status).toBe('inactive');
       expect(can(ines, 'client.write')).toBe(false);
-      await expectAppError(createRecord(db, ines, 'client', { name: 'Late', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'manual' }), 'unauthenticated');
+      await expectAppError(createRecord(db, ines, 'client', { name: 'Late', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' }), 'unauthenticated');
     });
   });
   it('a future-dated deactivation does not apply early', async () => {

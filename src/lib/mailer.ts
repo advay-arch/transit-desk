@@ -50,7 +50,7 @@ export async function sendMail(cfg: MailConfig, m: { to: string; subject: string
 /** Sends the 6-digit sign-in code; same silent-failure contract as sendLink. */
 export async function sendCode(to: string, code: string): Promise<boolean> {
   try {
-    const msg = { to, subject: `Your Transit Desk code: ${code}`, text: `Your Transit Desk sign-in code is ${code}\n\nIt works once and expires in 15 minutes. Never share it. If you did not try to sign in, ignore this email.\n` };
+    const msg = { to, subject: `Your TripPe code: ${code}`, text: `Your TripPe sign-in code is ${code}\n\nIt works once and expires in 15 minutes. Never share it. If you did not try to sign in, ignore this email.\n` };
     if (mailMode() === 'test') { await outbox(msg); return true; }
     const cfg = mailConfig(); if (!cfg) return false;
     await sendMail(cfg, msg);
@@ -62,8 +62,8 @@ export async function sendCode(to: string, code: string): Promise<boolean> {
 export async function sendLink(to: string, kind: 'signin' | 'invite', link: string): Promise<boolean> {
   try {
     const cfg0 = mailMode() === 'test'; const cfg = cfg0 ? null : mailConfig(); if (!cfg && !cfg0) return false;
-    const msg = { to, subject: kind === 'invite' ? 'Your Transit Desk invitation' : 'Your Transit Desk sign-in link',
-      text: `${kind === 'invite' ? 'You have been invited to Transit Desk.' : 'Use this link to sign in to Transit Desk.'}\n\n${link}\n\nThe link works once and expires. If you did not expect this email, ignore it.\n` };
+    const msg = { to, subject: kind === 'invite' ? 'Your TripPe invitation' : 'Your TripPe sign-in link',
+      text: `${kind === 'invite' ? 'You have been invited to TripPe.' : 'Use this link to sign in to TripPe.'}\n\n${link}\n\nThe link works once and expires. If you did not expect this email, ignore it.\n` };
     if (cfg0) { await outbox(msg); return true; }
     await sendMail(cfg!, msg);
     return true;

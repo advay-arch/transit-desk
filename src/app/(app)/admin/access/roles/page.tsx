@@ -1,18 +1,26 @@
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { runOrDenied } from '@/lib/server';
-import { ABILITIES, ROLE_LABEL, requireAbility, type Role } from '@/lib/access';
+import { ROLE_LABEL, SELECTABLE_ROLES, requireAbility, type Role } from '@/lib/access';
+import { rolePreset } from '@/lib/access-admin';
 import { PageHead, Panel } from '@/components/ui';
 import { AccessTabs } from '@/components/AccessTabs';
+import { AbilityBoxes } from '@/components/AbilityBoxes';
+import { ActionForm } from '@/components/MasterForm';
+import { resetRolePresetAction, saveRolePresetAction } from '@/app/actions-access';
 
-const GROUPS: [string, RegExp][] = [['Masters', /^(master|client|vendor|rate|place|route|driver|vehicle|petrol_pump)\./], ['Trips, advances and POD', /^(trip|advance|pod|delivery|fuel|work|editrequest)/], ['Billing and collections', /^(invoice|collection|receipt|note|fy|adjustment|resolution)/], ['Settlement, bank and Tally', /^(settlement|bank|tally|gst)/], ['Reports and archive', /^(report|archive|history|overdue)/], ['Administration', /^(employee|workflow|import|admin)/]];
-const ROLES = Object.keys(ROLE_LABEL) as Role[];
-export default async function RolePermissions() {
-  const d = await runOrDenied(async (_db, a) => { requireAbility(a, 'employee.manage'); return true; });
+export default async function RolePresets({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const sp = await searchParams; const role = (SELECTABLE_ROLES.includes(sp.role as Role) ? sp.role : SELECTABLE_ROLES[0]) as Role;
+  const d = await runOrDenied(async (db, a) => { requireAbility(a, 'employee.manage'); return { preset: await rolePreset(db, role),
+    n: Number((await db.query(`select count(*)::int n from employees e join lateral (select role from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) a on true where a.role=$1`, [role])).rows[0].n) }; });
   if (!d) notFound();
-  const all = Object.keys(ABILITIES) as (keyof typeof ABILITIES)[]; const used = new Set<string>();
-  const groups = GROUPS.map(([t, re]) => ({ t, rows: all.filter((k) => re.test(k) && !used.has(k)) })); groups.forEach((g) => g.rows.forEach((k) => used.add(k)));
-  groups.push({ t: 'Other', rows: all.filter((k) => !used.has(k)) });
-  return (<><PageHead title="People & access" desc="What each role may do. The Administrator can do everything. Read-only: permissions are fixed in the system and change only with an approved release, so nobody can widen a role by editing a setting. Scope (assigned clients, manager scope) is set per person." /><AccessTabs current="roles" />
-    {groups.filter((g) => g.rows.length).map((g) => <Panel key={g.t} title={g.t}><div className="scrollx"><table><thead><tr><th>Ability</th>{ROLES.map((r) => <th key={r}>{ROLE_LABEL[r]}</th>)}</tr></thead><tbody>
-      {g.rows.map((k) => <tr key={k}><td><code>{k}</code></td>{ROLES.map((r) => <td key={r}>{r === 'administrator' || (ABILITIES[k] as readonly Role[]).includes(r) ? <span aria-label="allowed">✓</span> : <span className="muted" aria-label="not allowed">–</span>}</td>)}</tr>)}</tbody></table></div></Panel>)}</>);
+  return (<><PageHead title="People & access" desc="What each job type may do by default. Tick or untick, then save. It applies to everyone in that job type, except where you gave one person their own exceptions on their page." /><AccessTabs current="roles" />
+    <nav className="tabs" aria-label="Job type">{SELECTABLE_ROLES.map((r) => <Link key={r} href={`/admin/access/roles?role=${r}`} aria-current={r === role ? 'page' : undefined}>{ROLE_LABEL[r]}</Link>)}</nav>
+    <Panel title={`${ROLE_LABEL[role]} (${d.n} ${d.n === 1 ? 'person' : 'people'})`} sub="The Administrator always has every permission and is not listed here. Managing access can never be given to anyone else.">
+      <ActionForm action={saveRolePresetAction.bind(null, role)} label="Save this job type" primary className="form">
+        <AbilityBoxes checked={d.preset} />
+        <div className="field"><label htmlFor="reason">Reason (optional)</label><input id="reason" name="reason" /></div>
+      </ActionForm>
+      <ActionForm action={resetRolePresetAction.bind(null, role)} label="Go back to the built-in permissions" danger />
+    </Panel></>);
 }

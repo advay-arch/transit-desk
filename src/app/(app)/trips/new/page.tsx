@@ -19,8 +19,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     const t = id ? (await getTrip(db, a, id)).trip : null;
     return {
       clients, t,
-      vehicles: (await q(`select id, number name, vehicle_type extra from vehicles where status='active' order by number`)) as any[],
-      routes: (await q(`select r.id, r.name, o.name origin, d.name destination from routes r join places o on o.id=r.origin_place_id join places d on d.id=r.destination_place_id where r.status='active' order by r.name`)) as any[],
+      vehicles: (await q(`select id, number name, vehicle_type extra, fixed_vehicle fixed from vehicles where status='active' order by number`)) as any[],
       places: (await q(`select id, name, state extra from places where status='active' order by name`)) as any[],
       drivers: (await q(`select id, name from drivers where status='active' order by name`)) as any[],
       canMissing: true, actor: a, hold: id ? null : await podRevenueHold(db, a.orgId),
@@ -33,12 +32,13 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     (d.t.goods as any[]).forEach((g, i) => { for (const k of ['description', 'packages', 'gross_kg', 'net_kg']) initial[`goods.${i}.${k}`] = g[k]; });
     for (const [k, val] of Object.entries(d.t.extra ?? {})) initial[`extra.${k}`] = val;
     for (const [k, val] of Object.entries(d.t.charges ?? {})) initial[`charges.${k}`] = String(Number(val) / 100);
+    if (d.t.manual_revenue_paise) initial.manual_revenue = String(Number(d.t.manual_revenue_paise) / 100);
     if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
   }
-  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {} }]));
+  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {}, adhoc: c.revenue_mode === 'adhoc_rate' }]));
   return (<><PageHead title={d.t ? 'Edit requisition' : 'New requisition'} desc="Ask for a trip. Save a draft any time and finish later. When you submit, your manager reviews it; the trip number and LR are issued only after approval." />
     {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} You can still work on existing requisitions and trips.</div>}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}
-      options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name })), vehicles: d.vehicles, routes: d.routes, places: d.places, drivers: d.drivers }}
+      options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name })), vehicles: d.vehicles, places: d.places, drivers: d.drivers }}
       clientRules={clientRules} labels={{ mandatory: Object.fromEntries(MANDATORY.map((m) => [m.key, m.label])), charges: Object.fromEntries(CHARGES.map((c) => [c.key, c.label])) }} /></>);
 }

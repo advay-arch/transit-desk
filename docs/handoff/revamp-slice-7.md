@@ -136,7 +136,7 @@ Source copied without `node_modules`, `.next`, `.env*`, local databases, storage
 - Staging verification and owner sign-off remain pending.
 
 ## Addendum: navigation to the owner's index, Dashboard and Approvals
-- Sidebar now follows the owner's index: Home (Dashboard, Approvals), Operations, Finance, Settings (Masters, Reports, plus an "Also" group for Receipts, Import other data, Work allocation, Admin overview, Business settings, Old trips, Year archive). Titles match the menu labels.
+- Sidebar now follows the owner's index: Home (Dashboard, Approvals), Operations, Finance, Settings (Masters, Reports, plus an "Also" group for Receipts, Import other data, Work allocation, Admin overview, Settings, Old trips, Year archive). Titles match the menu labels.
 - Dashboard opens with "Where work stands": scoped counts in the order a trip moves, each linking to its list.
 - Test scripts (`e2e.sh`, `accept.sh`, `clean-rehearsal.sh`) now blank `SMTP_*` and `S3_ENDPOINT`: `.env.local` now carries real SMTP and storage settings, and an e2e run had tried the real SMTP server (refused, 535; nothing delivered).
 - After the Administrator overhaul (migration 024): lint and typecheck clean, 349 unit tests, smoke and 31 journeys pass once. Not repeated three times; clean-copy rehearsal and acceptance run not re-run on this tree.
@@ -151,3 +151,7 @@ Source copied without `node_modules`, `.next`, `.env*`, local databases, storage
 
 ## Owner confirmation: real OTP delivery
 The owner reports that a real emailed sign-in code arrived and worked on the deployed site (not observed by me; no mail was sent from this checkout). Gate 1 real-inbox delivery: **Passed, owner-confirmed**. Recorded separately from the test-adapter result. Staging verification of the rest (owner-check.md) and owner sign-off remain pending.
+
+## Addendum: access control revamp (Administrator only)
+Design `docs/superpowers/specs/2026-12-27-access-control-design.md`; decisions D-ACC-1, D-ACC-2. New migration **025_access_control.sql** (Finance Executive role, `role_abilities`, `employee_abilities`): **not yet applied to the hosted database**; the owner must apply it before deploying this build.
+Verified locally: lint and typecheck clean; 355/355 unit tests; smoke and 32/32 browser journeys (once, not three times); acceptance run passed; clean-environment rehearsal fresh and upgrade passed (26 migrations). Clean-copy rehearsal not re-run.

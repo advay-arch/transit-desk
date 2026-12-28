@@ -20,11 +20,13 @@ import { listAttachments } from '@/lib/files';
 import { can, isAdmin } from '@/lib/access';
 import { formatIst } from '@/lib/time';
 import { AppError } from '@/lib/errors';
+import { ClientRates } from '@/components/ClientRates';
+import { ratesForClient, selectRate } from '@/lib/rates';
 
 export default async function EditMaster({ params, searchParams }: { params: Promise<{ entity: string; id: string }>; searchParams: Promise<Record<string, string>> }) {
   const { entity, id } = await params; const sp = await searchParams;
   const def = MASTERS[entity];
-  if (!def || entity === 'vendor_bank') notFound();
+  if (!def || entity === 'vendor_bank' || entity === 'route') notFound();
   let d;
   try {
     d = await run(async (db, actor) => {
@@ -37,6 +39,13 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
         gst: entity === 'vendor' ? await gstHistory(db, actor, id) : [],
         discounts: entity === 'petrol_pump' ? await listPumpDiscounts(db, id) : [],
         canGst: can(actor, 'client.gst.set'), defaultGst: entity === 'client' ? (await effectiveSettings(db)).pod_invoicing.default_client_gst_pct : null, defaultPod: entity === 'route' ? (await effectiveSettings(db)).pod_invoicing.default_pod_days : null,
+        clientRates: entity === 'client' ? await (async () => {
+          const rates = await ratesForClient(db, actor, id, true);
+          const ids = [...new Set(rates.flatMap((r: any) => [r.origin_place_id, r.destination_place_id]).filter(Boolean))];
+          const places = Object.fromEntries((await db.query('select id, name from places where id = any($1::uuid[])', [ids])).rows.map((x: any) => [x.id, x.name]));
+          const today = istDate(new Date());
+          return { rates, places, today, current: await selectRate(db, actor, { clientId: id, tripDate: today }).catch(() => null), canWrite: can(actor, 'rate.write') };
+        })() : null,
         policies: entity === 'client' ? await listChargePolicies(db, id) : [],
         files: ['vendor', 'vehicle', 'client', 'rate_line'].includes(entity) ? await listAttachments(db, actor, entity, id) : [],
       };
@@ -57,11 +66,11 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
   return (<>
     <p><Link href={back}>← Back to list</Link></p>
     <h2>{title} {archived && <span className="badge bad">blocked</span>} {entity === 'vendor' && <span className={`badge ${row.placement_status === 'approved' ? 'good' : 'warn'}`}>placement: {row.placement_status}</span>}</h2>
-    <nav className="tabs" aria-label="On this page"><a href="#values">Current values</a>{['vendor', 'rate_line', 'client', 'petrol_pump'].includes(entity) && <a href="#approvals">Approvals and dated rules</a>}<a href="#history">History</a></nav>
+    <nav className="tabs" aria-label="On this page"><a href="#values">Current values</a>{entity === 'client' && <a href="#rates">Rates</a>}{['vendor', 'rate_line', 'client', 'petrol_pump'].includes(entity) && <a href="#approvals">Approvals and dated rules</a>}<a href="#history">History</a></nav>
     {todo.length > 0 && <div className="blocker" role="status"><strong>Before this is usable:</strong><ul>{todo.map((t) => <li key={t}>{t}</li>)}</ul></div>}
     {sp.saved && <div className="ok" role="status">Saved.</div>}{sp.uploaded && <div className="ok" role="status">File uploaded.</div>}{sp.error && <div className="err">{sp.error}</div>}
     {archived && <div className="card">This record is blocked and read-only. It stays visible for history but cannot be selected on new records. Unblock it to edit.</div>}
-    {entity === 'client' && <p><Link href={`/clients/${id}/rates`}>View / set client rates →</Link></p>}
+    {entity === 'client' && d.clientRates && <ClientRates clientId={id} archived={archived} {...d.clientRates} />}
     {entity === 'client' && <div className="card"><h3 style={{ marginTop: 0 }}>GST treatment</h3><p>{row.gst_pct !== null ? `${Number(row.gst_pct)}% (approved client-specific treatment)` : `${d.defaultGst ?? 'not set'}% (default treatment)`}. Each invoice keeps the treatment it was approved with.</p>
       {d.canGst ? <ActionForm action={clientGstAction.bind(null, id)} label="Save treatment"><input name="gst_pct" defaultValue={row.gst_pct ?? ''} placeholder="Blank = default" aria-label="GST percent" size={8} /><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm> : <p className="muted">Only Finance or Administrator can set a client-specific treatment.</p>}</div>}
     {entity === 'route' && (() => { const today = istDate(new Date()); const exp = row.transit_days !== null ? addDays(today, row.transit_days) : null; const pod = Math.min(7, row.pod_days ?? d.defaultPod ?? 7); return <div className="card"><h3 style={{ marginTop: 0 }}>Derived dates (forecast)</h3>
@@ -72,7 +81,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     {entity === 'rate_line' && !archived && d.allowed && <p><Link href={`/masters/rate_line/new?supersedes=${id}`}>Create a revision of this rate line →</Link> <span className="muted">(active lines are frozen; a revision preserves the old price)</span></p>}
     <span id="values" />
     <MasterForm def={publicDef(def)} values={toFormValues(def, row)} action={saveMaster.bind(null, entity, id)} refOptions={d.options} revision={row.revision} editing readOnly={!d.allowed || archived} />
-    {d.allowed && <div className="card">{archived
+    {d.allowed && <div className="card" id="remove">{archived
       ? <ActionForm action={archiveAction.bind(null, entity, id, false)} label="Unblock" />
       : <ActionForm action={archiveAction.bind(null, entity, id, true)} label="Block" danger><input name="reason" placeholder={d.admin ? 'Reason (optional)' : 'Reason (required)'} aria-label="Reason" /></ActionForm>}
       {d.admin && <ActionForm action={deleteRecordAction.bind(null, entity, id)} label="Delete permanently" danger><label className="chk"><input type="checkbox" required /> Yes, delete this</label></ActionForm>}</div>}

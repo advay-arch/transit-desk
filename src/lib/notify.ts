@@ -20,7 +20,7 @@ export async function notify(db: Db, orgId: string, ev: NotifyEvent) {
     [orgId, ev.roles, (ev.also ?? []).filter(Boolean)]);
   for (const p of r.rows) {
     await db.query(`insert into notifications (org_id, recipient_id, event_key, kind, title, body, link) values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`, [orgId, p.id, ev.key, ev.kind, ev.title, ev.body, ev.link ?? null]);
-    await db.query(`insert into email_queue (org_id, event_key, kind, to_email, subject, body, link) values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`, [orgId, ev.key, ev.kind, p.work_email, `Transit Desk: ${ev.title}`, ev.body, ev.link ?? null]);
+    await db.query(`insert into email_queue (org_id, event_key, kind, to_email, subject, body, link) values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`, [orgId, ev.key, ev.kind, p.work_email, `TripPe: ${ev.title}`, ev.body, ev.link ?? null]);
   }
 }
 

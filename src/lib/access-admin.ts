@@ -1,0 +1,72 @@
+import type { Db } from './db';
+import { ABILITIES, ROLES, loadActor, requireAbility, type Actor, type Role } from './access';
+import { CATALOGUE } from './ability-catalogue';
+import { audit } from './audit';
+import { invalid, notFound } from './errors';
+
+const KEYS = Object.keys(CATALOGUE);
+const isDefault = (role: Role, k: string) => (ABILITIES[k as keyof typeof ABILITIES] as readonly Role[]).includes(role);
+const known = (picked: string[]) => { const bad = picked.filter((k) => !(k in CATALOGUE)); if (bad.length) throw invalid({ ability: `Unknown permission: ${bad[0]}` }); return new Set(picked); };
+
+/** What a role gets: the built-in default, changed by the Administrator's preset edits. */
+export async function rolePreset(db: Db, role: Role): Promise<Record<string, boolean>> {
+  const ov = new Map((await db.query('select ability, allowed from role_abilities where role=$1', [role])).rows.map((r: any) => [r.ability, r.allowed as boolean]));
+  return Object.fromEntries(KEYS.map((k) => [k, ov.has(k) ? ov.get(k)! : isDefault(role, k)]));
+}
+/** A person's own exceptions to their role's preset. */
+export async function personExceptions(db: Db, employeeId: string): Promise<Record<string, boolean>> {
+  return Object.fromEntries((await db.query('select ability, allowed from employee_abilities where employee_id=$1', [employeeId])).rows.map((r: any) => [r.ability, r.allowed]));
+}
+
+export async function saveRolePreset(db: Db, actor: Actor, role: Role, picked: string[], reason?: string) {
+  requireAbility(actor, 'employee.manage');
+  if (!ROLES.includes(role) || role === 'administrator') throw invalid({ role: 'The Administrator always has every permission' });
+  const want = known(picked); const before = await rolePreset(db, role); const added: string[] = []; const removed: string[] = [];
+  for (const k of KEYS) {
+    const on = want.has(k); if (on === before[k]) continue; (on ? added : removed).push(k);
+    if (on === isDefault(role, k)) await db.query('delete from role_abilities where role=$1 and ability=$2', [role, k]);
+    else await db.query(`insert into role_abilities (org_id, role, ability, allowed, set_by) values ($1,$2,$3,$4,$5) on conflict (org_id, role, ability) do update set allowed=excluded.allowed, set_by=excluded.set_by, set_at=now()`, [actor.orgId, role, k, on, actor.employeeId]);
+  }
+  if (added.length || removed.length) await audit(db, actor, { entityType: 'role_preset', entityId: actor.orgId, action: 'change', reason, detail: { role, added, removed } });
+  return { added, removed };
+}
+export async function resetRolePreset(db: Db, actor: Actor, role: Role) {
+  requireAbility(actor, 'employee.manage');
+  await db.query('delete from role_abilities where role=$1', [role]);
+  await audit(db, actor, { entityType: 'role_preset', entityId: actor.orgId, action: 'reset', detail: { role } });
+}
+
+async function target(db: Db, id: string) {
+  const e = (await db.query('select id from employees where id=$1', [id])).rows[0]; if (!e) throw notFound();
+  return loadActor(db, id).catch(() => null);
+}
+/** Stores only what differs from the person's role preset, so "reset" is just clearing the list. */
+export async function savePersonAccess(db: Db, actor: Actor, employeeId: string, picked: string[], reason?: string) {
+  requireAbility(actor, 'employee.manage');
+  const t = await target(db, employeeId); if (!t) throw invalid({ role: 'This person has no access yet' });
+  if (t.role === 'administrator') throw invalid({ role: 'The Administrator always has every permission' });
+  const want = known(picked); const preset = await rolePreset(db, t.role); const before = await personExceptions(db, employeeId); const added: string[] = []; const removed: string[] = [];
+  for (const k of KEYS) {
+    const on = want.has(k); const now = k in before ? before[k] : preset[k]; if (on !== now) (on ? added : removed).push(k);
+    if (on === preset[k]) await db.query('delete from employee_abilities where employee_id=$1 and ability=$2', [employeeId, k]);
+    else await db.query(`insert into employee_abilities (org_id, employee_id, ability, allowed, reason, set_by) values ($1,$2,$3,$4,$5,$6) on conflict (employee_id, ability) do update set allowed=excluded.allowed, reason=excluded.reason, set_by=excluded.set_by, set_at=now()`, [actor.orgId, employeeId, k, on, reason ?? null, actor.employeeId]);
+  }
+  if (added.length || removed.length) await audit(db, actor, { entityType: 'employee_access', entityId: employeeId, action: 'abilities', reason, detail: { added, removed } });
+  return { added, removed };
+}
+export async function resetPersonAccess(db: Db, actor: Actor, employeeId: string) {
+  requireAbility(actor, 'employee.manage'); await target(db, employeeId);
+  await db.query('delete from employee_abilities where employee_id=$1', [employeeId]);
+  await audit(db, actor, { entityType: 'employee_access', entityId: employeeId, action: 'abilities_reset', detail: {} });
+}
+
+/** Who reports to whom, as a tree: people with no manager at the top. A person with several managers appears under each. */
+export async function reportingTree(db: Db) {
+  const people = (await db.query(`select e.id, e.full_name name, a.role from employees e left join lateral (select role, status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) a on true where a.status='active' order by e.full_name`)).rows as { id: string; name: string; role: Role }[];
+  const links = (await db.query('select employee_id, manager_id from reporting_managers')).rows as { employee_id: string; manager_id: string }[];
+  const kids = new Map<string, string[]>(); links.forEach((l) => kids.set(l.manager_id, [...(kids.get(l.manager_id) ?? []), l.employee_id]));
+  const hasManager = new Set(links.map((l) => l.employee_id)); const byId = new Map(people.map((p) => [p.id, p]));
+  type Node = { id: string; name: string; role: Role; reports: Node[] };
+  const build = (id: string, seen: string[]): Node => ({ ...byId.get(id)!, reports: (kids.get(id) ?? []).filter((k) => byId.has(k) && !seen.includes(k)).map((k) => build(k, [...seen, id])) });
+  return { roots: people.filter((p) => !hasManager.has(p.id)).map((p) => build(p.id, [])), people };
+}

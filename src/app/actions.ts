@@ -11,7 +11,7 @@ import { run, toState, type FormState } from '@/lib/server';
 import { MASTERS, masterDef } from '@/lib/masters/registry';
 import { titledColumns } from '@/lib/imports';
 import { formToRaw } from '@/lib/form';
-import { createRecord, deleteRecord, setArchived, updateRecord } from '@/lib/masters/service';
+import { createRecord, deleteRecord, loadStandardList, setArchived, updateRecord } from '@/lib/masters/service';
 import { saveBank, setKyc, setPlacement } from '@/lib/masters/vendor';
 import { approveRate } from '@/lib/rates';
 import { addChargePolicy, addPumpDiscount } from '@/lib/dated';
@@ -86,6 +86,12 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
     target = entity === 'client' && fd.get('then') === 'rates' ? `/clients/${row.id}/rates?new=1` : `/masters/${entity}/${row.id}?saved=1`;
   } catch (e) { return toState(e, formToRaw(def, fd)); } // echo input so a validation error never wipes what the user typed
   redirect(target);
+}
+
+export async function loadStandardAction(entity: string, _fd: FormData) {
+  const r = await run((db, a) => loadStandardList(db, a, entity));
+  revalidatePath(`/masters/${entity}`);
+  redirect(`/masters/${entity}?loaded=${r.added}&already=${r.skipped}`);
 }
 
 export async function archiveAction(entity: string, id: string, archive: boolean, _p: FormState, fd: FormData): Promise<FormState> {

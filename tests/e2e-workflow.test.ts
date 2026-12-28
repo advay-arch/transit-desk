@@ -39,7 +39,7 @@ async function actors(db: Db) {
   };
 }
 
-describe('end-to-end Transit Desk workflow continuity', () => {
+describe('end-to-end TripPe workflow continuity', () => {
   it('carries one trip record from indent requisition through rejection/return loops, LR, advance, POD & 3-day escalation, invoice, vendor payment, ledger posting and trip closure', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);

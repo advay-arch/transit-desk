@@ -13,7 +13,9 @@ export const DEFAULTS = {
   // cap_*: vendor cost as % of base freight above which only an Administrator exception lets the LR issue (blank = cap off). pump_rate_gate: all|off.
   advance_policy: { cement_pct: '70', non_cement_pct: '90', fixed_pct: '75', adhoc_pct: '75', trip_limit: '', cap_cement: '95', cap_non_cement: '95', cap_ad_hoc: '95', pump_rate_gate: 'all',
     // Phase 4A: GST % on a GST-billing vendor's invoice (blank = refuse to prepare), and days from approval to the settlement due date.
-    vendor_gst_pct: '', settlement_due_days: '7' },
+    vendor_gst_pct: '', settlement_due_days: '7',
+    // Minimum margin (% of revenue) a fixed vehicle must earn; below it the requisition cannot go forward. Administrator-only, like every setting.
+    min_margin_fixed_pct: '5' },
   pod_invoicing: { default_pod_days: null as number | null, default_client_gst_pct: null as string | null },
   // owner-gated treatments: absent means NOT enabled and the workflow refuses visibly
   p3_policy: { mixed_invoice_receipts: null as string | null },
@@ -43,6 +45,7 @@ function validate(group: SettingGroup, raw: Record<string, any>): { values: Reco
     for (const k of ['cap_cement', 'cap_non_cement', 'cap_ad_hoc']) if (raw[k] !== undefined) { if (String(raw[k]).trim() === '') v[k] = ''; else pct(k); }
     if (raw.trip_limit !== undefined) { const x = String(raw.trip_limit).trim(); if (x === '') v.trip_limit = ''; else if (rupeesToPaise(x) === null || rupeesToPaise(x)! <= 0n) e.trip_limit = 'Enter rupees above zero, or leave blank to send every advance to the Manager and Administrator'; else v.trip_limit = x; }
     if (raw.vendor_gst_pct !== undefined) { if (String(raw.vendor_gst_pct).trim() === '') v.vendor_gst_pct = ''; else pct('vendor_gst_pct'); }
+    if (raw.min_margin_fixed_pct !== undefined) pct('min_margin_fixed_pct');
     if (raw.settlement_due_days !== undefined) int('settlement_due_days', 0, 365);
     if (raw.pump_rate_gate !== undefined) { if (!['all', 'off'].includes(raw.pump_rate_gate)) e.pump_rate_gate = 'Choose all or off'; else v.pump_rate_gate = raw.pump_rate_gate; }
   }
@@ -82,7 +85,7 @@ export async function effectiveSettings(db: Db, at?: Date): Promise<EffectiveSet
 }
 
 export async function settingsHistory(db: Db) {
-  return (await db.query('select setting_group, seq, effective_from, values, reason, created_at from workflow_setting_revisions order by setting_group, seq desc')).rows;
+  return (await db.query('select r.setting_group, r.seq, r.effective_from, r.values, r.reason, r.created_at, e.full_name who from workflow_setting_revisions r left join employees e on e.id = r.changed_by order by r.setting_group, r.seq desc')).rows;
 }
 
 export type ContractType = 'cement' | 'non_cement' | 'fixed' | 'ad_hoc';

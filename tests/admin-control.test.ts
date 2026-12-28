@@ -9,7 +9,7 @@ import { approveRate } from '../src/lib/rates';
 import { loadActor } from '../src/lib/access';
 import { FIX, as, expectAppError } from './helpers';
 
-const client = { name: 'Admin Co', credit_days: '30', credit_start: 'invoice_date', pod_mode: 'soft', vendor_cost_mode: 'contract_rate' };
+const client = { name: 'Admin Co', credit_days: '30', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'contract_rate' };
 
 describe('Administrator has full control', () => {
   it('creates, edits, blocks and deletes a client; only the Administrator can delete', async () => {
@@ -59,7 +59,7 @@ describe('simpler import', () => {
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load(t.bytes as any);
     const ws = wb.worksheets[0]; const cols = titledColumns(MASTERS.client);
     expect(String(ws.getCell(1, 2).value)).toBe('Client name *');
-    const value: Record<string, string> = { name: 'Friendly Co', credit_days: '30', credit_start: 'Invoice date', pod_mode: 'Hard copy required', vendor_cost_mode: 'Contract rate' };
+    const value: Record<string, string> = { name: 'Friendly Co', credit_days: '30', credit_start: 'Invoice date', pod_mode: 'Hard copy required', revenue_mode: 'Contract rate' };
     cols.forEach((c, i) => { if (value[c.header]) ws.getCell(2, i + 1).value = value[c.header]; });
     const bytes = Buffer.from(await wb.xlsx.writeBuffer());
     await as(FIX.emp.asha, async (db, a) => {
