@@ -1,4 +1,4 @@
-import { canWrite } from '@/lib/masters/service';
+import { canImport } from '@/lib/masters/service';
 import { IMPORT_ORDER } from '@/lib/masters/registry';
 import { SideNav, type NavItem, type NavSection } from './SideNav';
 import { NotifyBell } from './NotifyBell';
@@ -12,7 +12,7 @@ export function Shell({ actor, name, unread, children }: { actor: Actor; name: s
   const fy = fyOf(istDate(new Date())); const y = Number(fy.slice(0, 4)); // "2026-27" -> 1 Apr 2026 to 31 Mar 2027
   const tripsFy = `/trips?from=${y}-04-01&to=${y + 1}-03-31`;
   const m = (e: string, label: string, extra?: Partial<NavItem>): NavItem[] => it(true, `/masters/${e}`, label).map((x) => ({ ...x, ...extra }));
-  const importAny = c('trip.create') || c('import.history') || IMPORT_ORDER.some((e) => canWrite(actor, e));
+  const importAny = c('trip.create') || c('import.history') || IMPORT_ORDER.some((e) => canImport(actor, e));
   // Order follows the work: request a trip, run it, advance it, bill the client, settle the vendor, pay.
   const sections: NavSection[] = [
     { title: 'Home', icon: 'check', items: [...it(true, '/time', 'Dashboard'), ...it(true, '/approvals', 'Approvals')] },
@@ -22,7 +22,7 @@ export function Shell({ actor, name, unread, children }: { actor: Actor; name: s
       ...it(admin, '/admin/access', 'Employee').map((x) => ({ ...x, head: 'Masters' })), ...m('client', 'Client', admin ? {} : { head: 'Masters' }), ...m('place', 'Place'), ...m('petrol_pump', 'Petrol Pump'), ...it(true, '/fuel', 'Diesel'), ...m('vendor', 'Vendor'), ...m('vehicle', 'Vehicle', { depth: 1 }), ...m('truck_type', 'Truck type', { depth: 1 }), ...m('driver', 'Driver', { depth: 1 }),
       ...it(c('tally.view'), '/tally', 'Tally Export').map((x) => ({ ...x, head: 'Reports' })), ...it(c('report.counts'), '/billing?view=pod', 'POD Pending'), ...it(c('report.money'), '/collections?view=overdue', 'Overdue Statement'), ...it(c('report.money'), '/reports', 'Trip Report'),
       // Pages the list above does not name but the work still needs.
-      ...it(c('receipt.record'), '/collections', 'Receipts').map((x) => ({ ...x, head: 'Also' })), ...it(importAny, '/imports', 'Import other data'), ...it(admin, '/admin', 'Admin overview', true), ...it(true, '/admin/work-allocation', 'Work allocation'), ...it(admin, '/admin/settings', 'Settings'), ...it(c('import.history'), '/history', 'Old trips'), ...it(c('archive.prepare'), '/archive', 'Year archive')] },
+      ...it(c('receipt.record'), '/collections', 'Receipts').map((x) => ({ ...x, head: 'Also' })), ...it(importAny, '/imports', 'Import other data'), ...it(admin, '/admin', 'Admin overview', true), ...it(true, '/admin/work-allocation', 'Work allocation'), ...it(admin, '/admin/access-control', 'Access Control Levels'), ...it(admin, '/admin/settings', 'Settings'), ...it(c('import.history'), '/history', 'Old trips'), ...it(c('archive.prepare'), '/archive', 'Year archive')] },
   ];
   return (
     <div className="shell">

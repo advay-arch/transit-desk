@@ -11,7 +11,7 @@ import { commitImport, previewImport, readTable, summarise, findUnique, DANGEROU
 import { postLedger } from './ledger';
 import { rupeesToPaise } from './money';
 import { isValidDate, istDate } from './time';
-import { CHARGES, IMPORT_ORDER, MASTERS } from './masters/registry';
+import { CHARGES, IMPORT_ORDER, MASTERS, addAbility } from './masters/registry';
 import { cleanTripInput, saveRequisition, type TripInput } from './trips';
 import { assertNoPodHold } from './podhold';
 
@@ -64,7 +64,7 @@ const titled = (kind: HistoryKind) => HISTORY[kind].cols.map((c) => ({ header: c
 export async function detectKind(actor: Actor, bytes: Buffer): Promise<string> {
   const t = await readTable(bytes);
   const candidates = [
-    ...IMPORT_ORDER.filter((e) => can(actor, MASTERS[e].writeAbility)).map((e) => ({ key: e, cols: titledColumns(MASTERS[e]) })),
+    ...IMPORT_ORDER.filter((e) => can(actor, MASTERS[e].writeAbility) || can(actor, addAbility(MASTERS[e]))).map((e) => ({ key: e, cols: titledColumns(MASTERS[e]) })),
     ...(Object.keys(HISTORY) as HistoryKind[]).filter((k) => can(actor, kindAbility(k))).map((k) => ({ key: k as string, cols: titled(k) })),
   ];
   let best: { key: string; score: number } | undefined, tie = false;

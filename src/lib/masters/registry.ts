@@ -1,5 +1,5 @@
 // Single source of truth for master fields: drives validation, forms, list columns, import templates and DB column checks.
-import type { Ability } from '../access';
+import { ABILITIES, type Ability } from '../access';
 import { isValidDate, istLocalToUtc, utcToIstParts } from '../time';
 import { rupeesToPaise, paiseToRupees } from '../money';
 import type { FieldErrors } from '../errors';
@@ -34,6 +34,8 @@ export interface MasterDef {
   label: string;
   plural: string;
   writeAbility: Ability;
+  /** Background record with no screen of its own. */
+  internal?: boolean;
   fields: Field[];
   nameField: string;          // natural key used by import references / display
   clientScoped?: 'self' | 'client_id';
@@ -78,7 +80,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'credit_start', label: 'Credit period starts from', type: 'enum', required: true, options: o('invoice_date', 'invoice_submission', 'customer_acceptance'),
         help: 'Kept for history only. The owner decision (P3-09) counts credit days from the date the client records the invoice, whatever is chosen here.' },
       { key: 'pod_mode', label: 'POD required for billing', type: 'enum', required: true, options: [{ value: 'soft', label: 'Soft accepted' }, { value: 'hard', label: 'Hard copy required' }], list: true },
-      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the route or default.' },
+      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the default.' },
       { key: 'gst_pct', label: 'GST treatment (%)', type: 'pct', hidden: true, import: false, help: 'Blank = default 18%. Set only by Finance, on the client page.' },
       { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
       { key: 'revenue_mode', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
@@ -102,7 +104,7 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [{ key: 'name', label: 'Truck type', type: 'text', required: true, maxLen: 80, list: true }],
   },
   route: {
-    entity: 'route', table: 'routes', label: 'Route', plural: 'Routes', writeAbility: 'route.write', nameField: 'name', importable: false,
+    entity: 'route', table: 'routes', label: 'Lane', plural: 'Lanes', writeAbility: 'rate.write', nameField: 'name', importable: false, internal: true, // no screen: kept by rates and trips
     fields: [
       { key: 'name', label: 'Route name / code', type: 'text', required: true, maxLen: 120, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', required: true, list: true },
@@ -209,14 +211,14 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'line_ref', label: 'Rate line reference', type: 'text', required: true, maxLen: 80, list: true, readOnlyOnEdit: true },
       { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120 },
       { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
-      { key: 'origin_place_id', label: 'From (origin)', type: 'ref', refEntity: 'place', list: true, help: 'Leave From and To empty for a rate that applies on any lane.' },
+      { key: 'origin_place_id', label: 'From (origin)', type: 'ref', refEntity: 'place', list: true, help: 'Leave From and To empty for a rate that applies everywhere.' },
       { key: 'destination_place_id', label: 'To (destination)', type: 'ref', refEntity: 'place', list: true },
-      { key: 'route_id', label: 'Lane (kept automatically)', type: 'ref', refEntity: 'route', hidden: true, import: false },
-      { key: 'transit_days', label: 'Delivery days (TAT) on this lane', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate on this From → To.' },
-      { key: 'pod_days', label: 'POD turnaround (days) on this lane', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
+      { key: 'route_id', label: 'Kept automatically', type: 'ref', refEntity: 'route', hidden: true, import: false },
+      { key: 'transit_days', label: 'Delivery days (TAT)', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate with the same From and To.' },
+      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
       { key: 'distance_km', label: 'Standard distance (km)', type: 'decimal' },
-      { key: 'default_consignee', label: 'Default consignee on this lane', type: 'text', maxLen: 200 },
-      { key: 'approval_region', label: 'Approval region of this lane', type: 'text', maxLen: 80 },
+      { key: 'default_consignee', label: 'Default consignee', type: 'text', maxLen: 200 },
+      { key: 'approval_region', label: 'Approval region', type: 'text', maxLen: 80 },
       { key: 'approval_location', label: 'Dispatch location for approvals', type: 'text', maxLen: 80 },
       { key: 'vehicle_id', label: 'Dedicated vehicle', type: 'ref', refEntity: 'vehicle' },
       { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
@@ -252,7 +254,11 @@ export const MASTERS: Record<string, MasterDef> = {
   },
 };
 
-export const IMPORT_ORDER = ['client', 'place', 'truck_type', 'vendor', 'route', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
+export const IMPORT_ORDER = ['client', 'place', 'truck_type', 'vendor', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
+/** Add and Delete sit beside the write (Edit) permission; a master without its own uses Edit to add and the Administrator to delete. */
+const sibling = (def: MasterDef, verb: 'add' | 'delete') => { const k = def.writeAbility.replace(/\.write$/, `.${verb}`); return k in ABILITIES ? (k as Ability) : undefined; };
+export const addAbility = (def: MasterDef): Ability => sibling(def, 'add') ?? def.writeAbility;
+export const deleteAbility = (def: MasterDef): Ability | undefined => sibling(def, 'delete');
 export const ENTITY_ALIASES: Record<string, string> = Object.fromEntries(Object.values(MASTERS).map((m) => [m.table, m.entity]));
 export const masterDef = (e: string): MasterDef => { const d = MASTERS[e]; if (!d) throw new Error(`unknown master ${e}`); return d; };
 

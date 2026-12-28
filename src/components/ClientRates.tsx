@@ -13,7 +13,7 @@ export function ClientRates({ clientId, rates, current, today, canWrite, archive
     {rates.length === 0 ? <p className="muted">No rates yet.</p> : <table><thead><tr><th>Rate</th><th>From → To</th><th>Model</th><th>Applies</th><th>Revenue / trip</th><th>Vendor / trip</th><th>State</th><th>Approval</th><th></th></tr></thead><tbody>
       {rates.map((r) => { const on = new Date(r.activation_at) <= now; return <tr key={r.id}>
         <td data-label="Rate"><Link href={`/masters/rate_line/${r.id}`}>{r.line_ref}</Link></td>
-        <td data-label="From → To">{r.origin_place_id ? `${places[r.origin_place_id] ?? '?'} → ${places[r.destination_place_id] ?? '?'}` : 'Any lane'}</td>
+        <td data-label="From → To">{r.origin_place_id ? `${places[r.origin_place_id] ?? '?'} → ${places[r.destination_place_id] ?? '?'}` : 'Anywhere'}</td>
         <td data-label="Model">{r.business_model.replace(/_/g, ' ')}</td><td data-label="Applies">{r.applicable_from} → {r.applicable_to ?? 'open'}<br /><small className="muted">from {formatIst(r.activation_at)}</small></td>
         <td data-label="Revenue / trip">{r.revenue_paise ? formatInr(r.revenue_paise) : '—'}</td><td data-label="Vendor / trip">{r.vendor_payable_paise ? formatInr(r.vendor_payable_paise) : '—'}</td>
         <td data-label="State"><span className={`badge ${r.status === 'archived' ? 'bad' : on ? 'good' : 'warn'}`}>{r.status === 'archived' ? 'archived' : on ? 'active' : 'scheduled'}</span></td>

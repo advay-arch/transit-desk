@@ -1,8 +1,9 @@
 import type { Db } from './db';
-import { ABILITIES, ROLES, loadActor, requireAbility, type Actor, type Role } from './access';
+import { ABILITIES, ROLES, SELECTABLE_ROLES, ROLE_LABEL, can, loadActor, requireAbility, type Ability, type Actor, type Role } from './access';
+import { updateEmployee } from './employees';
 import { CATALOGUE } from './ability-catalogue';
 import { audit } from './audit';
-import { invalid, notFound } from './errors';
+import { AppError, invalid, notFound } from './errors';
 
 const KEYS = Object.keys(CATALOGUE);
 const isDefault = (role: Role, k: string) => (ABILITIES[k as keyof typeof ABILITIES] as readonly Role[]).includes(role);
@@ -58,6 +59,52 @@ export async function resetPersonAccess(db: Db, actor: Actor, employeeId: string
   requireAbility(actor, 'employee.manage'); await target(db, employeeId);
   await db.query('delete from employee_abilities where employee_id=$1', [employeeId]);
   await audit(db, actor, { entityType: 'employee_access', entityId: employeeId, action: 'abilities_reset', detail: {} });
+}
+
+const active = `from employees e join lateral (select role, status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) a on true where a.status='active' and a.role <> 'administrator'`;
+
+/** Everything the Access Control Levels grid shows: each active person and each job type, with what is switched on. */
+export async function accessSnapshot(db: Db, actor: Actor) {
+  requireAbility(actor, 'employee.manage');
+  const people: { id: string; name: string; role: Role; on: Ability[] }[] = [];
+  for (const p of (await db.query(`select e.id, e.full_name name, a.role ${active} order by e.full_name`)).rows as { id: string; name: string; role: Role }[]) {
+    const who = await loadActor(db, p.id);
+    people.push({ ...p, on: (KEYS as Ability[]).filter((k) => can(who, k)) });
+  }
+  const roles: { role: Role; count: number; on: Ability[]; builtin: Ability[] }[] = [];
+  for (const role of SELECTABLE_ROLES) {
+    const preset = await rolePreset(db, role);
+    roles.push({ role, count: people.filter((p) => p.role === role).length, on: (KEYS as Ability[]).filter((k) => preset[k]), builtin: (KEYS as Ability[]).filter((k) => isDefault(role, k)) });
+  }
+  return { people, roles };
+}
+
+export interface AccessChanges { people?: { id: string; role?: Role; set: Record<string, boolean> }[]; roles?: { role: Role; set: Record<string, boolean> }[] }
+
+/** Applies only the cells that were changed, to many people and job types at once. Runs inside the caller's transaction: all or nothing. */
+export async function saveAccessChanges(db: Db, actor: Actor, changes: AccessChanges, reason?: string) {
+  requireAbility(actor, 'employee.manage');
+  const onFor = (base: Record<string, boolean>, set: Record<string, boolean>) => { known(Object.keys(set)); return Object.entries({ ...base, ...set }).filter(([, v]) => v === true).map(([k]) => k); };
+  const roles = changes.roles ?? []; const people = changes.people ?? [];
+  for (const r of roles) await saveRolePreset(db, actor, r.role, onFor(await rolePreset(db, r.role), r.set), reason); // job types first: people build on them
+  for (const p of people) {
+    const row = (await db.query(`select e.full_name name, a.role ${active} and e.id=$1`, [p.id])).rows[0];
+    if (!row) throw invalid({ person: 'Only active people below Administrator can be changed here' });
+    try {
+      if (p.role && p.role !== row.role) {
+        if (!SELECTABLE_ROLES.includes(p.role)) throw invalid({ role: `${ROLE_LABEL[p.role] ?? p.role} cannot be given here` });
+        await updateEmployee(db, actor, p.id, { role: p.role, reason: reason ?? 'Access Control Levels', ...(p.role === 'finance_head' ? {} : { finance_direct_limit: '' }) });
+      }
+      if (Object.keys(p.set).length) {
+        const who = await loadActor(db, p.id);
+        await savePersonAccess(db, actor, p.id, onFor(Object.fromEntries((KEYS as Ability[]).map((k) => [k, can(who, k)])), p.set), reason);
+      }
+    } catch (e) {
+      if (e instanceof AppError) throw invalid({ person: `${row.name}: ${Object.values(e.fields)[0] ?? e.message}` }, `${row.name}: ${Object.values(e.fields)[0] ?? e.message}`);
+      throw e;
+    }
+  }
+  return { people: people.length, roles: roles.length };
 }
 
 /** Who reports to whom, as a tree: people with no manager at the top. A person with several managers appears under each. */

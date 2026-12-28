@@ -21,7 +21,6 @@ export const ABILITIES = {
   'vendor.write': ['invoicing'],
   'rate.write': ['invoicing'],
   'place.write': ['operations_head'],
-  'route.write': ['operations_head'],
   'driver.write': ['operations_head'],
   'vehicle.write': ['operations_head'],
   'petrol_pump.write': ['finance_head'],
@@ -32,6 +31,10 @@ export const ABILITIES = {
   'rate.approve': ['finance_head', 'administrator'], // owner decision: Invoicing keys rates, Finance/Administrator approve
   'import.history': ['finance_head', 'administrator'], // old trips and opening balances; opening balances are committed by Finance only
   'import.approve': ['finance_head'], // owner decision: Invoicing CSV uploads are approved by Finance
+  // Adding is its own switch (same defaults as editing). Deleting is the Administrator's until switched on for someone.
+  'client.add': ['invoicing'], 'vendor.add': ['invoicing'], 'rate.add': ['invoicing'],
+  'place.add': ['operations_head'], 'driver.add': ['operations_head'], 'vehicle.add': ['operations_head'], 'petrol_pump.add': ['finance_head'],
+  'client.delete': [], 'vendor.delete': [], 'rate.delete': [], 'place.delete': [], 'driver.delete': [], 'vehicle.delete': [], 'petrol_pump.delete': [],
   'employee.manage': ['administrator'],
   'workflow.write': ['administrator'],
   'work.assign': ['operations_head', 'administrator'],

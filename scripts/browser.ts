@@ -835,33 +835,48 @@ journey('Already-settled LR opens its own settlement; a role without settlement 
   return r.lr_no;
 });
 
-journey('Access control: Finance Executive preset, a role preset and one person editable, reporting links editable after saving, all Administrator-only', async () => {
+journey('Access Control Levels: job type defaults, one click changes every ticked person, reporting links editable, all Administrator-only', async () => {
   const asha = await as('asha'); const ines = await as('ines'); const finch = await as('finch');
-  const box = (p: Page, label: string) => p.getByLabel(label, { exact: true });
-  await go(asha, '/admin/access/roles?role=finance_executive');
-  assert(await box(asha, 'Prepare a bank payment batch').isChecked() && !(await box(asha, 'Approve a bank payment batch').isChecked()) && !(await box(asha, 'Record vendor payments and verify GST').isChecked()), 'the Finance Executive preset is not "prepare and record, never approve or pay"');
-  const pid = `/admin/access/${FIX.emp.ines}`;
+  const area = (name: string) => asha.getByRole('group', { name: 'Functions shown' }).getByRole('button', { name }).click();
+  const cell = (what: string) => asha.locator(`.acl button.acl-sw[title="${what}"]`);
+  await go(asha, '/admin/access-control?view=roles'); await area('Vendor payments and bank');
+  const fe = asha.locator('.acl tbody', { hasText: 'Finance Executive' });
+  const pressed = (what: string) => fe.locator(`button[title="${what}"]`).getAttribute('aria-pressed');
+  assert(await pressed('Add Bank payment batches') === 'true' && await pressed('Approve Bank payment batches') === 'false' && await pressed('Pay, Vendor settlements') === 'false', 'the Finance Executive defaults are not "prepare and record, never approve or pay"');
+
+  const sees = async () => { await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); return (await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count()) > 0; };
+  assert(!(await sees()), 'Invoicing saw Bank Payment before it was granted');
+  const setBoth = async (want: boolean) => {
+    await go(asha, '/admin/access-control'); await area('Vendor payments and bank');
+    for (const name of ['Ines', 'Omar']) await asha.locator('.acl tbody', { hasText: name }).locator('th input[type=checkbox]').check();
+    const first = asha.locator('.acl tbody', { hasText: 'Ines' }).locator('button[title="View Bank payment batches"]');
+    if ((await first.getAttribute('aria-pressed')) !== String(want)) await first.click();
+    for (const name of ['Ines', 'Omar']) assert(await asha.locator('.acl tbody', { hasText: name }).locator('button[title="View Bank payment batches"]').getAttribute('aria-pressed') === String(want), `one click did not change ${name}`);
+    await asha.getByRole('button', { name: 'Save changes' }).click(); await asha.locator('.acl-save .ok-inline').waitFor();
+  };
   try {
-    await go(ines, '/bank'); assert(!(await ines.locator('main table').count()), 'Invoicing saw Bank Payment before it was granted');
-    await go(asha, pid); assert(await asha.locator('#access').isVisible(), 'the person page has no access section');
-    await box(asha, 'See bank payment batches').check(); await asha.locator('#access').getByRole('button', { name: 'Save access', exact: true }).click(); await asha.locator('#access .ok-inline').waitFor();
-    assert(/extra for this person/.test(await asha.locator('#access').innerText()), 'the exception is not marked as extra');
-    await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); assert(await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count() > 0, 'the granted permission did not reach the person\u2019s menu');
-    await asha.locator('#access').getByRole('button', { name: /Back to the job type/ }).click(); await asha.waitForFunction(() => !/extra for this person/.test(document.querySelector('#access')?.textContent ?? ''));
-    await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); assert(await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count() === 0, 'the reset did not take the permission away');
-    // reporting links stay editable after the person is saved
-    await go(asha, `/admin/access/${FIX.emp.omar}`); const rt = asha.locator('#reports-to'); const opt = rt.locator('select[name=manager_id] option', { hasText: 'Manager North' }).first();
-    await rt.locator('select[name=manager_id]').selectOption(await opt.getAttribute('value') as string); await rt.getByRole('button', { name: 'Add', exact: true }).click();
-    await asha.waitForFunction(() => /Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
-    await go(asha, '/admin/access/managers'); assert(/Manager North/.test(await asha.locator('ul.tree').innerText()), 'the reporting tree does not show the link');
-    await go(asha, `/admin/access/${FIX.emp.omar}`); await asha.locator('#reports-to ul').getByRole('button', { name: 'Remove' }).first().click();
-    await asha.waitForFunction(() => !/Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
+    await setBoth(true); assert(await sees(), 'the granted permission did not reach the person\u2019s menu');
+    assert(await cell('View Bank payment batches').count() > 1, 'the grid did not reload');
   } finally {
-    await go(asha, pid); const reset = asha.locator('#access').getByRole('button', { name: /Back to the job type/ }); if (await reset.count()) await reset.click();
+    await setBoth(false);
   }
+  assert(!(await sees()), 'switching it off did not take the permission away');
+
+  // the person page no longer edits permissions; reporting links stay editable there
+  await go(asha, `/admin/access/${FIX.emp.omar}`); assert(!(await asha.locator('#access').count()), 'the person page still has the old access section');
+  const rt = asha.locator('#reports-to'); const opt = rt.locator('select[name=manager_id] option', { hasText: 'Manager North' }).first();
+  await rt.locator('select[name=manager_id]').selectOption(await opt.getAttribute('value') as string); await rt.getByRole('button', { name: 'Add', exact: true }).click();
+  await asha.waitForFunction(() => /Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
+  await go(asha, '/admin/access/managers'); assert(/Manager North/.test(await asha.locator('ul.tree').innerText()), 'the reporting tree does not show the link');
+  await go(asha, `/admin/access/${FIX.emp.omar}`); await asha.locator('#reports-to ul').getByRole('button', { name: 'Remove' }).first().click();
+  await asha.waitForFunction(() => !/Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
+
   // nobody else sees any of it
-  for (const path of ['/admin/access', '/admin/access/roles', '/admin/access/managers', pid]) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/could not be found/i.test(t) && !/People & access|What this person can do/.test(t), `${path} was shown to Finance`); }
-  assert(await finch.getByRole('link', { name: 'Employee', exact: true }).count() === 0, 'Finance sees the Employee link');
+  for (const path of ['/admin/access', '/admin/access-control', '/admin/access/managers']) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/could not be found/i.test(t) && !/People & access|Function \/ Activity/.test(t), `${path} was shown to Finance`); }
+  assert(await finch.getByRole('link', { name: 'Access Control Levels', exact: true }).count() === 0, 'Finance sees the Access Control Levels link');
+
+  const narrow = await as('asha', 390); await go(narrow, '/admin/access-control');
+  assert(!(await narrow.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), 'the page scrolls sideways at 390px');
 });
 
 journey('Admin and Masters: every card counts the rows it opens; six roles, desktop and 390 px; no sideways scroll', async () => {

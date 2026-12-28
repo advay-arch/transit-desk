@@ -101,7 +101,7 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     const place = (k: keyof typeof FIX.place, name: string, state: string, allowed_as: string) => createRecord(D, hari, 'place', { name, state, allowed_as }, { fixedId: FIX.place[k] });
     await place('delhi', 'Delhi', 'Delhi', 'both'); await place('jaipur', 'Jaipur', 'Rajasthan', 'destination');
     await place('ludhiana', 'Ludhiana', 'Punjab', 'origin'); await place('chandigarh', 'Chandigarh', 'Chandigarh', 'both');
-    const route = (k: keyof typeof FIX.route, name: string, o: string, d: string, extra: any = {}) => createRecord(D, hari, 'route', { name, origin_place_id: o, destination_place_id: d, approval_region: 'North', approval_location: 'Delhi', ...extra }, { fixedId: FIX.route[k] });
+    const route = (k: keyof typeof FIX.route, name: string, o: string, d: string, extra: any = {}) => createRecord(D, ines, 'route', { name, origin_place_id: o, destination_place_id: d, approval_region: 'North', approval_location: 'Delhi', ...extra }, { fixedId: FIX.route[k] });
     await route('r1', 'R1', FIX.place.delhi, FIX.place.jaipur, { distance_km: '280', transit_days: '2', pod_days: '3', default_consignee: 'BuildCo Jaipur Site' });
     await route('r2', 'R2', FIX.place.ludhiana, FIX.place.delhi, { distance_km: '310', transit_days: '2', pod_days: '3' });
     await route('r3', 'R3', FIX.place.delhi, FIX.place.chandigarh, { distance_km: '250', transit_days: '1', pod_days: '5' });

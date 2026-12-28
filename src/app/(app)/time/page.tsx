@@ -47,7 +47,7 @@ export default async function TimeDashboard({ searchParams }: { searchParams: Pr
       <div className="toolbar timebar" role="navigation" aria-label="Month and view"><div className="seg"><Link href={q(shift(month, -1))} aria-label="Previous month">←</Link><strong aria-live="polite">{title}</strong><Link href={q(shift(month, 1))} aria-label="Next month">→</Link></div><Link className="btn secondary" href={q(today.slice(0, 7))}>Today</Link>
         <div className="seg views" aria-label="View">{[['auto', 'Automatic'], ['grid', 'Month'], ['agenda', 'Agenda']].map(([k, l]) => <Link key={k} href={q(month, k === 'auto' ? undefined : k)} aria-current={view === k ? 'page' : undefined}>{l}</Link>)}</div></div>
     </TimeBoard>
-    <p className="meta">“Planned” and “Expected” are forecasts (expected = trip date + the route’s transit days, shown only until a delivery is recorded). “Delivered (actual)” is a recorded date. Deadlines come from the POD and credit-day rules.</p>
+    <p className="meta">“Planned” and “Expected” are forecasts (expected = trip date + transit days, shown only until a delivery is recorded). “Delivered (actual)” is a recorded date. Deadlines come from the POD and credit-day rules.</p>
     {d.missingDate && <div className={d.missingDate.count ? 'next' : 'card'} role="status"><strong>{d.missingDate.count}</strong> sent invoice{d.missingDate.count === 1 ? '' : 's'} with no client-booked date. They have no due date, so they are not on the calendar. <Link href={d.missingDate.href}>Open the missing-date queue →</Link></div>}
   </>);
 }

@@ -33,7 +33,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const upcoming = log.filter((l) => new Date(l.effective_from) > new Date());
   return (<><PageHead title="Settings" desc="The rules the whole team works to. Only the Administrator can change them; work already approved keeps the values it was approved with." />
     {upcoming.length > 0 && <div className="card" role="status"><strong>Scheduled changes:</strong> {upcoming.map((u) => `${GROUP_LABEL[u.setting_group]} from ${formatIst(u.effective_from as Date)}`).join('; ')}. <Link href="?tab=history">See details</Link></div>}
-    <nav className="tabs" aria-label="Settings sections">{TABS.map(([k, l]) => <Link key={k} href={`/admin/settings?tab=${k}`} scroll={false} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
+    <nav className="tabs" aria-label="Settings sections">{TABS.map(([k, l]) => <Link key={k} href={`/admin/settings?tab=${k}`} scroll={false} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}<Link href="/admin/access-control">Access Control Levels</Link></nav>
 
     {tab === 'trips' && <Card id="lr" group="lr_numbering" cur={c.lr_numbering} log={log} title="LR numbers" desc="How new LR numbers look, for example ADV/2627/0001.">
       <ActionForm className="stack-form" primary action={settingsAction.bind(null, 'lr_numbering')} label="Save LR numbers">

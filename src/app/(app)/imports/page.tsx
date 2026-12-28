@@ -3,7 +3,7 @@ import { PageHead } from '@/components/ui';
 import { run } from '@/lib/server';
 import { listBatches } from '@/lib/imports';
 import { IMPORT_ORDER, MASTERS } from '@/lib/masters/registry';
-import { canWrite } from '@/lib/masters/service';
+import { canImport } from '@/lib/masters/service';
 import { ImportPanel } from '@/components/ImportPanel';
 import { formatIst } from '@/lib/time';
 import { HISTORY, kindAbility } from '@/lib/history-import';
@@ -12,7 +12,7 @@ import { IMPORT_COVERAGE } from '@/lib/import-coverage';
 
 export default async function Imports({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  const d = await run(async (db, a) => ({ batches: await listBatches(db, a), masters: [...IMPORT_ORDER.filter((e) => canWrite(a, e)).map((e) => ({ value: e, label: MASTERS[e].plural })), ...((Object.keys(HISTORY) as (keyof typeof HISTORY)[]).filter((k) => can(a, kindAbility(k))).map((k) => ({ value: k, label: HISTORY[k].label })))] }));
+  const d = await run(async (db, a) => ({ batches: await listBatches(db, a), masters: [...IMPORT_ORDER.filter((e) => canImport(a, e)).map((e) => ({ value: e, label: MASTERS[e].plural })), ...((Object.keys(HISTORY) as (keyof typeof HISTORY)[]).filter((k) => can(a, kindAbility(k))).map((k) => ({ value: k, label: HISTORY[k].label })))] }));
   return (<><PageHead title="Import data" desc="Add many records from Excel or CSV in three steps: download the template, fill it in, upload it here. Nothing is saved until you confirm the preview." />
     {d.masters.length ? <>
       <section className="card"><h3>1. Download template</h3>

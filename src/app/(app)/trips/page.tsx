@@ -29,7 +29,7 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
     <p className="muted">{sp.history === '1' ? <>Showing the current financial year plus the previous two, and anything unresolved. <Link href="/trips">Back to the latest 15 months</Link></> : <>Showing the latest 15 months and anything unresolved (searching and filtering reach the full online history). <Link href="/trips?history=1">Retrieve History</Link></>}</p>
     {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} Existing requisitions and trips can still be worked. {d.podQueue && <Link href="/billing?view=pod">Open the POD queue →</Link>}</div>}
     <form className="toolbar" role="search" action="/trips">
-      <input name="q" defaultValue={sp.q} placeholder="LR, hard-copy ref, client, vehicle, route" aria-label="Search trips" />
+      <input name="q" defaultValue={sp.q} placeholder="LR, hard-copy ref, client, vehicle" aria-label="Search trips" />
       <select name="stage" defaultValue={sp.stage ?? ''} aria-label="Stage">{STAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
       <select name="status" defaultValue={sp.status ?? ''} aria-label="Status"><option value="">Any status</option>{Object.entries(STATUS_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
       <select name="client" defaultValue={sp.client ?? ''} aria-label="Client"><option value="">All clients</option>{d.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
@@ -39,10 +39,10 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
       {d.create && <Link href="/trips/new" className="btn">New requisition</Link>}
     </form>
     <p className="muted">{d.res.total} trip(s). Opening one keeps your filters when you come back.</p>
-    <table><thead><tr><th>LR / ref</th><th>Client</th><th>Route</th><th>Vehicle</th><th>Trip date</th><th>Stage</th><th>Next action (owner)</th>{d.fin && <th>Revenue</th>}</tr></thead><tbody>
+    <table><thead><tr><th>LR / ref</th><th>Client</th><th>Vehicle</th><th>Trip date</th><th>Stage</th><th>Next action (owner)</th>{d.fin && <th>Revenue</th>}</tr></thead><tbody>
       {d.res.rows.map((t) => { const n = t.next ?? nextAction(t.status, !!t.lr_no); return (<tr key={t.id}>
         <td><Link href={`/trips/${t.id}?back=${back}`}>{t.lr_no ?? t.hard_lr_ref}</Link>{t.lr_no && <div className="muted">{t.hard_lr_ref}</div>}</td>
-        <td>{t.client_name}</td><td>{t.route_name}</td><td>{t.vehicle_number}</td><td>{t.trip_date}</td>
+        <td>{t.client_name}</td><td>{t.vehicle_number}</td><td>{t.trip_date}</td>
         <td><span className={`badge ${t.status === 'issued' ? 'good' : t.status.includes('returned') ? 'bad' : 'warn'}`}>{STATUS_LABEL[t.status]}</span></td>
         <td>{n.label}{n.role && <div className="muted">{n.role}</div>}</td>
         {d.fin && <td>{t.quote?.components ? formatInr(t.quote.components.revenue) : '—'}</td>}</tr>); })}

@@ -130,8 +130,8 @@ async function chain(id: string, lr: string) {
   const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
   const omar = await as('omar'), hari = await as('hari'), finch = await as('finch'), casey = await as('casey'), ines = await as('ines'), north = await as('north');
   const fin = async () => { await go(finch, `/trips/${id}`); return body(finch); };
-  const asha = await as('asha'); await go(asha, '/admin/settings'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
-  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance rules', exact: true }).click()]);
+  const asha = await as('asha'); await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
   // 1. the advance is requested, then Finance returns it: Trip Approval reopens on the same record and the LR stays
   await requestAdvance(id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', cash_trf: '3200', fastag: '1000' });
   await go(finch, `/trips/${id}`); await act(finch, 'Return', { reason: 'Beneficiary needs correcting' });
@@ -311,7 +311,9 @@ async function main() {
       await go(asha, '/admin/settings');
       const save = async (field: string, vals: Record<string, string>, button: string) => { const f = asha.locator(`form:has([name=${field}])`); for (const [k, v] of Object.entries(vals)) { const el = f.locator(`[name=${k}]`); if ((await el.evaluate((e) => e.tagName)) === 'SELECT') await el.selectOption(v); else await el.fill(v); } await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), f.getByRole('button', { name: button, exact: true }).click()]); await asha.waitForTimeout(400); };
       await save('lr_prefix', { lr_prefix: 'TD', digits: '6', start_seq: '1' }, 'Save LR numbers');
-      await save('cement_pct', { cement_pct: '70', non_cement_pct: '90', trip_limit: '6000', pump_rate_gate: 'off', vendor_gst_pct: '18' }, 'Save advance rules');
+      await go(asha, '/admin/settings?tab=advances');
+      await save('cement_pct', { cement_pct: '70', non_cement_pct: '90', trip_limit: '6000', pump_rate_gate: 'off', vendor_gst_pct: '18' }, 'Save advance and margin rules');
+      await go(asha, '/admin/settings?tab=billing');
       await save('default_pod_days', { default_pod_days: '7', default_client_gst_pct: '18' }, 'Save POD and invoice defaults');
       await save('invoice_prefix', { invoice_prefix: 'INV', invoice_start: '1', credit_prefix: 'CN', debit_prefix: 'DN', note_start: '1' }, 'Save invoice numbers');
     });

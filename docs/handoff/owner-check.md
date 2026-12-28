@@ -25,8 +25,8 @@ Do this on the staging site, signed in as the Administrator (vibhay@advaycorp.in
 14. As Admin, remove that person's access. The private window is signed out at once. Add them back. ☐
 
 ## D2. Access control (Administrator only)
-12a. **Settings → Employee → Role presets**: seven tabs (Finance Executive is new). Each shows plain sentences with ticks in the order a trip moves. Untick something, save, and it changes for everyone in that job type. "Go back to the built-in permissions" undoes it. ☐
-12b. Open any person: **Reports to** lets you add or remove their manager after saving. **What this person can do** starts from their job type; tick an extra, save, and the person sees the change on their next page. A line says "extra for this person". "Back to the job type's permissions" removes the exceptions. ☐
+12a. **Settings → Access Control Levels → Job type defaults**: one row per job type per function, Y/N under View, Add, Edit, Approve, Delete and Other. Click one, Save, and it applies to everyone in that job type.
+12b. **Access Control Levels → People**: tick several people; one click in a ticked row changes all of them, or give them a new job type together. Save. **Employee → a person** still has **Reports to**.
 12c. **Who reports to whom** shows the tree. Try making two people report to each other: it refuses. Try a Finance person as a manager: it tells you to give them "Review a requisition…" first. ☐
 12d. Sign in as a non-Admin: no Employee link, and opening /admin/access shows "not found". ☐
 

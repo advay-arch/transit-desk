@@ -318,12 +318,12 @@ export async function batchWorkbook(db: Db, actor: Actor, id: string): Promise<B
   const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet('Advance sheet');
   ws.addRow([`Advance sheet ${batch.batch_no}`, `Sheet date ${batch.sheet_date}`, `Status ${batch.status}`, 'INTERNAL - synthetic staging data']);
   ws.addRow([]);
-  ws.addRow(['LR', 'Hard-copy LR', 'Trip date', 'Vehicle', 'Route', 'Vendor', 'Diesel (L)', 'Diesel ₹', 'Bank ₹', 'Total ₹', 'Payee bank (masked)']);
+  ws.addRow(['LR', 'Hard-copy LR', 'Trip date', 'Vehicle', 'Vendor', 'Diesel (L)', 'Diesel ₹', 'Bank ₹', 'Total ₹', 'Payee bank (masked)']);
   for (const g of groups) {
-    for (const r of g.rows) ws.addRow([r.lr_no, r.hard_lr_ref, r.trip_date, r.vehicle_number, r.route_name, r.vendor_name, Number(r.diesel_litres), paiseToRupees(r.diesel_paise), paiseToRupees(r.bank_paise), paiseToRupees(r.total_paise), r.payee ? `${r.payee.bankName} ****${r.payee.accountLast4}` : '']);
-    ws.addRow([`Vendor total — ${g.vendor}`, '', '', '', '', '', '', paiseToRupees(g.diesel), paiseToRupees(g.bank), paiseToRupees(g.total)]).font = { bold: true };
+    for (const r of g.rows) ws.addRow([r.lr_no, r.hard_lr_ref, r.trip_date, r.vehicle_number, r.vendor_name, Number(r.diesel_litres), paiseToRupees(r.diesel_paise), paiseToRupees(r.bank_paise), paiseToRupees(r.total_paise), r.payee ? `${r.payee.bankName} ****${r.payee.accountLast4}` : '']);
+    ws.addRow([`Vendor total — ${g.vendor}`, '', '', '', '', '', paiseToRupees(g.diesel), paiseToRupees(g.bank), paiseToRupees(g.total)]).font = { bold: true };
   }
-  ws.getColumn(8).numFmt = '@'; ws.getColumn(9).numFmt = '@'; ws.getColumn(10).numFmt = '@'; // exact paise as text, never floats
+  ws.getColumn(7).numFmt = '@'; ws.getColumn(8).numFmt = '@'; ws.getColumn(9).numFmt = '@'; // exact paise as text, never floats
   await audit(db, actor, { entityType: 'advance_batch', entityId: id, action: 'export' });
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

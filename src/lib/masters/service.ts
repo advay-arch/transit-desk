@@ -3,7 +3,7 @@ import type { Db } from '../db';
 import { type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
-import { MASTERS, masterDef, parseInput, type MasterDef } from './registry';
+import { MASTERS, addAbility, deleteAbility, masterDef, parseInput, type MasterDef } from './registry';
 import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
 export type Row = Record<string, any>;
@@ -58,7 +58,7 @@ async function resolveLookups(db: Db, def: MasterDef, values: Row, existing?: Ro
 /** Administrator or the list's owner loads the standard places or truck types; anything already there (any letter case) is left alone. */
 export async function loadStandardList(db: Db, actor: Actor, entity: string): Promise<{ added: number; skipped: number }> {
   const def = masterDef(entity);
-  requireAbility(actor, def.writeAbility);
+  requireAbility(actor, addAbility(def));
   const items = entity === 'place' ? STANDARD_PLACES.map((p) => ({ name: p.name, state: p.state })) : entity === 'truck_type' ? STANDARD_TRUCK_TYPES.map((name) => ({ name })) : null;
   if (!items) throw invalid({ name: 'No standard list for this master' });
   const r = await db.query(entity === 'place'
@@ -70,12 +70,12 @@ export async function loadStandardList(db: Db, actor: Actor, entity: string): Pr
   return { added, skipped: items.length - added };
 }
 
-/** A rate row names From and To; the lane record behind the pair is found or created and the lane details are written through to it. */
+/** A rate row names From and To; the lane record behind the pair is found or created. Only the Administrator can change lane details that are already set; everyone else only fills blanks. */
 async function resolveLane(db: Db, actor: Actor, merged: Row, out: Row) {
   const o = merged.origin_place_id ?? null, d = merged.destination_place_id ?? null;
   if (!!o !== !!d) throw invalid({ [o ? 'destination_place_id' : 'origin_place_id']: 'Give both From and To, or leave both empty' });
   if (!o) { if (merged.route_id) out.route_id = null; return; }
-  const lane = await ensureLane(db, actor, o, d, { transit_days: merged.transit_days ?? null, pod_days: merged.pod_days ?? null, distance_km: merged.distance_km ?? null, default_consignee: merged.default_consignee ?? null, approval_region: merged.approval_region ?? null, approval_location: merged.approval_location ?? null }, can(actor, 'route.write'));
+  const lane = await ensureLane(db, actor, o, d, { transit_days: merged.transit_days ?? null, pod_days: merged.pod_days ?? null, distance_km: merged.distance_km ?? null, default_consignee: merged.default_consignee ?? null, approval_region: merged.approval_region ?? null, approval_location: merged.approval_location ?? null }, isAdmin(actor));
   await audit(db, actor, { entityType: 'route', entityId: lane.id, action: 'lane_details_via_rate', scope: {}, detail: { rate_line: merged.line_ref ?? null } });
   out.route_id = lane.id;
 }
@@ -130,7 +130,7 @@ export async function adminGuard(db: Db, actor: Actor, entity: string, id: strin
 
 export async function createRecord(db: Db, actor: Actor, entity: string, raw: Row, opts: { requestId?: string; supersedes?: string; fixedId?: string; approvedImport?: boolean } = {}): Promise<Row & { replayed?: boolean }> {
   const def = masterDef(entity);
-  if (!opts.approvedImport) requireAbility(actor, def.writeAbility); // approvedImport: set only by commitImport after a Finance approval
+  if (!opts.approvedImport) requireAbility(actor, addAbility(def)); // approvedImport: set only by commitImport after a Finance approval
   return idempotent(db, actor, opts.requestId, `${entity}.create`, async () => {
     const { values, errors } = parseInput(def, raw, { editing: false });
     Object.assign(errors, def.validate?.(values, { editing: false }) ?? {}, errors);
@@ -245,12 +245,15 @@ export async function setArchived(db: Db, actor: Actor, entity: string, id: stri
   return r.rows[0];
 }
 
-/** Permanent delete, Administrator only. A record that other records depend on is refused: block it instead. */
+/** Permanent delete: the Administrator, or someone given Delete for this master. A record that other records depend on is refused: block it instead. */
 export async function deleteRecord(db: Db, actor: Actor, entity: string, id: string): Promise<void> {
   const def = masterDef(entity);
-  if (!isAdmin(actor)) throw forbidden('Only the Administrator can delete records');
+  if (!canDelete(actor, entity)) throw forbidden(`You cannot delete ${def.plural.toLowerCase()}`);
   const row = await loadRow(db, def, id, true);
   if (!row) throw notFound();
+  scopeCheck(actor, def, row);
+  if (!isAdmin(actor) && (await db.query('select 1 from admin_locks where entity_type=$1 and entity_id=$2 limit 1', [def.entity, id])).rowCount)
+    throw forbidden('The Administrator has set values on this record; only the Administrator can delete it');
   const used = `${def.label} is used by other records, so it cannot be deleted. Block it instead: it disappears from every picker and keeps its history.`;
   if (def.entity === 'client' && (await db.query(`select 1 from employee_access_revisions where $1 = any(assigned_client_ids) or manager_scope_value = $1::text limit 1`, [id])).rowCount) throw conflict(used);
   await db.query('savepoint del');
@@ -329,4 +332,13 @@ export async function findByName(db: Db, entity: string, name: string): Promise<
 export function canWrite(actor: Actor, entity: string): boolean {
   return can(actor, masterDef(entity).writeAbility);
 }
+export function canAdd(actor: Actor, entity: string): boolean {
+  return can(actor, addAbility(masterDef(entity)));
+}
+export function canDelete(actor: Actor, entity: string): boolean {
+  const k = deleteAbility(masterDef(entity));
+  return k ? can(actor, k) : isAdmin(actor);
+}
+/** A CSV file can both add and update, so either permission opens the import screen; each row is then checked on its own. */
+export const canImport = (actor: Actor, entity: string): boolean => canAdd(actor, entity) || canWrite(actor, entity);
 export { MASTERS, AppError };

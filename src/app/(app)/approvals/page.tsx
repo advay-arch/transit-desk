@@ -57,7 +57,7 @@ export default async function Approvals() {
     if (alerts.sections.receipts) add({ label: 'Overdue client receipts', n: alerts.receipts.length, href: '/overdue', group: 'overdue', records: alerts.receipts.slice(0, 3).map((x) => ({ href: x.href, title: x.ref, sub: x.party })) });
     if (can(a, 'settlement.view') && !a.assignedClientIds.length && a.role !== 'operations_manager') { const h = (await listSettlements(db, a, { asOf: today0, history: false })).filter((r) => r.hold_reason && r.payment_status !== 'paid');
       add({ label: 'Vendor settlements on hold', n: h.length, href: '/settlements?view=holds', group: 'hold', records: h.slice(0, 3).map((s: any) => ({ href: `/settlements/${s.id}`, title: s.settlement_no, sub: s.vendor_name })) }); }
-    const noRate = can(a, 'rate.write') ? await clientsWithoutCurrentRate(db, a) : [];
+    const noRate = can(a, 'rate.add') ? await clientsWithoutCurrentRate(db, a) : [];
     const today = istDate(new Date());
     return { items, noRate, role: ROLE_LABEL[a.role], alerts, archive: await archivePrompt(db, a, today) };
   });

@@ -2,7 +2,7 @@
 // shortcut: this is a maintained list, not derived; extend it when an import is added.
 export interface Coverage { screen: string; href: string; status: 'supported' | 'not_supported'; creates: string; guard: string }
 export const IMPORT_COVERAGE: Coverage[] = [
-  { screen: 'Clients, places, vendors, routes, drivers, vehicles, petrol pumps', href: '/imports', status: 'supported', creates: 'Master records (new, update, unchanged), through the same validation as the form', guard: 'Parents first; names must match existing active records. Vendor placement approval, bank details and KYC are never imported.' },
+  { screen: 'Clients, places, vendors, drivers, vehicles, petrol pumps', href: '/imports', status: 'supported', creates: 'Master records (new, update, unchanged), through the same validation as the form', guard: 'Parents first; names must match existing active records. Vendor placement approval, bank details and KYC are never imported.' },
   { screen: 'Client rates', href: '/imports', status: 'supported', creates: 'Rate lines awaiting approval', guard: 'Rates are created pending; a Finance Head approves each, so an import cannot activate a price. Dates are IST and effective-dated.' },
   { screen: 'Daily trips (indents)', href: '/imports', status: 'supported', creates: 'Requisition drafts owned by the uploader', guard: 'Enters the normal approval flow; the LR is issued only at final approval. POD hold, placement and advance checks apply there, not at upload.' },
   { screen: 'Old trips (history)', href: '/imports', status: 'supported', creates: 'Read-only history rows', guard: 'Separate reconciliation and approval path; never creates an LR, invoice, advance, settlement or ledger entry.' },

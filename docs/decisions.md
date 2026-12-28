@@ -268,3 +268,8 @@ Not done in this slice (still open, see `docs/handoff/revamp-slice-1.md`): optio
 - Rates are shown, added and edited on the client record (`#rates`); the Rate menu item is gone and `/clients/<id>/rates` redirects there.
 - Minimum margin for fixed vehicles is `advance_policy.min_margin_fixed_pct` (default 5), editable only by the Administrator under Settings, effective-dated like the other settings. The margin check reads it per quote.
 - Migrations 026 and 027 are local only; hosted staging still has 001–024.
+
+## D-ACC-3 · Access Control Levels (owner request, 2026-12-28)
+- One Administrator-only screen under Settings, `/admin/access-control`: a row per person per function with View, Add, Edit, Approve, Delete and Other. A click changes every ticked person; job type can be changed in bulk; nothing applies until Save, and a save is all-or-nothing. A second view edits job type defaults. It replaces Role presets and the per-person access section under Employee; Employee keeps people, sign-in and reporting managers.
+- Add is separate from Edit on master records (same defaults). Delete is the Administrator's until switched on for a person or job type; it never removes a record the Administrator has set values on. Migration 029 copies earlier Edit changes to Add.
+- The route permission and all route wording on screens are removed. The lane record stays as background storage. Changing a lane's existing delivery days, POD days or approval region through a rate row is Administrator-only (owner decision, 28 Dec). Anyone who can edit client rates may still fill blank lane details, and every such write is audited as `lane_details_via_rate`.

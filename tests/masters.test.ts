@@ -101,16 +101,16 @@ describe('vendor master', () => {
 });
 
 describe('places, routes, vehicles, drivers', () => {
-  it('route endpoints must respect place direction', async () => {
-    await as(FIX.emp.hari, async (db, a) => {
+  it('lane endpoints must respect place direction', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
       await expectAppError(createRecord(db, a, 'route', { name: 'Bad', origin_place_id: FIX.place.jaipur, destination_place_id: FIX.place.delhi }), 'validation', 'origin_place_id'); // Jaipur is destination-only
       await expectAppError(createRecord(db, a, 'route', { name: 'Bad2', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.ludhiana }), 'validation', 'destination_place_id'); // Ludhiana origin-only
       await expectAppError(createRecord(db, a, 'route', { name: 'Bad3', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.delhi }), 'validation', 'destination_place_id');
       await createRecord(db, a, 'route', { name: 'OK', origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.jaipur });
     });
   });
-  it('archived places cannot be chosen for new routes', async () => {
-    await as(FIX.emp.hari, async (db, a) => {
+  it('archived places cannot be chosen for new lanes', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
       const p = await createRecord(db, a, 'place', { name: 'Gone', state: 'Delhi', allowed_as: 'both' });
       await db.query(`update places set status='archived' where id=$1`, [p.id]);
       await expectAppError(createRecord(db, a, 'route', { name: 'ToGone', origin_place_id: FIX.place.delhi, destination_place_id: p.id }), 'validation', 'destination_place_id');

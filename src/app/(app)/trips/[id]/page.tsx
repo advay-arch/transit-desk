@@ -18,7 +18,7 @@ import { getDelivery } from '@/lib/delivery';
 import { listAdjustments } from '@/lib/adjustments';
 import { tripStep, advanceSaveAction, advanceStep, reimbursableAction } from '@/app/actions-p2';
 
-const FIELD_LABEL: Record<string, string> = { vehicle_id: 'Vehicle', client_id: 'Client', route_id: 'Route', driver_id: 'Driver' };
+const FIELD_LABEL: Record<string, string> = { vehicle_id: 'Vehicle', client_id: 'Client', route_id: 'From and To', driver_id: 'Driver' };
 const money = (p: any) => formatInr(p ?? 0);
 
 export default async function TripPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ back?: string; tab?: string }> }) {
@@ -70,7 +70,7 @@ export default async function TripPage({ params, searchParams }: { params: Promi
       <div className="card"><h3 style={{ marginTop: 0 }}>Trip</h3>
         <dl className="kv">
           <dt>Trip number</dt><dd>{t.trip_no ?? '— (issued after final review)'}</dd><dt>LR number</dt><dd>{t.lr_no ?? '—'}</dd><dt>Hard-copy LR</dt><dd>{t.hard_lr_ref}</dd>
-          <dt>Client</dt><dd>{n.client}</dd><dt>Route</dt><dd>{n.route}: {n.origin} → {n.destination}</dd><dt>Trip date</dt><dd>{t.trip_date}</dd>
+          <dt>Client</dt><dd>{n.client}</dd><dt>From</dt><dd>{n.origin}</dd><dt>To</dt><dd>{n.destination}</dd><dt>Trip date</dt><dd>{t.trip_date}</dd>
           <dt>Vehicle</dt><dd>{n.vehicle}{bl.fields.vehicle_id && <span className="err"> — {bl.fields.vehicle_id}</span>}</dd><dt>Driver</dt><dd>{n.driver ?? '—'}</dd>
           <dt>Consignee</dt><dd>{t.consignee}</dd><dt>Tonnes</dt><dd>{String(t.tonnes)}</dd>
           <dt>Primary vendor</dt><dd>{n.primary_vendor}</dd><dt>Allocating vendor</dt><dd>{n.allocating_vendor ?? '—'}</dd><dt>GST billing vendor</dt><dd>{n.billing_vendor}</dd>
@@ -123,7 +123,7 @@ export default async function TripPage({ params, searchParams }: { params: Promi
           {adv.reimbursables.length > 0 && <><h4>Client-reimbursable actuals (staged for Finance, not posted)</h4><table><tbody>{adv.reimbursables.map((r: any) => <tr key={r.id}><td>{r.kind}</td><td>{money(r.amount_paise)}</td><td><span className="badge">{r.status}</span></td><td>{r.status === 'staged' && c.afin && <><ActionForm action={reimbursableAction.bind(null, r.id, t.id, 'accepted')} label="Accept" /><ActionForm action={reimbursableAction.bind(null, r.id, t.id, 'rejected')} label="Reject" danger /></>}</td></tr>)}</tbody></table></>}
           <div className="actions">
             {['draft', 'returned'].includes(A.status) && adv.mine && advStep('submit', 'Submit to Finance')}
-            {['finance_review', 'pending_finance'].includes(A.status) && c.afin && A.requested_by !== d.me && <>{advStep('finance_accept', 'Accept')}{A.status === 'finance_review' && advStep('finance_escalate', 'Escalate to Manager')}{advStep('finance_return', 'Return', true, true)}<span className="muted">Route for your limit: {adv.routing}</span></>}
+            {['finance_review', 'pending_finance'].includes(A.status) && c.afin && A.requested_by !== d.me && <>{advStep('finance_accept', 'Accept')}{A.status === 'finance_review' && advStep('finance_escalate', 'Escalate to Manager')}{advStep('finance_return', 'Return', true, true)}<span className="muted">With your limit: {adv.routing}</span></>}
             {A.status === 'pending_manager' && c.amgr && <>{advStep('manager_approve', 'Approve (Manager)')}{advStep('manager_return', 'Return', true, true)}</>}
             {c.payee && ['draft', 'finance_review', 'pending_manager', 'pending_admin', 'pending_finance', 'approved', 'returned'].includes(A.status) && <ActionForm action={advanceStep.bind(null, A.id, t.id, 'set_payee')} label="Set beneficiary"><label className="f">Pay to<select name="payee_id" defaultValue={A.vendor_id}>{d.vendors.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><input name="reason" placeholder="Reason if different from the GST-billing vendor" aria-label="Reason" /></ActionForm>}
             {c.utr && t.missing_reason && A.status === 'approved' && <ActionForm action={advanceStep.bind(null, A.id, t.id, 'link_utr')} label="Link existing UTR"><input name="utr" placeholder="UTR" aria-label="UTR" /><input type="date" name="paid_on" aria-label="Paid on" /><input name="amount" inputMode="decimal" placeholder="Full bank amount ₹" aria-label="Amount" /></ActionForm>}

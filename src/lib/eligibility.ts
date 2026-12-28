@@ -55,7 +55,7 @@ export async function preLoadingCheck(db: Db, actor: Actor, p: PreLoadingInput) 
   issues.push(...veh.issues);
   const vehicle = (await db.query('select * from vehicles where id=$1', [p.vehicleId])).rows[0];
   const route = p.routeId ? (await db.query('select * from routes where id=$1', [p.routeId])).rows[0] : undefined;
-  if (p.routeId && (!route || route.status === 'archived')) issues.push({ code: 'route_inactive', message: 'Route is missing or archived' });
+  if (p.routeId && (!route || route.status === 'archived')) issues.push({ code: 'route_inactive', message: 'The From and To places on this trip are no longer active' });
   if (p.driverId) {
     const d = (await db.query('select * from drivers where id=$1', [p.driverId])).rows[0];
     if (!d || d.status === 'archived') issues.push({ code: 'driver_inactive', message: 'Driver is missing or archived' });

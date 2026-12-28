@@ -6,7 +6,7 @@ import { audit } from './audit';
 import { sha256 } from './crypto';
 import { saveAttachment, scanWorkbookZip, sniff } from './files';
 import { CHARGES, IMPORT_ORDER, MANDATORY, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
-import { createRecord, updateRecord, type Row } from './masters/service';
+import { createRecord, updateRecord, type Row, canImport } from './masters/service';
 import { paiseToRupees } from './money';
 
 export const MAX_ROWS = 5000;
@@ -167,7 +167,7 @@ export interface BatchResult { batchId: string; master: string; status: string; 
 export async function previewImport(db: Db, actor: Actor, p: { master: string; filename: string; bytes: Buffer }): Promise<BatchResult> {
   const def = masterDef(p.master);
   if (!def.importable) throw invalid({ master: 'This master cannot be imported' });
-  requireAbility(actor, def.writeAbility); // roles/placement/rate approval stay in their own channels: only writers of this master may import it
+  if (!canImport(actor, p.master)) requireAbility(actor, def.writeAbility); // each row is then checked for Add or Edit on its own
   const hash = sha256(p.bytes);
   const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [p.master, hash])).rows[0];
   if (prior) return summarise(db, prior, true);
@@ -231,7 +231,7 @@ export async function commitImport(db: Db, actor: Actor, batchId: string, opts: 
   if (b.requires_approval) { // owner decision: a batch uploaded by Invoicing is applied only after a different Finance Head approves it
     requireAbility(actor, 'import.approve');
     if (isSelf(actor, b.created_by)) throw forbidden('The uploader cannot approve their own import');
-  } else requireAbility(actor, def.writeAbility);
+  } else if (!canImport(actor, def.entity)) requireAbility(actor, def.writeAbility);
   if (b.status === 'committed') return summarise(db, b, true);
   if (opts.skipBad && !b.valid_rows) throw conflict('Every row has a problem; there is nothing to import.');
   if (b.error_rows > 0 && !opts.skipBad) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);

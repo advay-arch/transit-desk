@@ -2,14 +2,13 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { run } from '@/lib/server';
 import { MASTERS, toFormValues } from '@/lib/masters/registry';
-import { canWrite, getRecord } from '@/lib/masters/service';
+import { canDelete, canWrite, getRecord } from '@/lib/masters/service';
 import { refOptions } from '@/lib/display';
 import { publicDef } from '@/lib/public-def';
 import { MasterForm, ActionForm } from '@/components/MasterForm';
 import { Attachments } from '@/components/Attachments';
 import { clientGstAction } from '@/app/actions-p3';
 import { effectiveSettings } from '@/lib/workflow';
-import { addDays } from '@/lib/delivery';
 import { istDate } from '@/lib/time';
 import { archiveAction, deleteRecordAction, saveMaster, placementAction, bankAction, kycAction, rateApprovalAction, pumpDiscountAction, chargePolicyAction } from '@/app/actions';
 import { listChargePolicies, listPumpDiscounts } from '@/lib/dated';
@@ -26,14 +25,14 @@ import { ratesForClient, selectRate } from '@/lib/rates';
 export default async function EditMaster({ params, searchParams }: { params: Promise<{ entity: string; id: string }>; searchParams: Promise<Record<string, string>> }) {
   const { entity, id } = await params; const sp = await searchParams;
   const def = MASTERS[entity];
-  if (!def || entity === 'vendor_bank' || entity === 'route') notFound();
+  if (!def || entity === 'vendor_bank' || def.internal) notFound();
   let d;
   try {
     d = await run(async (db, actor) => {
       const row = await getRecord(db, actor, entity, id);
       const hist = (await db.query(`select e.at, e.action, e.reason, e.revision, e.from_state, e.to_state, emp.full_name from audit_events e left join employees emp on emp.id = e.actor_employee_id where e.entity_type=$1 and e.entity_id=$2 order by e.id desc limit 50`, [entity, id])).rows;
       return {
-        row, hist, options: await refOptions(db, def), allowed: canWrite(actor, entity), admin: isAdmin(actor),
+        row, hist, options: await refOptions(db, def), allowed: canWrite(actor, entity), canDelete: canDelete(actor, entity), admin: isAdmin(actor),
         canPlace: can(actor, 'vendor.placement.set'), canKyc: can(actor, 'vendor.kyc.set'), canApproveRate: can(actor, 'rate.approve'), me: isAdmin(actor) ? '' : actor.employeeId, canBank: can(actor, 'vendor.bank.write'),
         bank: entity === 'vendor' ? await getBank(db, actor, id) : null,
         gst: entity === 'vendor' ? await gstHistory(db, actor, id) : [],
@@ -61,7 +60,6 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
   const todo: string[] = [];
   if (entity === 'vendor') { if (row.placement_status !== 'approved') todo.push(`Placement is ${row.placement_status}: no trip can be placed with this vendor`); if (row.kyc_status !== 'verified') todo.push(`KYC is ${row.kyc_status}`); if (!d.bank) todo.push('No bank details: it cannot appear on a bank batch'); }
   if (entity === 'vehicle' && docs && docs <= soon) todo.push(`A document ${docs < istDate(new Date()) ? 'expired' : 'expires'} on ${docs}`);
-  if (entity === 'route' && row.transit_days === null) todo.push('No delivery TAT: forecast dates fall back to the trip date');
   if (entity === 'rate_line' && row.approval_status !== 'approved') todo.push(`Approval is ${row.approval_status}: not used for quotes yet`);
   return (<>
     <p><Link href={back}>← Back to list</Link></p>
@@ -73,8 +71,6 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     {entity === 'client' && d.clientRates && <ClientRates clientId={id} archived={archived} {...d.clientRates} />}
     {entity === 'client' && <div className="card"><h3 style={{ marginTop: 0 }}>GST treatment</h3><p>{row.gst_pct !== null ? `${Number(row.gst_pct)}% (approved client-specific treatment)` : `${d.defaultGst ?? 'not set'}% (default treatment)`}. Each invoice keeps the treatment it was approved with.</p>
       {d.canGst ? <ActionForm action={clientGstAction.bind(null, id)} label="Save treatment"><input name="gst_pct" defaultValue={row.gst_pct ?? ''} placeholder="Blank = default" aria-label="GST percent" size={8} /><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></ActionForm> : <p className="muted">Only Finance or Administrator can set a client-specific treatment.</p>}</div>}
-    {entity === 'route' && (() => { const today = istDate(new Date()); const exp = row.transit_days !== null ? addDays(today, row.transit_days) : null; const pod = Math.min(7, row.pod_days ?? d.defaultPod ?? 7); return <div className="card"><h3 style={{ marginTop: 0 }}>Derived dates (forecast)</h3>
-      <p>{exp ? <>A trip dated today ({today}) is expected to be delivered on <strong>{exp}</strong> (Delivery TAT {row.transit_days} days). With the client's POD window (up to 7 days; {pod} used when the client has none) the POD would be due <strong>{addDays(exp, pod)}</strong>.</> : 'No Delivery TAT is set on this route, so forecast dates fall back to the trip date.'} Once actual delivery is recorded, the live POD due date uses it instead.</p></div>; })()}
     {entity === 'rate_line' && <div className="card"><h3 style={{ marginTop: 0 }}>Approval <span className={`badge ${row.approval_status === 'approved' ? 'good' : row.approval_status === 'rejected' ? 'bad' : 'warn'}`}>{row.approval_status}</span></h3>
       <p className="muted">{row.approval_status === 'approved' ? 'This rate can be used for quotes.' : 'Only approved rates are used for quotes. Any change to a rate line sends it back for approval.'}{row.approval_note ? ` Note: ${row.approval_note}` : ''}</p>
       {row.approval_status === 'pending' && d.canApproveRate ? (row.created_by === d.me || row.updated_by === d.me ? <p className="muted">You keyed or last changed this line, so someone else must approve it.</p> : <><ActionForm action={rateApprovalAction.bind(null, id, 'approved')} label="Approve" /><ActionForm action={rateApprovalAction.bind(null, id, 'rejected')} label="Reject" danger><input name="reason" placeholder="Reason (required)" aria-label="Rejection reason" /></ActionForm></>) : null}</div>}
@@ -84,7 +80,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     {d.allowed && <div className="card" id="remove">{archived
       ? <ActionForm action={archiveAction.bind(null, entity, id, false)} label="Unblock" />
       : <ActionForm action={archiveAction.bind(null, entity, id, true)} label="Block" danger><input name="reason" placeholder={d.admin ? 'Reason (optional)' : 'Reason (required)'} aria-label="Reason" /></ActionForm>}
-      {d.admin && <ActionForm action={deleteRecordAction.bind(null, entity, id)} label="Delete permanently" danger><label className="chk"><input type="checkbox" required /> Yes, delete this</label></ActionForm>}</div>}
+      {d.canDelete && <ActionForm action={deleteRecordAction.bind(null, entity, id)} label="Delete permanently" danger><label className="chk"><input type="checkbox" required /> Yes, delete this</label></ActionForm>}</div>}
     <span id="approvals" />
     {entity === 'vendor' && <div className="card"><h3 style={{ marginTop: 0 }}>Placement approval</h3>
       {d.canPlace ? <ActionForm action={placementAction.bind(null, id)} label="Set placement">

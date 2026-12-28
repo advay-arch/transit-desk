@@ -14,7 +14,7 @@ export async function ensureLane(db: Db, actor: Actor, originId: string, destina
   if (!o || o.status !== 'active') e.origin_place_id = 'Select an active place'; else if (!['origin', 'both'].includes(o.allowed_as)) e.origin_place_id = 'This place is not allowed as an origin';
   if (!t || t.status !== 'active') e.destination_place_id = 'Select an active place'; else if (!['destination', 'both'].includes(t.allowed_as)) e.destination_place_id = 'This place is not allowed as a destination';
   if (Object.keys(e).length) throw invalid(e);
-  // Without route.write a rate row may only FILL a blank lane detail; changing a value others rely on (delivery days, approval scope) stays with route.write.
+  // Without permission to edit rates a new rate row may only FILL a blank lane detail; changing one others rely on (delivery days, approval scope) needs Edit on client rates.
   const pick = (col: string, n: string) => (overwrite ? `coalesce(${n},${col})` : `coalesce(${col},${n})`);
   const set = (id: string) => db.query(`update routes set transit_days=${pick('transit_days', '$2')}, pod_days=${pick('pod_days', '$3')}, distance_km=${pick('distance_km', '$4')}, default_consignee=${pick('default_consignee', '$5')}, approval_region=${pick('approval_region', '$7')}, approval_location=${pick('approval_location', '$8')}, updated_by=$6, updated_at=now(), revision=revision+1
     where id=$1 and ($2::int is not null or $3::int is not null or $4::numeric is not null or $5::text is not null or $7::text is not null or $8::text is not null)`, [id, d.transit_days ?? null, d.pod_days ?? null, d.distance_km ?? null, d.default_consignee ?? null, actor.employeeId, d.approval_region ?? null, d.approval_location ?? null]);

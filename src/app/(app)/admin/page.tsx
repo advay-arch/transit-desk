@@ -52,7 +52,7 @@ export default async function AdminOverview() {
         <li>{d.people.noUsername > 0 ? <><Pill tone="due">{d.people.noUsername}</Pill> staff have no username yet; they sign in with an emailed code or Google. <Link href="/admin/access">Issue usernames</Link></> : 'Every non-Admin has a username.'}</li>
         <li>{d.people.help > 0 ? <><Pill tone="bad">{d.people.help}</Pill> unread sign-in help request(s). <Link href="/notifications?kind=help_request">Open them</Link></> : 'No sign-in help requests waiting.'}</li>
         <li><Link href="/admin/work-allocation">{d.people.overrides} override request(s) waiting for a decision</Link></li>
-        <li><Link href="/admin/access/roles">Role permissions</Link> · <Link href="/admin/access/managers">Reporting managers</Link> · <Link href="/admin/work-allocation">Work allocation</Link></li></ul></Panel>
+        <li><Link href="/admin/access-control">Access Control Levels</Link> · <Link href="/admin/access/managers">Reporting managers</Link> · <Link href="/admin/work-allocation">Work allocation</Link></li></ul></Panel>
     <Panel title="3. Resolve exceptions" sub={open ? `${open} item(s) need a decision. Each opens the exact list it counts.` : 'Nothing is waiting.'}>
       <ul className="workcards">{d.ex.map((t) => <li key={t.label}><Link href={t.href} className="workcard"><strong>{t.n}</strong><span>{t.label}</span><span className="go">Open →</span></Link></li>)}</ul></Panel>
     <Panel title="Recent access, settings and import changes"><div className="scrollx"><table><thead><tr><th>When (IST)</th><th>Who</th><th>What</th><th>Reason</th></tr></thead><tbody>
