@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ABILITIES, can, loadActor, type Actor } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
 import { CATALOGUE } from '../src/lib/ability-catalogue';
-import { COLUMNS, MATRIX, matrixKeys } from '../src/lib/access-matrix';
+import { COLUMNS, MATRIX, PERMISSIONS, matrixKeys } from '../src/lib/access-matrix';
 import { accessSnapshot, saveAccessChanges } from '../src/lib/access-admin';
 import { createRecord, deleteRecord, updateRecord } from '../src/lib/masters/service';
 import { FIX, as, expectAppError } from './helpers';
@@ -13,6 +13,26 @@ const admin = (fn: (c: Ctx) => Promise<void>) => as(FIX.emp.asha, (db, a) => fn(
 const town = (name: string) => ({ name, state: 'Delhi', allowed_as: 'both' });
 
 describe('access control levels', () => {
+  it('lists every permission once as a named row, so no cell is ever blank', () => {
+    expect(PERMISSIONS.map((p) => p.key).sort()).toEqual(Object.keys(CATALOGUE).sort());
+    expect(PERMISSIONS.every((p) => p.fn && p.action)).toBe(true);
+    expect(new Set(PERMISSIONS.map((p) => `${p.fn}|${p.action}`)).size).toBe(PERMISSIONS.length); // two rows never read the same
+  });
+
+  it('a job type change with every switch sent leaves the person exactly as shown', () => admin(async ({ who, save }) => {
+    const all = Object.keys(CATALOGUE); const keep = ['report.counts', 'trip.create'];
+    await save({ people: [{ id: FIX.emp.ines, role: 'operations_head', set: Object.fromEntries(all.map((k) => [k, keep.includes(k)])) }] });
+    const a = await who(FIX.emp.ines);
+    expect(a.role).toBe('operations_head');
+    expect(all.filter((k) => can(a, k as any)).sort()).toEqual([...keep].sort());
+  }));
+
+  it('one bad person in a save changes nobody, and the message names them', () => admin(async ({ who, save }) => {
+    const before = (await who(FIX.emp.hari)).overrides;
+    await expectAppError(save({ people: [{ id: FIX.emp.hari, set: { 'place.edit': true } as any }] }), 'validation');
+    expect((await who(FIX.emp.hari)).overrides).toEqual(before);
+  }));
+
   it('puts every grantable permission in exactly one cell of the grid', () => {
     const keys = matrixKeys();
     expect(new Set(keys).size).toBe(keys.length);

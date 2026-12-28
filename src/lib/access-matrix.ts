@@ -67,3 +67,10 @@ export const MATRIX: { area: string; rows: MatrixRow[] }[] = [
 
 export const rowKeys = (r: MatrixRow): Ability[] => [...COLUMNS.flatMap(([c]) => (r[c] ? [r[c]!] : [])), ...(r.other ?? []).map(([k]) => k)];
 export const matrixKeys = (): Ability[] => MATRIX.flatMap((g) => g.rows.flatMap(rowKeys));
+
+/** The same permissions as a flat list, one real permission per entry: "Clients" + "Add". Nothing is blank because an entry exists only where a permission does. */
+export interface Permission { key: Ability; area: string; fn: string; action: string }
+export const PERMISSIONS: Permission[] = MATRIX.flatMap((g) => g.rows.flatMap((r) => [
+  ...COLUMNS.flatMap(([c, l]) => (r[c] ? [{ key: r[c]!, area: g.area, fn: r.label, action: l }] : [])),
+  ...(r.other ?? []).map(([key, l]) => ({ key, area: g.area, fn: r.label, action: l })),
+]));

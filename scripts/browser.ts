@@ -835,32 +835,39 @@ journey('Already-settled LR opens its own settlement; a role without settlement 
   return r.lr_no;
 });
 
-journey('Access Control Levels: job type defaults, one click changes every ticked person, reporting links editable, all Administrator-only', async () => {
+journey('Access Control Levels: one grid, people across and permissions down, no blank cells, bulk edit, save sticks after reload, reporting links editable, all Administrator-only', async () => {
   const asha = await as('asha'); const ines = await as('ines'); const finch = await as('finch');
-  const area = (name: string) => asha.getByRole('group', { name: 'Functions shown' }).getByRole('button', { name }).click();
-  const cell = (what: string) => asha.locator(`.acl button.acl-sw[title="${what}"]`);
-  await go(asha, '/admin/access-control?view=roles'); await area('Vendor payments and bank');
-  const fe = asha.locator('.acl tbody', { hasText: 'Finance Executive' });
-  const pressed = (what: string) => fe.locator(`button[title="${what}"]`).getAttribute('aria-pressed');
-  assert(await pressed('Add Bank payment batches') === 'true' && await pressed('Approve Bank payment batches') === 'false' && await pressed('Pay, Vendor settlements') === 'false', 'the Finance Executive defaults are not "prepare and record, never approve or pay"');
+  const sw = (perm: string, who: string) => asha.locator(`.acl button.acl-sw[title^="${perm}, ${who}"]`);
+  await go(asha, '/admin/access-control');
+  assert(await asha.locator('.acl-na, .acl td:empty').count() === 0, 'the grid has blank or dashed cells');
+  const cells = await asha.locator('.acl tbody tr:not(.acl-area) td').count(), buttons = await asha.locator('.acl tbody button.acl-sw').count();
+  assert(cells > 0 && cells === buttons, `every cell must be a Y/N switch (${buttons} of ${cells})`);
+  assert(await asha.getByRole('link', { name: 'Job type defaults' }).count() === 0, 'there is still a second Job type defaults view');
 
   const sees = async () => { await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); return (await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count()) > 0; };
   assert(!(await sees()), 'Invoicing saw Bank Payment before it was granted');
   const setBoth = async (want: boolean) => {
-    await go(asha, '/admin/access-control'); await area('Vendor payments and bank');
-    for (const name of ['Ines', 'Omar']) await asha.locator('.acl tbody', { hasText: name }).locator('th input[type=checkbox]').check();
-    const first = asha.locator('.acl tbody', { hasText: 'Ines' }).locator('button[title="View Bank payment batches"]');
-    if ((await first.getAttribute('aria-pressed')) !== String(want)) await first.click();
-    for (const name of ['Ines', 'Omar']) assert(await asha.locator('.acl tbody', { hasText: name }).locator('button[title="View Bank payment batches"]').getAttribute('aria-pressed') === String(want), `one click did not change ${name}`);
+    await go(asha, '/admin/access-control');
+    for (const name of ['Ines', 'Omar']) { const b = sw('View, Bank payment batches', name); if ((await b.getAttribute('aria-pressed')) !== String(want)) await b.click(); }
+    for (const name of ['Ines', 'Omar']) assert(await sw('View, Bank payment batches', name).getAttribute('aria-pressed') === String(want), `${name}'s switch did not change`);
     await asha.getByRole('button', { name: 'Save changes' }).click(); await asha.locator('.acl-save .ok-inline').waitFor();
+    await go(asha, '/admin/access-control');
+    for (const name of ['Ines', 'Omar']) assert(await sw('View, Bank payment batches', name).getAttribute('aria-pressed') === String(want), `${name}'s saved switch is not there after reload`);
   };
   try {
     await setBoth(true); assert(await sees(), 'the granted permission did not reach the person\u2019s menu');
-    assert(await cell('View Bank payment batches').count() > 1, 'the grid did not reload');
   } finally {
     await setBoth(false);
   }
   assert(!(await sees()), 'switching it off did not take the permission away');
+
+  // a row button sets the permission for everyone shown, and Discard puts it back
+  await go(asha, '/admin/access-control');
+  await asha.getByRole('button', { name: /^Allow View, Bank payment batches, for everyone shown/ }).click();
+  const total = await asha.locator('button.acl-sw[title^="View, Bank payment batches"][aria-pressed=true]').count();
+  assert(total === await asha.locator('button.acl-sw[title^="View, Bank payment batches"]').count(), 'the row button did not switch everyone on');
+  await asha.getByRole('button', { name: 'Discard' }).click();
+  assert(/No unsaved changes/.test(await asha.locator('.acl-save').innerText()), 'Discard did not clear the changes');
 
   // the person page no longer edits permissions; reporting links stay editable there
   await go(asha, `/admin/access/${FIX.emp.omar}`); assert(!(await asha.locator('#access').count()), 'the person page still has the old access section');
@@ -872,7 +879,7 @@ journey('Access Control Levels: job type defaults, one click changes every ticke
   await asha.waitForFunction(() => !/Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
 
   // nobody else sees any of it
-  for (const path of ['/admin/access', '/admin/access-control', '/admin/access/managers']) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/could not be found/i.test(t) && !/People & access|Function \/ Activity/.test(t), `${path} was shown to Finance`); }
+  for (const path of ['/admin/access', '/admin/access-control', '/admin/access/managers']) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/could not be found/i.test(t) && !/People & access|Find a permission/.test(t), `${path} was shown to Finance`); }
   assert(await finch.getByRole('link', { name: 'Access Control Levels', exact: true }).count() === 0, 'Finance sees the Access Control Levels link');
 
   const narrow = await as('asha', 390); await go(narrow, '/admin/access-control');
