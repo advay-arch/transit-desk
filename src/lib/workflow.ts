@@ -5,7 +5,7 @@ import { invalid } from './errors';
 import { istLocalToUtc } from './time';
 import { rupeesToPaise } from './money';
 
-export type SettingGroup = 'lr_numbering' | 'advance_policy' | 'pod_invoicing' | 'p3_policy' | 'billing';
+export type SettingGroup = 'lr_numbering' | 'advance_policy' | 'pod_invoicing' | 'p3_policy' | 'billing' | 'letterhead';
 export const DEFAULTS = {
   // Q9: ADV/FY/sequence, from 0001 on 1 April. 'continuous' and 'calendar_year' remain for older configurations.
   lr_numbering: { lr_prefix: 'ADV', sequence_mode: 'fy', digits: 4, start_seq: 1 },
@@ -21,6 +21,8 @@ export const DEFAULTS = {
   p3_policy: { mixed_invoice_receipts: null as string | null },
   // P3-07: invoice and note series (prefix/FY/sequence). Numbering is refused until a prefix is configured.
   billing: { invoice_prefix: null as string | null, invoice_start: 1, credit_prefix: null as string | null, debit_prefix: null as string | null, note_start: 1 },
+  // our own details printed at the head of a client's freight bill
+  letterhead: { company_name: '', address: '', phone: '', email: '', gstin: '', sac: '' },
 };
 export interface EffectiveSettings {
   lr_numbering: typeof DEFAULTS.lr_numbering;
@@ -28,6 +30,7 @@ export interface EffectiveSettings {
   pod_invoicing: typeof DEFAULTS.pod_invoicing;
   p3_policy: typeof DEFAULTS.p3_policy;
   billing: typeof DEFAULTS.billing;
+  letterhead: typeof DEFAULTS.letterhead;
 }
 
 function validate(group: SettingGroup, raw: Record<string, any>): { values: Record<string, any>; errors: Record<string, string> } {
@@ -55,6 +58,14 @@ function validate(group: SettingGroup, raw: Record<string, any>): { values: Reco
     int('invoice_start', 1, 2_000_000_000); int('note_start', 1, 2_000_000_000);
     if (!e.invoice_prefix && !e.credit_prefix && !e.debit_prefix && new Set([v.invoice_prefix, v.credit_prefix, v.debit_prefix]).size < 3) e.credit_prefix = 'Invoice, credit-note and debit-note series need three different prefixes';
   }
+  else if (group === 'letterhead') {
+    for (const k of ['company_name', 'address', 'phone', 'email', 'gstin', 'sac']) v[k] = String(raw[k] ?? '').replace(/\r/g, '').trim();
+    v.gstin = v.gstin.toUpperCase();
+    if (!v.company_name) e.company_name = 'Enter the company name';
+    if (!v.address) e.address = 'Enter the address';
+    if (v.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v.gstin)) e.gstin = 'Enter a valid 15-character GSTIN';
+    for (const k of Object.keys(v)) if (v[k].length > 300) e[k] = 'Use up to 300 characters';
+  }
   else { int('default_pod_days', 0, 7); pct('default_client_gst_pct'); }
   return { values: v, errors: e };
 }
@@ -77,7 +88,7 @@ export async function saveSettings(db: Db, actor: Actor, group: SettingGroup, ra
 
 /** Settings in force at `at`. Each group resolves independently by its own effective time. */
 export async function effectiveSettings(db: Db, at?: Date): Promise<EffectiveSettings> {
-  const out: any = { lr_numbering: { ...DEFAULTS.lr_numbering }, advance_policy: { ...DEFAULTS.advance_policy }, pod_invoicing: { ...DEFAULTS.pod_invoicing }, p3_policy: { ...DEFAULTS.p3_policy }, billing: { ...DEFAULTS.billing } };
+  const out: any = { lr_numbering: { ...DEFAULTS.lr_numbering }, advance_policy: { ...DEFAULTS.advance_policy }, pod_invoicing: { ...DEFAULTS.pod_invoicing }, p3_policy: { ...DEFAULTS.p3_policy }, billing: { ...DEFAULTS.billing }, letterhead: { ...DEFAULTS.letterhead } };
   const r = await db.query(
     `select distinct on (setting_group) setting_group, values from workflow_setting_revisions where effective_from <= coalesce($1::timestamptz, clock_timestamp()) order by setting_group, effective_from desc, seq desc`, [at ?? null]);
   for (const row of r.rows) out[row.setting_group] = { ...out[row.setting_group], ...row.values };

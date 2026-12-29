@@ -70,7 +70,7 @@ describe('write grants and denials through the real services', () => {
     await expectAppError(as(FIX.emp.finch, (db, a) => createRecord(db, a, 'driver', { name: 'X', phone: '9000000999' })), 'forbidden');
   });
   it('Finance maintains petrol pumps; Operations Head cannot', async () => {
-    const pump = { name: 'P', location: 'L', state: 'S', discount_paise: '1' };
+    const pump = { name: 'P', location: 'L', state: 'Goa', discount_paise: '1' };
     await as(FIX.emp.finch, (db, a) => createRecord(db, a, 'petrol_pump', pump));
     await expectAppError(as(FIX.emp.hari, (db, a) => createRecord(db, a, 'petrol_pump', pump)), 'forbidden');
   });

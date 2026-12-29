@@ -1,6 +1,6 @@
 // Phase 3: multi-LR client invoices, approval, rejection, submission and due date. Sample, synthetic GST policy comes from settings.
 import type { Db } from './db';
-import { type Actor, clientInScope, requireAbility, can, isSelf } from './access';
+import { type Actor, clientInScope, requireAbility, can, isSelf, isAdmin } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { inWindow } from './retention';
@@ -12,6 +12,38 @@ import { clientScope, tripScope } from './scope';
 import { pctToBp, taxOn } from './tax';
 import { advanceBlocker, podTypeBlocker } from './clearance';
 import { postLedger } from './ledger';
+import { billTotals, freightFor, validQty, type BillLine } from './bill';
+
+/** Same GST state (first two digits) means SGST + CGST; unknown is treated as same state. */
+export const intraState = (ours: string | null | undefined, theirs: string | null | undefined) => !ours || !theirs || ours.slice(0, 2) === theirs.slice(0, 2);
+
+/** A price typed for the whole trip, or a per-trip contract, is not a rate per tonne even when it divides evenly. */
+async function withPriceKind(db: Db, t: Row): Promise<Row> {
+  const perTrip = (await db.query(`select 1 from rate_lines where id=$1 and billing_basis='per_trip'`, [t.rate_line_id])).rowCount;
+  return { ...t, lump_sum: t.manual_revenue_paise !== null || !!perTrip };
+}
+
+/** What one LR bills. A freight bill pays the saved per-tonne rate on the delivered quantity; charges stay as saved. */
+function lrBase(t: Row, format: string, delivered?: string): bigint {
+  const revenue = big(t.quote?.components?.revenue);
+  if (format !== 'jsw_cement') return revenue;
+  const freight = big(t.quote?.components?.base ?? t.quote?.components?.revenue);
+  return revenue - freight + freightFor(freight, String(t.tonnes), delivered ?? String(t.tonnes), t.lump_sum).freight;
+}
+
+/** The bill columns as they are first filled from the trip; the preparer can correct them until approval. */
+async function billLine(db: Db, t: Row): Promise<BillLine> {
+  const x = (await db.query(`select v.number vehicle_no, p.name destination, p.city_code, r.business_sub_type from trips t join vehicles v on v.id=t.vehicle_id join places p on p.id=t.destination_place_id left join rate_lines r on r.id=t.rate_line_id where t.id=$1`, [t.id])).rows[0];
+  const loaded = String(t.tonnes);
+  const freight = big(t.quote?.components?.base ?? t.quote?.components?.revenue);
+  const f = freightFor(freight, loaded, loaded, t.lump_sum);
+  const sub = String(x.business_sub_type ?? '');
+  return {
+    consignor_invoice_no: t.extra?.goods_invoice_number ?? '', consignor_invoice_date: t.extra?.goods_invoice_date ?? '', sales_document: '', shipment_no: t.extra?.shipment_ref ?? '',
+    vehicle_no: x.vehicle_no, consignee: t.consignee, city_code: x.city_code ?? '', destination: x.destination, product: /bag/i.test(sub) ? 'BAG' : /bulk/i.test(sub) ? 'BULK' : sub.toUpperCase(),
+    loaded, delivered: loaded, rate_paise: f.rate === null ? null : f.rate.toString(), freight_paise: f.freight.toString(),
+  };
+}
 
 export const MAX_LRS = 100; // the operating manual's limit until the owner changes it
 export const INVOICE_LABEL: Record<string, string> = { pending_approval: 'Awaiting approval', approved: 'Approved', rejected: 'Rejected' };
@@ -73,35 +105,39 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   // lock every LR in a fixed order so simultaneous invoices serialise instead of interleaving
   const trips = (await db.query('select * from trips where id = any($1) order by id for update', [ids])).rows;
   if (trips.length !== ids.length) throw notFound('One or more LRs were not found');
+  const format: string = client.bill_format ?? 'standard';
+  const letterhead = (await effectiveSettings(db, now)).letterhead;
   const lines: { t: Row; adj: Row[]; base: bigint; adjTotal: bigint }[] = [];
   const problems: string[] = [];
   const gstins = new Set(trips.map((t) => t.billing_gstin ?? client.gstin ?? ''));
   if (gstins.size > 1) throw invalid({ trip_ids: `One invoice carries one billing GSTIN; the selected LRs use ${[...gstins].map((g) => g || '(none)').join(', ')}` });
   const billGstin = [...gstins][0] || null;
-  for (const t of trips) {
+  for (const row of trips) {
+    const t = await withPriceKind(db, row);
     if (t.client_id !== input.client_id) { problems.push(`${t.lr_no ?? t.hard_lr_ref}: belongs to a different client; one invoice carries one client`); continue; }
     const b = await lrBlockers(db, t);
     if (b.length) { problems.push(`${t.lr_no}: ${b.join('; ')}`); continue; }
     const adj = await pendingAdjustments(db, t.id);
-    lines.push({ t, adj, base: big(t.quote.components.revenue), adjTotal: adj.reduce((s: bigint, a: Row) => s + big(a.client_amount_paise), 0n) });
+    lines.push({ t, adj, base: lrBase(t, format), adjTotal: adj.reduce((s: bigint, a: Row) => s + big(a.client_amount_paise), 0n) });
   }
   if (problems.length) throw invalid({ trip_ids: problems.join(' | ') });
   const base = lines.reduce((s, l) => s + l.base + l.adjTotal, 0n);
-  const tax = taxOn(base, gst);
+  const { tax, gross } = billTotals(base, gst, format, intraState(letterhead.gstin, billGstin));
   // The final number comes from the Billing Settings series at approval, so rejected drafts never leave a gap. Until then the invoice carries a draft number.
   const no = `DRAFT-${String(await nextSeq(db, actor.orgId, 'invoice_draft', 1)).padStart(6, '0')}`;
   await db.query('savepoint inv');
   let inv: Row;
   try {
-    inv = (await db.query(`insert into invoices (org_id, invoice_no, client_id, invoice_date, prepared_on, billing_name, billing_gstin, base_paise, tax_pct, tax_paise, gross_paise, credit_days, credit_start, created_by, gst_source)
-      values ($1,$2,$3,$4,$14,$5,$6,$7,$8,$9,$10,$11,$12,$13,$15) returning *`, [actor.orgId, no, client.id, input.invoice_date, client.name, billGstin, base, gst, tax, base + tax, client.credit_days, client.credit_start, actor.employeeId, today, gstSource])).rows[0];
+    inv = (await db.query(`insert into invoices (org_id, invoice_no, client_id, invoice_date, prepared_on, billing_name, billing_gstin, base_paise, tax_pct, tax_paise, gross_paise, credit_days, credit_start, created_by, gst_source, bill_format)
+      values ($1,$2,$3,$4,$14,$5,$6,$7,$8,$9,$10,$11,$12,$13,$15,$16) returning *`, [actor.orgId, no, client.id, input.invoice_date, client.name, billGstin, base, gst, tax, gross, client.credit_days, client.credit_start, actor.employeeId, today, gstSource, format])).rows[0];
   } catch (err: any) {
     await db.query('rollback to savepoint inv');
     throw err;
   }
   for (const l of lines) {
     await db.query('savepoint lr');
-    try { await db.query(`insert into invoice_lrs (org_id, invoice_id, trip_id, base_paise, adjustments_paise) values ($1,$2,$3,$4,$5)`, [actor.orgId, inv.id, l.t.id, l.base, l.adjTotal]); }
+    const bill = format === 'jsw_cement' ? await billLine(db, l.t) : {};
+    try { await db.query(`insert into invoice_lrs (org_id, invoice_id, trip_id, base_paise, adjustments_paise, bill) values ($1,$2,$3,$4,$5,$6)`, [actor.orgId, inv.id, l.t.id, l.base, l.adjTotal, JSON.stringify(bill)]); }
     catch (err: any) {
       await db.query('rollback to savepoint lr');
       if (err.code === '23505') { const o = (await db.query(`select i.invoice_no from invoice_lrs il join invoices i on i.id=il.invoice_id where il.trip_id=$1 and il.active`, [l.t.id])).rows[0]; throw conflict(`${l.t.lr_no} is already reserved by invoice ${o?.invoice_no ?? 'another invoice'}`); }
@@ -129,28 +165,61 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
   if (!rows.length) throw conflict('This invoice has no active LRs');
   if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('GST policy is missing; the invoice cannot be approved');
   const snap: Row[] = []; let base = 0n; const problems: string[] = [];
-  const clientRow = (await db.query('select gstin from clients where id=$1', [inv.client_id])).rows[0];
+  const clientRow = (await db.query('select name, gstin, address, vendor_code, bill_prefix, bill_start from clients where id=$1', [inv.client_id])).rows[0];
+  const settings = await effectiveSettings(db, now);
+  const freightBill = inv.bill_format === 'jsw_cement';
+  if (freightBill && !settings.letterhead.company_name) throw conflict('Company details are not set. An Administrator fills them in Settings, under Billing, before this bill can be approved.');
   for (const r of rows) {
-    const t = (await db.query('select * from trips where id=$1 for update', [r.trip_id])).rows[0];
+    const t = await withPriceKind(db, (await db.query('select * from trips where id=$1 for update', [r.trip_id])).rows[0]);
     if ((t.billing_gstin ?? clientRow.gstin ?? null) !== inv.billing_gstin) problems.push(`${t.lr_no}: billing GSTIN changed since the invoice was prepared`);
     const b = await lrBlockers(db, t); if (b.length) problems.push(`${t.lr_no}: ${b.join('; ')}`);
-    if (big(t.quote?.components?.revenue) !== big(r.base_paise)) problems.push(`${t.lr_no}: saved price changed since the invoice was prepared`);
+    if (lrBase(t, inv.bill_format, r.bill?.delivered) !== big(r.base_paise)) problems.push(`${t.lr_no}: saved price changed since the invoice was prepared`);
     const adj = (await db.query(`select id, category, client_amount_paise from adjustments where invoice_id=$1 and trip_id=$2 and status='approved' and client_effect='charge'`, [id, r.trip_id])).rows;
     const adjTotal = adj.reduce((s: bigint, a: Row) => s + big(a.client_amount_paise), 0n);
     if (adjTotal !== big(r.adjustments_paise)) problems.push(`${t.lr_no}: an included adjustment is no longer approved`);
     base += big(r.base_paise) + big(r.adjustments_paise);
-    snap.push({ trip_id: t.id, lr_no: t.lr_no, hard_lr_ref: t.hard_lr_ref, trip_date: t.trip_date, base: String(r.base_paise), adjustments: adj.map((a) => ({ id: a.id, category: a.category, amount: String(a.client_amount_paise) })), adjustments_total: String(r.adjustments_paise), quote_hash: t.quote?.hash ?? null });
+    snap.push({ trip_id: t.id, lr_no: t.lr_no, hard_lr_ref: t.hard_lr_ref, trip_date: t.trip_date, base: String(r.base_paise), adjustments: adj.map((a) => ({ id: a.id, category: a.category, amount: String(a.client_amount_paise) })), adjustments_total: String(r.adjustments_paise), quote_hash: t.quote?.hash ?? null, bill: r.bill });
   }
   if (problems.length) throw invalid({ approval: problems.join(' | ') });
   if (base !== big(inv.base_paise)) throw conflict('The invoice total no longer matches its LRs');
-  const fy = await seriesFy(db, actor.orgId, inv.invoice_date); const bs = (await effectiveSettings(db, now)).billing;
-  if (bs.invoice_prefix === null) throw conflict('Invoice numbering is not configured. Set the prefix and starting number in Billing Settings before approving.');
-  const no = `${bs.invoice_prefix}/${fy}/${String(await nextSeq(db, actor.orgId, `invoice:${fy}`, bs.invoice_start ?? 1)).padStart(4, '0')}`;
+  const fy = await seriesFy(db, actor.orgId, inv.invoice_date); const bs = settings.billing;
+  const own = String(clientRow.bill_prefix ?? '').trim().toUpperCase(); // a client with its own series: PREFIX/0001/26-27
+  if (!own && bs.invoice_prefix === null) throw conflict('Invoice numbering is not configured. Set the prefix and starting number in Billing Settings before approving.');
+  const no = own
+    ? `${own}/${String(await nextSeq(db, actor.orgId, `invoice:${own}:${fy}`, clientRow.bill_start ?? 1)).padStart(4, '0')}/${fy.slice(2)}`
+    : `${bs.invoice_prefix}/${fy}/${String(await nextSeq(db, actor.orgId, `invoice:${fy}`, bs.invoice_start ?? 1)).padStart(4, '0')}`;
   const r = (await db.query(`update invoices set status='approved', invoice_no=$4, fy=$5, numbered_at=now(), approved_by=$2, approved_at=now(), snapshot=$3, version=version+1, updated_at=now() where id=$1 returning *`,
-    [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap }), no, fy])).rows[0];
+    [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap, bill_format: inv.bill_format, ...(freightBill ? { letterhead: settings.letterhead, client: { name: clientRow.name, address: clientRow.address, gstin: inv.billing_gstin, vendor_code: clientRow.vendor_code } } : {}) }), no, fy])).rows[0];
   await postLedger(db, actor, { party: 'client', partyId: inv.client_id, type: 'invoice', amount: big(inv.gross_paise), key: `inv:${id}`, invoiceId: id }); // posted once, when the invoice is issued
   await ev(db, actor, 'invoice', id, 'approved', { effectiveDate: istDate(now), detail: { invoice_no: no, fy } });
   return r;
+}
+
+export type BillEdit = Partial<Record<'consignor_invoice_no' | 'consignor_invoice_date' | 'sales_document' | 'shipment_no' | 'city_code' | 'product' | 'delivered', string>>;
+/** The preparer corrects the bill columns while the invoice awaits approval; a changed delivered quantity re-prices the line and the totals. */
+export async function updateBill(db: Db, actor: Actor, id: string, edits: Record<string, BillEdit>, now = new Date()): Promise<void> {
+  requireAbility(actor, 'invoice.create');
+  const inv = await loadInvoice(db, actor, id, true);
+  if (inv.status !== 'pending_approval' || inv.bill_format !== 'jsw_cement') throw conflict('Bill columns can be changed only on a freight bill awaiting approval');
+  // an approver must not be able to change quantities and then approve their own change
+  if (!isAdmin(actor) && inv.created_by !== actor.employeeId) throw forbidden('Only the person who prepared this bill can change it');
+  const rows = (await db.query('select * from invoice_lrs where invoice_id=$1 and active', [id])).rows;
+  let base = 0n;
+  for (const r of rows) {
+    const e = edits[r.id] ?? {};
+    const t = await withPriceKind(db, (await db.query('select * from trips where id=$1', [r.trip_id])).rows[0]);
+    const bill = { ...r.bill } as BillLine;
+    for (const k of ['consignor_invoice_no', 'consignor_invoice_date', 'sales_document', 'shipment_no', 'city_code', 'product', 'delivered'] as const) if (e[k] !== undefined) bill[k] = e[k]!.trim().slice(0, 60);
+    if (!validQty(bill.delivered, bill.loaded)) throw invalid({ [`${r.id}.delivered`]: `${t.lr_no}: delivered quantity must be from 0 to the loaded ${bill.loaded}` });
+    if (bill.consignor_invoice_date && !isValidDate(bill.consignor_invoice_date)) throw invalid({ [`${r.id}.consignor_invoice_date`]: `${t.lr_no}: enter a valid invoice date` });
+    const line = lrBase(t, inv.bill_format, bill.delivered);
+    bill.freight_paise = freightFor(big(t.quote?.components?.base ?? t.quote?.components?.revenue), bill.loaded, bill.delivered, t.lump_sum).freight.toString();
+    await db.query('update invoice_lrs set bill=$2, base_paise=$3 where id=$1', [r.id, JSON.stringify(bill), line]);
+    base += line + big(r.adjustments_paise);
+  }
+  const { tax, gross } = billTotals(base, String(inv.tax_pct), inv.bill_format, intraState((await effectiveSettings(db, now)).letterhead.gstin, inv.billing_gstin));
+  await db.query('update invoices set base_paise=$2, tax_paise=$3, gross_paise=$4, version=version+1, updated_at=now() where id=$1', [id, base, tax, gross]);
+  await ev(db, actor, 'invoice', id, 'bill_edited', { detail: { base: base.toString() } });
 }
 
 /** Reject: releases every LR and adjustment for re-selection and keeps the rows as history. Approved invoices are corrected through notes, never rejected. */

@@ -2,14 +2,17 @@ import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { getInvoice } from '@/lib/invoices';
 import { formatInr } from '@/lib/money';
+import { billDoc } from '@/lib/bill-doc';
+import { FreightBill } from './FreightBill';
 
 /** Printable view from the frozen snapshot. The legal tax-invoice layout is not in the repo, so every page is stamped SAMPLE. */
 export default async function PrintInvoice({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const d = await runOrDenied((db, a) => getInvoice(db, a, id));
+  const d = await runOrDenied(async (db, a) => { const g = await getInvoice(db, a, id); return { ...g, doc: g.invoice.bill_format === 'jsw_cement' ? await billDoc(db, g) : null }; });
   if (!d) return <Denied />;
   const i = d.invoice;
   if (i.status !== 'approved') return <p className="note">Only approved invoices can be printed.</p>;
+  if (d.doc) return <FreightBill b={d.doc} />;
   return (<div className="print-sheet"><p className="note"><strong>SAMPLE — not a statutory tax invoice.</strong> The approved invoice layout and GST rate are pending owner confirmation.</p>
     <h2>Invoice {i.invoice_no}</h2><p>Date {i.invoice_date} · Billed to {i.billing_name}{i.billing_gstin ? ` · GSTIN ${i.billing_gstin}` : ''}</p>
     <table><thead><tr><th>LR</th><th>Hard copy</th><th>Trip date</th><th className="num">Amount</th></tr></thead><tbody>

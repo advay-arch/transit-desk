@@ -4,7 +4,8 @@ import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
 import { recordDelivery, recordPod, reviewPod, clearException, setFollowUp, requestCorrection, decideCorrection } from '@/lib/delivery';
 import { proposeAdjustment, reviewAdjustment, resubmitAdjustment, reconcileAdjustment, approveExtra, payExtra } from '@/lib/adjustments';
-import { closeFinancialYear, createInvoice, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
+import { billEdits } from '@/lib/bill';
+import { closeFinancialYear, createInvoice, updateBill, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
 import { recordReceipt, requestReceiptReversal, decideReceiptReversal, proposeNote, reviewNote, postAdjustmentCredit, addFollowUp } from '@/lib/collections';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
@@ -78,6 +79,11 @@ export async function invoiceCreateAction(_p: FormState, fd: FormData): Promise<
     id = await run(async (db, a) => (await createInvoice(db, a, { client_id: str(fd, 'client_id'), invoice_date: str(fd, 'invoice_date'), trip_ids: fd.getAll('trip_ids').map(String) })).id as string);
   } catch (e) { return toState(e, { ...plain(fd), trip_ids: fd.getAll('trip_ids').join(',') }); }
   revalidatePath('/invoices'); revalidatePath('/billing'); redirect(`/invoices/${id}`);
+}
+export async function invoiceBillAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
+  const edits = billEdits(fd);
+  try { await run((db, a) => updateBill(db, a, id, edits)); return done([`/invoices/${id}`, '/invoices', '/billing', '/approvals'], 'Bill saved'); }
+  catch (e) { return toState(e, plain(fd)); }
 }
 export async function invoiceStepAction(id: string, step: 'approve' | 'reject', _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => step === 'approve' ? approveInvoice(db, a, id) : rejectInvoice(db, a, id, str(fd, 'reason'))); return done([`/invoices/${id}`, '/invoices', '/billing', '/approvals'], step === 'approve' ? 'Invoice approved' : 'Invoice rejected; its LRs are free again'); }

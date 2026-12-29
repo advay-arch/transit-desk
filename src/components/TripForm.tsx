@@ -2,11 +2,12 @@
 import { useActionState, useEffect, useState } from 'react';
 import type { FormState } from '@/lib/server';
 
+import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
 interface Opt { id: string; name: string; extra?: string; fixed?: boolean }
 export interface TripFormProps {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
   initial: Record<string, any>; editId?: string;
-  options: { clients: Opt[]; vehicles: Opt[]; places: Opt[]; drivers: Opt[] };
+  options: { clients: Opt[]; vehicles: Opt[]; places: PlaceOpt[]; drivers: Opt[] };
   clientRules: Record<string, { mandatory: string[]; charges: Record<string, string>; adhoc?: boolean }>;
   labels: { mandatory: Record<string, string>; charges: Record<string, string> };
   canMissing: boolean;
@@ -36,7 +37,8 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       <fieldset className="card"><legend>1 · Client, from and to</legend>
         <div className="grid2">
           <label className="f">Client<select name="client_id" value={clientId} onChange={(e) => setClientId(e.target.value)} aria-invalid={!!state?.errors?.client_id}><option value="">Select…</option>{options.clients.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>{err('client_id')}</label>
-          {select('origin_place_id', 'Origin', options.places)}{select('destination_place_id', 'Destination', options.places)}
+          <PlaceSelect key={`o${ver}`} name="origin_place_id" label="Origin" options={options.places} defaultValue={d('origin_place_id')} clientId={clientId} error={state?.errors?.origin_place_id} />
+          <PlaceSelect key={`d${ver}`} name="destination_place_id" label="Destination" options={options.places} defaultValue={d('destination_place_id')} clientId={clientId} error={state?.errors?.destination_place_id} />
         </div>
       </fieldset>
       <fieldset className="card"><legend>2 · Vehicle and driver</legend>

@@ -128,9 +128,11 @@ export async function readTable(bytes: Buffer): Promise<{ headers: string[]; row
 export const DANGEROUS = /^[=+\-@\t\r]/;
 export async function findUnique(db: Db, entity: string, name: string): Promise<{ row?: Row; problem?: string }> {
   const def = masterDef(entity);
-  const r = await db.query(`select * from ${def.table} where lower(${def.nameField}::text) = lower($1) limit 2`, [name]);
+  // A place that exists in two states is written "Aurangabad, Bihar".
+  const [n, st] = entity === 'place' && name.includes(',') ? [name.slice(0, name.lastIndexOf(',')).trim(), name.slice(name.lastIndexOf(',') + 1).trim()] : [name, ''];
+  const r = await db.query(`select * from ${def.table} where lower(${def.nameField}::text) = lower($1) ${st ? 'and lower(state) = lower($2)' : 'and $2 = $2'} limit 2`, [n, st]);
   if (r.rows.length === 0) return { problem: `${def.label} "${name}" not found` };
-  if (r.rows.length > 1) return { problem: `${def.label} "${name}" is ambiguous` };
+  if (r.rows.length > 1) return { problem: `${def.label} "${name}" is ambiguous${entity === 'place' ? ' (add the state, like "Aurangabad, Bihar")' : ''}` };
   if (r.rows[0].status === 'archived') return { problem: `${def.label} "${name}" is archived/inactive` };
   return { row: r.rows[0] };
 }

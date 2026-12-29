@@ -198,10 +198,11 @@ describe('pre-loading eligibility and obligations', () => {
 });
 
 describe('rate rows carry their own From → To (no Routes screen)', () => {
-  it('From and To find or create the lane and fill its blanks; only the Administrator changes existing values; one without the other is refused', async () => {
+  it('From and To find or create the lane and fill its blanks; only the Administrator changes existing values; one without the other is allowed (the missing one is NA)', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const base = { client_id: FIX.client.buildco, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
-      await expectAppError(createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-0', origin_place_id: FIX.place.delhi }), 'validation', 'destination_place_id');
+      const half = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-0', origin_place_id: FIX.place.delhi });
+      expect(half.route_id).toBeNull(); expect(half.destination_place_id).toBeNull(); // no lane without both ends
       const r = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-1', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, transit_days: '4', pod_days: '5' });
       expect(r.route_id).toBe(FIX.route.r1); // Delhi → Jaipur already had a lane
       const lane = (await db.query('select transit_days, pod_days from routes where id=$1', [FIX.route.r1])).rows[0];

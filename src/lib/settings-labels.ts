@@ -25,9 +25,10 @@ export const SETTINGS: Record<string, Record<string, Meta>> = {
     invoice_prefix: { label: 'Invoice prefix', kind: 'text' }, invoice_start: { label: 'First invoice number', kind: 'num' },
     credit_prefix: { label: 'Credit-note prefix', kind: 'text' }, debit_prefix: { label: 'Debit-note prefix', kind: 'text' }, note_start: { label: 'First note number', kind: 'num' },
   },
+  letterhead: { company_name: { label: 'Company name', kind: 'text' }, address: { label: 'Address', kind: 'text' }, phone: { label: 'Mobile', kind: 'text' }, email: { label: 'E-mail', kind: 'text' }, gstin: { label: 'Our GSTIN', kind: 'text' }, sac: { label: 'SAC', kind: 'text' } },
   p3_policy: { mixed_invoice_receipts: { label: 'One receipt across several invoices', kind: 'choice', choices: { yes: 'enabled', no: 'not enabled' } } },
 };
-export const GROUP_LABEL: Record<string, string> = { lr_numbering: 'LR numbers', advance_policy: 'Advances and margin', pod_invoicing: 'POD and invoices', billing: 'Invoice and note numbers', p3_policy: 'Options awaiting owner approval' };
+export const GROUP_LABEL: Record<string, string> = { lr_numbering: 'LR numbers', advance_policy: 'Advances and margin', pod_invoicing: 'POD and invoices', billing: 'Invoice and note numbers', letterhead: 'Company details on bills', p3_policy: 'Options awaiting owner approval' };
 
 export function show(m: Meta, v: unknown): string {
   if (v === null || v === undefined || v === '') return m.kind === 'pct' || m.kind === 'inr' ? 'off / not set' : 'not set';

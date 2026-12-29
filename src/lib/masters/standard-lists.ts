@@ -1,6 +1,7 @@
 // Standard lists an administrator can load in one click. Loading is idempotent: names that exist (any letter case) are skipped.
 // shortcut: hand-picked freight towns, not every town in India, so add a missing place from Places > New place.
 
+import { DISTRICTS } from './districts';
 export const STATES = [
   'Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
   'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jammu and Kashmir', 'Jharkhand',
@@ -47,7 +48,20 @@ const BY_STATE: Record<string, string> = {
   'West Bengal': 'Kolkata,Howrah,Durgapur,Asansol,Siliguri,Bardhaman,Malda,Baharampur,Habra,Kharagpur,Haldia,Raiganj,Krishnanagar,Jalpaiguri,Cooch Behar,Bankura,Purulia,Midnapore,Barasat,Dankuni,Kalyani,Santragachi,Balurghat,Darjeeling',
 };
 
-export const STANDARD_PLACES: { name: string; state: string }[] = Object.entries(BY_STATE).flatMap(([state, cities]) => cities.split(',').map((name) => ({ name, state })));
+export const CITIES: Record<string, string[]> = Object.fromEntries(Object.entries(BY_STATE).map(([s, c]) => [s, c.split(',')]));
+
+// A town sits in the district of the same name when there is one; other towns are left without a district until someone fills it in.
+const TOWN_DISTRICT: Record<string, string> = { 'Navi Mumbai': 'Thane', 'Secunderabad': 'Hyderabad', 'Greater Noida': 'Gautam Buddha Nagar', Noida: 'Gautam Buddha Nagar', Bhiwandi: 'Thane', Kalyan: 'Thane', Mundra: 'Kutch', Gandhidham: 'Kutch', Bhuj: 'Kutch', Pimpri: 'Pune', 'Pimpri-Chinchwad': 'Pune', Aurangabad: 'Chhatrapati Sambhajinagar', Gurugram: 'Gurugram', Mohali: 'Sahibzada Ajit Singh Nagar', Baddi: 'Solan', Allahabad: 'Prayagraj' };
+const districtOf = (state: string, town: string) => TOWN_DISTRICT[town] ?? DISTRICTS[state]?.find((d) => d.toLowerCase() === town.toLowerCase()) ?? null;
+
+export type PlaceKind = 'city' | 'district';
+export const STANDARD_PLACES: { name: string; state: string; district: string | null; kind: PlaceKind }[] = (() => {
+  const towns = Object.entries(CITIES).flatMap(([state, list]) => list.map((name) => ({ name, state, district: districtOf(state, name), kind: 'city' as PlaceKind })));
+  const seen = new Set(towns.map((t) => `${t.name.toLowerCase()}|${t.state}`));
+  // A district that is already a town in the same state is skipped; the same name in another state is its own place.
+  const districts = Object.entries(DISTRICTS).flatMap(([state, list]) => list.filter((d) => { const k = `${d.toLowerCase()}|${state}`; if (seen.has(k)) return false; seen.add(k); return true; }).map((name) => ({ name, state, district: name, kind: 'district' as PlaceKind })));
+  return [...towns, ...districts];
+})();
 
 // Body types a transporter commonly offers; the Administrator can add or archive entries under Truck types.
 export const STANDARD_TRUCK_TYPES = [

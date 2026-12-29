@@ -6,14 +6,14 @@ import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
 import { canAdd, canImport, canWrite } from '@/lib/masters/service';
 import { cell, refNames } from '@/lib/display';
 import { clientsWithoutCurrentRate } from '@/lib/rates';
-import { isAdmin } from '@/lib/access';
+import { clientInScope, isAdmin } from '@/lib/access';
 import { listBanksMasked } from '@/lib/masters/vendor';
 import { PageHead } from '@/components/ui';
 import { loadStandardAction } from '@/app/actions';
 
 const MASTER_HELP: Record<string, string> = {
   client: 'The companies you carry goods for. Add the client first; their rates and billing rules live on the same page.',
-  rate_line: 'What each client is charged. A new rate must be approved by a second Finance person before it prices any trip.',
+  rate_line: 'The rate list: what each client is charged per tonne, by business type, vehicle type, origin and destination. NA means it applies to all. A new rate must be approved by a second Finance person before it prices any trip.',
   place: 'Towns and cities used as trip start and end points. Load the standard list once, then add any missing town with New place.',
   truck_type: 'The truck types a vehicle can be. Vehicles pick from this list, so a type is spelled one way everywhere.',
   petrol_pump: 'Fuel stations vendors are paid at, with the discount agreed at each.',
@@ -27,11 +27,12 @@ export default async function MasterList({ params, searchParams }: { params: Pro
   if (!def || entity === 'vendor_bank' || def.internal) notFound();
   const status = (['active', 'archived', 'all'].includes(sp.status) ? sp.status : 'active') as 'active' | 'archived' | 'all';
   const data = await run(async (db, actor) => {
-    const { rows, total } = await listRecords(db, actor, entity, { filter: sp.filter, q: sp.q, status, offset: Number(sp.offset) || 0, limit: 50 });
+    const { rows, total } = await listRecords(db, actor, entity, { filter: sp.filter, q: sp.q, clientId: entity === 'rate_line' ? sp.client : undefined, status, offset: Number(sp.offset) || 0, limit: 50 });
     const names = await refNames(db, def, rows);
     const noRate = entity === 'client' ? new Set((await clientsWithoutCurrentRate(db, actor)).map((c) => c.id)) : new Set<string>();
     void listBanksMasked;
-    return { rows, total, names, noRate, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
+    const clients = entity === 'rate_line' ? (await db.query(`select id, name from clients where status='active' order by name`)).rows.filter((c: any) => clientInScope(actor, c.id)) : [];
+    return { rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
   });
   const cols = def.fields.filter((f) => f.list);
   return (<>
@@ -41,6 +42,7 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     {data.canAdd && (entity === 'place' || entity === 'truck_type') && <form action={loadStandardAction.bind(null, entity)} className="toolbar"><button className="secondary">Load standard {def.plural.toLowerCase()}</button><span className="muted">Adds what is missing; nothing is changed or removed.</span></form>}
     <form className="toolbar" action="">
       {sp.filter && <input type="hidden" name="filter" value={sp.filter} />}<input name="q" defaultValue={sp.q ?? ''} placeholder="Search by name" aria-label="Search" />
+      {entity === 'rate_line' && <select name="client" defaultValue={sp.client ?? ''} aria-label="Client"><option value="">All clients</option>{data.clients.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
       <select name="status" defaultValue={status} aria-label="Status"><option value="active">Active</option><option value="archived">Archived</option><option value="all">All</option></select>
       <button className="secondary">Search</button><a href={`/api/masters/${entity}/export?${new URLSearchParams({ q: sp.q ?? '', status, filter: sp.filter ?? '' }).toString()}`}>Export CSV</a>
       {data.canImport && IMPORT_ORDER.includes(entity) && <Link href={`/imports?master=${entity}`}>Import CSV</Link>}

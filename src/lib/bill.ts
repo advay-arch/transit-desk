@@ -1,0 +1,56 @@
+// Client bill formats: pure money and wording helpers, shared by the invoice form (browser) and the server.
+import { pctToBp, taxOn } from './tax';
+
+export const BILL_FORMATS = [{ value: 'standard', label: 'Standard invoice' }, { value: 'jsw_cement', label: 'JSW Cement freight bill' }];
+
+/** One LR row of a freight bill, as stored on invoice_lrs.bill. Money is paise as text. */
+export interface BillLine {
+  consignor_invoice_no: string; consignor_invoice_date: string; sales_document: string; shipment_no: string;
+  vehicle_no: string; consignee: string; city_code: string; destination: string; product: string;
+  loaded: string; delivered: string; rate_paise: string | null; freight_paise: string;
+}
+
+const milli = (t: string) => { const [a, b = ''] = String(t).split('.'); return BigInt(a) * 1000n + BigInt(b.padEnd(3, '0').slice(0, 3)); };
+export const atRate = (ratePaise: bigint, tonnes: string) => (ratePaise * milli(tonnes) + 500n) / 1000n;
+/** The per-tonne rate behind a saved freight amount, only if it reproduces that amount exactly (else it was a lump sum). */
+export function rateOf(basePaise: bigint, tonnes: string): bigint | null {
+  const m = milli(tonnes); if (m <= 0n) return null;
+  const r = (basePaise * 1000n + m / 2n) / m;
+  return atRate(r, tonnes) === basePaise ? r : null;
+}
+export const shortQty = (loaded: string, delivered: string) => { const d = milli(loaded) - milli(delivered); return `${d / 1000n}.${String(d % 1000n).padStart(3, '0')}`; };
+/** Freight is rate x DELIVERED quantity; a lump-sum price does not change with quantity. */
+export function freightFor(basePaise: bigint, loaded: string, delivered: string, lumpSum = false): { rate: bigint | null; freight: bigint } {
+  const rate = lumpSum ? null : rateOf(basePaise, loaded);
+  return { rate, freight: rate === null ? basePaise : atRate(rate, delivered) };
+}
+export const validQty = (q: string, loaded: string) => /^\d{1,7}(\.\d{1,3})?$/.test(q) && milli(q) <= milli(loaded);
+
+/** Invoice totals. A freight bill splits GST in two equal halves (intra-state) and rounds the total to the rupee. */
+export function billTotals(base: bigint, pct: string, format: string, intraState = true) {
+  if (format !== 'jsw_cement') { const tax = taxOn(base, pct); return { base, sgst: 0n, cgst: 0n, igst: tax, tax, roundOff: 0n, gross: base + tax }; }
+  const half = intraState ? (base * pctToBp(pct) + 10000n) / 20000n : 0n;
+  const igst = intraState ? 0n : taxOn(base, pct);
+  const tax = half * 2n + igst; const gross = ((base + tax + 50n) / 100n) * 100n;
+  return { base, sgst: half, cgst: half, igst, tax, roundOff: base + tax - gross, gross };
+}
+
+const ONES = ['', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN', 'ELEVEN', 'TWELVE', 'THIRTEEN', 'FOURTEEN', 'FIFTEEN', 'SIXTEEN', 'SEVENTEEN', 'EIGHTEEN', 'NINETEEN'];
+const TENS = ['', '', 'TWENTY', 'THIRTY', 'FORTY', 'FIFTY', 'SIXTY', 'SEVENTY', 'EIGHTY', 'NINETY'];
+const small = (n: number): string => n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]} ${ONES[n % 10]}`.trim();
+const words = (n: number): string => [[10000000, 'CRORE'], [100000, 'LAKH'], [1000, 'THOUSAND'], [100, 'HUNDRED']].reduce<{ n: number; out: string[] }>((s, [size, name]) => {
+  const q = Math.floor(s.n / (size as number));
+  return q ? { n: s.n % (size as number), out: [...s.out, `${q >= 100 ? words(q) : small(q)} ${name}`] } : s;
+}, { n, out: [] }).out.concat(small(n % 100)).filter(Boolean).join(' ');
+export const rupeesInWords = (paise: bigint) => {
+  const r = Number(paise / 100n), p = Number(paise % 100n);
+  return `( RUPEES : ${words(r) || 'ZERO'}${p ? ` AND ${small(p)} PAISE` : ''} ONLY )`;
+};
+
+const EDIT_KEY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(consignor_invoice_no|consignor_invoice_date|sales_document|shipment_no|city_code|product|delivered)$/i;
+/** Form fields "<line id>.<column>" grouped by line. Only real ids and known columns, so a crafted name such as __proto__.x is ignored. */
+export function billEdits(fields: Iterable<[string, unknown]>): Record<string, Record<string, string>> {
+  const out: Record<string, Record<string, string>> = {};
+  for (const [k, v] of fields) { const m = EDIT_KEY.exec(k); if (m) (out[m[1]] ??= {})[m[2]] = String(v); }
+  return out;
+}

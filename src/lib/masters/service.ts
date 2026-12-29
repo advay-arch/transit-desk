@@ -1,4 +1,5 @@
-import { ensureLane } from '../lanes';
+import { randomBytes } from 'crypto';
+import { ensureLane, checkPlaceClient } from '../lanes';
 import type { Db } from '../db';
 import { type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
@@ -13,7 +14,7 @@ const FROZEN_AFTER_ACTIVATION_EXCEPT = new Set(['signed_ref', 'order_type', 'onb
 function uniqueFieldError(def: MasterDef, e: any): FieldErrors {
   const c: string = e.constraint ?? '';
   const key = c.includes('code') ? 'supplier_code' : c.includes('ref') ? 'line_ref' : c.includes('number') ? 'number' : def.nameField;
-  return { [key]: 'Already exists' };
+  return { [key]: def.entity === 'place' ? 'This place already exists in that state' : 'Already exists' };
 }
 
 async function snapshot(db: Db, actor: Actor, def: MasterDef, row: Row, reason?: string | null) {
@@ -59,12 +60,14 @@ async function resolveLookups(db: Db, def: MasterDef, values: Row, existing?: Ro
 export async function loadStandardList(db: Db, actor: Actor, entity: string): Promise<{ added: number; skipped: number }> {
   const def = masterDef(entity);
   requireAbility(actor, addAbility(def));
-  const items = entity === 'place' ? STANDARD_PLACES.map((p) => ({ name: p.name, state: p.state })) : entity === 'truck_type' ? STANDARD_TRUCK_TYPES.map((name) => ({ name })) : null;
+  const items: any[] | null = entity === 'place' ? STANDARD_PLACES : entity === 'truck_type' ? STANDARD_TRUCK_TYPES.map((name) => ({ name })) : null;
   if (!items) throw invalid({ name: 'No standard list for this master' });
   const r = await db.query(entity === 'place'
-    ? `insert into places (org_id, name, state, allowed_as, created_by, updated_by) select $1, n, s, 'both', $2, $2 from unnest($3::text[], $4::text[]) as t(n, s) on conflict (org_id, lower(name)) do nothing`
+    ? `insert into places (org_id, name, state, district, kind, allowed_as, created_by, updated_by) select $1, n, s, d, k, 'both', $2, $2 from unnest($3::text[], $4::text[], $5::text[], $6::text[]) as t(n, s, d, k) on conflict (org_id, lower(name), lower(state)) do nothing`
     : `insert into truck_types (org_id, name, created_by, updated_by) select $1, n, $2, $2 from unnest($3::text[]) as t(n) on conflict (org_id, lower(name)) do nothing`,
-    entity === 'place' ? [actor.orgId, actor.employeeId, items.map((i) => i.name), items.map((i: any) => i.state)] : [actor.orgId, actor.employeeId, items.map((i) => i.name)]);
+    entity === 'place' ? [actor.orgId, actor.employeeId, items.map((i) => i.name), items.map((i) => i.state), items.map((i) => i.district), items.map((i) => i.kind)] : [actor.orgId, actor.employeeId, items.map((i) => i.name)]);
+  // Places loaded before districts existed get their district filled in; a district someone typed is never overwritten.
+  if (entity === 'place') await db.query(`update places p set district = t.d from unnest($2::text[], $3::text[], $4::text[]) as t(n, d, s) where p.org_id = $1 and lower(p.name) = lower(t.n) and lower(p.state) = lower(t.s) and p.district is null and t.d is not null`, [actor.orgId, items.map((i) => i.name), items.map((i) => i.district), items.map((i) => i.state)]);
   const added = r.rowCount ?? 0;
   await audit(db, actor, { entityType: entity, entityId: actor.orgId, action: 'load_standard_list', scope: {}, detail: { added, skipped: items.length - added } });
   return { added, skipped: items.length - added };
@@ -73,8 +76,12 @@ export async function loadStandardList(db: Db, actor: Actor, entity: string): Pr
 /** A rate row names From and To; the lane record behind the pair is found or created. Only the Administrator can change lane details that are already set; everyone else only fills blanks. */
 async function resolveLane(db: Db, actor: Actor, merged: Row, out: Row) {
   const o = merged.origin_place_id ?? null, d = merged.destination_place_id ?? null;
-  if (!!o !== !!d) throw invalid({ [o ? 'destination_place_id' : 'origin_place_id']: 'Give both From and To, or leave both empty' });
-  if (!o) { if (merged.route_id) out.route_id = null; return; }
+  // Origin and destination may each be NA. A lane record exists only when both are given.
+  if (!o || !d) {
+    const pe = await checkPlaceClient(db, merged.client_id, { origin_place_id: o, destination_place_id: d }); if (Object.keys(pe).length) throw invalid(pe);
+    if (merged.route_id) out.route_id = null; return;
+  }
+  const pe = await checkPlaceClient(db, merged.client_id, { origin_place_id: o, destination_place_id: d }); if (Object.keys(pe).length) throw invalid(pe);
   const lane = await ensureLane(db, actor, o, d, { transit_days: merged.transit_days ?? null, pod_days: merged.pod_days ?? null, distance_km: merged.distance_km ?? null, default_consignee: merged.default_consignee ?? null, approval_region: merged.approval_region ?? null, approval_location: merged.approval_location ?? null }, isAdmin(actor));
   await audit(db, actor, { entityType: 'route', entityId: lane.id, action: 'lane_details_via_rate', scope: {}, detail: { rate_line: merged.line_ref ?? null } });
   out.route_id = lane.id;
@@ -152,7 +159,7 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
     }
     Object.assign(errors, await entityRules(db, actor, def, values), await resolveLookups(db, def, values));
     if (Object.keys(errors).length) throw invalid(errors);
-    if (def.entity === 'rate_line') await resolveLane(db, actor, values, values);
+    if (def.entity === 'rate_line') { await resolveLane(db, actor, values, values); if (!values.line_ref) values.line_ref = `RATE-${randomBytes(4).toString('hex').toUpperCase()}`; }
 
     const cols = Object.keys(values);
     const legacy = raw.legacy_id ? String(raw.legacy_id) : null;

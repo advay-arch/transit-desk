@@ -26,3 +26,13 @@ export async function ensureLane(db: Db, actor: Actor, originId: string, destina
   await set(r.rows[0].id);
   return { id: r.rows[0].id, created: true };
 }
+
+/** A place tied to one client (a client's own taluka) can only be used on that client's trips and rates. */
+export async function checkPlaceClient(db: Db, clientId: string | null | undefined, places: Record<string, string | null | undefined>): Promise<Record<string, string>> {
+  const ids = Object.values(places).filter(Boolean) as string[];
+  if (!ids.length) return {};
+  const rows = (await db.query('select id, client_id from places where id = any($1::uuid[])', [ids])).rows;
+  const e: Record<string, string> = {};
+  for (const [field, id] of Object.entries(places)) { const p = rows.find((r) => r.id === id); if (p?.client_id && p.client_id !== clientId) e[field] = 'This place belongs to another client'; }
+  return e;
+}

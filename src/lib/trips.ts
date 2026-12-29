@@ -6,7 +6,7 @@ import { audit } from './audit';
 import { windowSql, TRIP_UNRESOLVED, type HistoryWindow } from './retention';
 import { CHARGES, MANDATORY } from './masters/registry';
 import { preLoadingCheck, effectiveBillingVendorId, type Issue } from './eligibility';
-import { ensureLane } from './lanes';
+import { ensureLane, checkPlaceClient } from './lanes';
 import { buildQuote, type Quote } from './pricing';
 import { effectiveSettings } from './workflow';
 import { isValidDate, istDate, fyOf } from './time';
@@ -165,6 +165,7 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
   const sup = (await db.query('select name, supply_type from vendors where id=$1', [vehicle.primary_vendor_id])).rows[0];
   if (sup && sup.supply_type && sup.supply_type !== 'both' && (sup.supply_type === 'fixed') !== !!vehicle.fixed_vehicle) throw invalid({ vehicle_id: `${sup.name} supplies ${sup.supply_type === 'fixed' ? 'fixed' : 'ad hoc'} vehicles only, but this vehicle is ${vehicle.fixed_vehicle ? 'fixed' : 'ad hoc'}` });
   const billing = effectiveBillingVendorId(vehicle);
+  { const pe = await checkPlaceClient(db, v.client_id, { origin_place_id: v.origin_place_id, destination_place_id: v.destination_place_id }); if (Object.keys(pe).length) throw invalid(pe); }
   v.route_id = (await ensureLane(db, actor, v.origin_place_id, v.destination_place_id)).id; // the lane behind origin → destination; no Route to pick
   const cols: Row = { ...v, primary_vendor_id: vehicle.primary_vendor_id, allocating_vendor_id: vehicle.allocated_by_other ? vehicle.allocating_vendor_id : null, billing_vendor_id: billing };
   await db.query('savepoint save_trip');

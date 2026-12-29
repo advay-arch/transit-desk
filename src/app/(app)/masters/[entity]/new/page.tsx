@@ -18,7 +18,7 @@ export default async function NewMaster({ params, searchParams }: { params: Prom
       if (sp.client) values.client_id = sp.client;
       if (sp.supersedes) { const old = toFormValues(def, await getRecord(db, actor, 'rate_line', sp.supersedes)); values = { ...old, line_ref: '', applicable_from: '', activation_at: '' }; }
     }
-    return { allowed: canAdd(actor, entity) && !(entity === 'client' && actor.assignedClientIds.length > 0), options: await refOptions(db, def), values };
+    return { allowed: canAdd(actor, entity) && !(entity === 'client' && actor.assignedClientIds.length > 0), options: await refOptions(db, actor, def), values };
   });
   if (!d.allowed) return <div className="card"><h2>Not permitted</h2><p>Your role or client scope cannot create {def.plural.toLowerCase()}.</p></div>;
   const action = saveMaster.bind(null, entity, null);

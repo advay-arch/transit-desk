@@ -17,6 +17,7 @@ export default async function NewInvoice({ searchParams }: { searchParams: Promi
     if (!can(a, 'invoice.create')) return null;
     const all = await eligibleLrs(db, a); const blocked = can(a, 'report.counts') ? await queueRows(db, a, 'blocked', istDate(new Date())) : [];
     return { all, blocked, clients: (await db.query(`select id, name from clients where status='active' ${a.assignedClientIds.length ? 'and id = any($1)' : ''} order by name`, a.assignedClientIds.length ? [a.assignedClientIds] : [])).rows,
+      format: client ? ((await db.query('select bill_format from clients where id=$1', [client])).rows[0]?.bill_format ?? 'standard') : 'standard',
       lrs: client ? await eligibleLrs(db, a, client) : [], gst: client ? ((await db.query('select gst_pct from clients where id=$1', [client])).rows[0]?.gst_pct ?? (await effectiveSettings(db)).pod_invoicing.default_client_gst_pct) : null, gstSource: client && (await db.query('select gst_pct from clients where id=$1', [client])).rows[0]?.gst_pct != null ? "client's approved treatment" : 'default treatment' };
   });
   if (!d) return <Denied />;
@@ -27,6 +28,6 @@ export default async function NewInvoice({ searchParams }: { searchParams: Promi
         {d.clients.map((c) => { const mine = d.all.filter((l: any) => l.client_id === c.id); const bl = d.blocked.filter((r) => r.client_id === c.id).length; const val = mine.reduce((n: bigint, l: any) => n + BigInt(l.base) + BigInt(l.adjustments), 0n);
           return <tr key={c.id} className={c.id === client ? 'zero' : undefined}><td>{c.name}</td><td className="num">{mine.length}</td><td className="num">{formatInr(val)}</td><td className="num">{bl > 0 ? <Link href="/billing?view=blocked">{bl}</Link> : 0}</td><td>{mine.length ? <Link href={`/invoices/new?client=${c.id}`}>Prepare invoice →</Link> : <span className="muted">Nothing ready</span>}</td></tr>; })}</tbody></table></Panel>
     <form className="toolbar" action="/invoices/new"><label>Client <select name="client" defaultValue={client ?? ''} required><option value="">Select…</option>{d.clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label><button>Show eligible LRs</button></form>
-    {client && <div className="card"><InvoiceForm action={invoiceCreateAction} clientId={client} lrs={d.lrs} gstPct={d.gst === null ? null : String(d.gst)} gstSource={d.gstSource} max={MAX_LRS} today={istDate(new Date())} /></div>}
+    {client && <div className="card"><InvoiceForm action={invoiceCreateAction} clientId={client} lrs={d.lrs} gstPct={d.gst === null ? null : String(d.gst)} gstSource={d.gstSource} max={MAX_LRS} today={istDate(new Date())} format={d.format} /></div>}
   </>);
 }

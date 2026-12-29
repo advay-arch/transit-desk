@@ -1,6 +1,6 @@
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, clientInScope } from '@/lib/access';
 import { listRecords } from '@/lib/masters/service';
 import { MANDATORY, CHARGES } from '@/lib/masters/registry';
 import { TripForm } from '@/components/TripForm';
@@ -20,7 +20,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     return {
       clients, t,
       vehicles: (await q(`select id, number name, vehicle_type extra, fixed_vehicle fixed from vehicles where status='active' order by number`)) as any[],
-      places: (await q(`select id, name, state extra from places where status='active' order by name`)) as any[],
+      places: ((await q(`select id, name, state, district, kind, client_id from places where status='active' order by name`)) as any[]).filter((p) => !p.client_id || clientInScope(a, p.client_id)),
       drivers: (await q(`select id, name from drivers where status='active' order by name`)) as any[],
       canMissing: true, actor: a, hold: id ? null : await podRevenueHold(db, a.orgId),
     };

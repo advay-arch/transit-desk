@@ -1,19 +1,19 @@
 'use client';
 import { useActionState, useState } from 'react';
 import type { FormState } from '@/lib/server';
-import { taxOn } from '@/lib/tax';
+import { billTotals } from '@/lib/bill';
 import { formatInr } from '@/lib/money';
 
 interface Lr { id: string; lr_no: string; hard_lr_ref: string; billing_gstin: string | null; trip_date: string; base: string; adjustments: string; accepted_date: string }
 /** Invoice builder: selections, date and number survive a failed attempt; totals use the same exact half-up tax rule as the server. */
-export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, today }: { action: (s: FormState, fd: FormData) => Promise<FormState>; clientId: string; lrs: Lr[]; gstPct: string | null; gstSource: string; max: number; today: string }) {
+export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, today, format }: { action: (s: FormState, fd: FormData) => Promise<FormState>; clientId: string; lrs: Lr[]; gstPct: string | null; gstSource: string; max: number; today: string; format: string }) {
   const [state, formAction, pending] = useActionState(action, undefined);
   const kept = state && !state.ok ? state.values : undefined;
   const [sel, setSel] = useState<Set<string>>(new Set(kept?.trip_ids ? String(kept.trip_ids).split(',') : []));
   const rows = lrs.filter((l) => sel.has(l.id));
   const gstins = new Set(rows.map((l) => l.billing_gstin ?? ''));
   const base = rows.reduce((s, l) => s + BigInt(l.base) + BigInt(l.adjustments), 0n);
-  const tax = gstPct === null ? null : taxOn(base, gstPct);
+  const totals = gstPct === null ? null : billTotals(base, gstPct, format);
   const err = (k: string) => state?.errors?.[k] ? <span className="err" role="alert">{state.errors[k]}</span> : null;
   return (
     <form action={formAction} aria-busy={pending}>
@@ -33,8 +33,8 @@ export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, tod
       <div className="reviewbar" role="region" aria-label="Invoice review totals" aria-live="polite">
         <span className="tot">Selected LRs<strong>{rows.length} of max {max}</strong></span>
         <span className="tot">Pre-GST base<strong>{formatInr(base)}</strong></span>
-        <span className="tot">GST {gstPct ?? '—'}% ({gstSource})<strong>{tax === null ? '—' : formatInr(tax)}</strong></span>
-        <span className="tot">Gross<strong>{tax === null ? '—' : formatInr(base + tax)}</strong></span>
+        <span className="tot">GST {gstPct ?? '—'}% ({gstSource})<strong>{totals === null ? '—' : formatInr(totals.tax)}</strong></span>
+        <span className="tot">Gross<strong>{totals === null ? '—' : formatInr(totals.gross)}</strong></span>
         <div className="actions"><button type="submit" disabled={pending || !rows.length || gstPct === null || gstins.size > 1}>{pending ? 'Creating…' : 'Create invoice for approval'}</button></div>
       </div>
     </form>

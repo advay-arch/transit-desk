@@ -4,6 +4,7 @@ import { isValidDate, istLocalToUtc, utcToIstParts } from '../time';
 import { rupeesToPaise, paiseToRupees } from '../money';
 import type { FieldErrors } from '../errors';
 import { STATES } from './standard-lists';
+import { BILL_FORMATS } from '../bill';
 
 export type FieldType = 'text' | 'longtext' | 'int' | 'pct' | 'decimal' | 'money' | 'date' | 'datetime' | 'bool' | 'enum' | 'lookup' | 'ref' | 'idlist' | 'group';
 
@@ -22,6 +23,8 @@ export interface Field {
   maxLen?: number;
   readOnlyOnEdit?: boolean;
   help?: string;
+  na?: boolean;               // empty means NA (not applicable): the blank choice reads "NA" and the list shows NA
+  suggest?: 'city' | 'district'; // text box that offers the cities or districts of the chosen State (any other text is still allowed)
   list?: boolean;             // show in list
   import?: boolean;           // allowed in import template (default true)
   hidden?: boolean;           // not rendered by generic form (handled by dedicated action)
@@ -64,7 +67,7 @@ export const MANDATORY = [
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
 
-const rateMoney = (key: string, label: string): Field => ({ key, label, type: 'money' });
+const rateMoney = (key: string, label: string, list?: boolean): Field => ({ key, label, type: 'money', ...(list ? { list } : {}) });
 
 export const MASTERS: Record<string, MasterDef> = {
   client: {
@@ -83,6 +86,10 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the default.' },
       { key: 'gst_pct', label: 'GST treatment (%)', type: 'pct', hidden: true, import: false, help: 'Blank = default 18%. Set only by Finance, on the client page.' },
       { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
+      { key: 'bill_format', label: 'Bill format', type: 'enum', options: BILL_FORMATS, list: true, help: 'The layout this client is billed in. Empty means the standard invoice.' },
+      { key: 'vendor_code', label: 'Our transporter code at this client', type: 'text', maxLen: 30, help: 'Printed on the freight bill.' },
+      { key: 'bill_prefix', label: 'Own bill-number prefix', type: 'text', maxLen: 12, pattern: /^[A-Za-z0-9-]+$/, patternMsg: 'Letters, digits or - only', help: 'JSW gives numbers like JSW/0001/26-27. Empty uses the company series.' },
+      { key: 'bill_start', label: 'Next bill number in that series', type: 'int', help: 'Used for the first bill of the series in a year. For example 264.' },
       { key: 'revenue_mode', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
         help: 'Contract rate: the price comes from this client\u2019s rate rows. Adhoc rate: the executive types the client price on each requisition.' },
       { key: 'vendor_cost_mode', label: 'Vendor cost method (retired)', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }], hidden: true, import: false },
@@ -96,12 +103,24 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [
       { key: 'name', label: 'Place name', type: 'text', required: true, maxLen: 120, list: true },
       { key: 'state', label: 'State', type: 'enum', required: true, options: STATES.map((s) => ({ value: s, label: s })), list: true },
+      { key: 'city_code', label: 'City code (printed on freight bills)', type: 'text', maxLen: 20 },
+      { key: 'district', label: 'District', type: 'text', maxLen: 80, suggest: 'district', list: true, help: 'Pick from the list for the state, or type one that is missing.' },
+      { key: 'kind', label: 'Type', type: 'enum', options: o('city', 'district', 'taluka'), list: true, help: 'Use Taluka for a client-specific origin or destination below district level.' },
+      { key: 'client_id', label: 'Only for this client', type: 'ref', refEntity: 'client', help: 'Leave empty for a place anyone can use. A client-specific taluka shows up only for that client.' },
       { key: 'allowed_as', label: 'Allowed on LRs as', type: 'enum', required: true, options: o('origin', 'destination', 'both'), list: true },
     ],
   },
   truck_type: {
     entity: 'truck_type', table: 'truck_types', label: 'Truck type', plural: 'Truck types', writeAbility: 'vehicle.write', nameField: 'name', importable: true,
     fields: [{ key: 'name', label: 'Truck type', type: 'text', required: true, maxLen: 80, list: true }],
+  },
+  business_type: {
+    entity: 'business_type', table: 'business_types', label: 'Business type', plural: 'Business types', writeAbility: 'rate.write', nameField: 'name', importable: true,
+    fields: [{ key: 'name', label: 'Business type', type: 'text', required: true, maxLen: 80, list: true }],
+  },
+  business_sub_type: {
+    entity: 'business_sub_type', table: 'business_sub_types', label: 'Business sub type', plural: 'Business sub types', writeAbility: 'rate.write', nameField: 'name', importable: true,
+    fields: [{ key: 'name', label: 'Business sub type', type: 'text', required: true, maxLen: 80, list: true }],
   },
   route: {
     entity: 'route', table: 'routes', label: 'Lane', plural: 'Lanes', writeAbility: 'rate.write', nameField: 'name', importable: false, internal: true, // no screen: kept by rates and trips
@@ -123,7 +142,7 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [
       { key: 'name', label: 'Vendor name', type: 'text', required: true, maxLen: 200, list: true },
       { key: 'supplier_code', label: 'Supplier code', type: 'text', maxLen: 40, list: true },
-      { key: 'state', label: 'Vendor state', type: 'text', maxLen: 80 },
+      { key: 'state', label: 'Vendor state', type: 'enum', options: STATES.map((s) => ({ value: s, label: s })) },
       { key: 'address', label: 'Address', type: 'longtext' },
       phone('mobile', 'Mobile number'),
       { key: 'email', label: 'Email address', type: 'text', pattern: EMAIL_RE, patternMsg: 'Enter a valid email address' },
@@ -170,7 +189,7 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [
       { key: 'name', label: 'Driver name', type: 'text', required: true, maxLen: 120, list: true },
       phone('phone', 'Driver / WhatsApp number', true),
-      { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
+      { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor' },
     ],
   },
   vehicle: {
@@ -200,19 +219,23 @@ export const MASTERS: Record<string, MasterDef> = {
     entity: 'petrol_pump', table: 'petrol_pumps', label: 'Petrol pump', plural: 'Petrol pumps', writeAbility: 'petrol_pump.write', nameField: 'name', importable: true,
     fields: [
       { key: 'name', label: 'Petrol pump name', type: 'text', required: true, maxLen: 160, list: true },
-      { key: 'location', label: 'Location', type: 'text', required: true, maxLen: 120, list: true },
-      { key: 'state', label: 'State', type: 'text', required: true, maxLen: 80 },
+      { key: 'state', label: 'State', type: 'enum', required: true, options: STATES.map((s) => ({ value: s, label: s })) },
+      { key: 'location', label: 'City', type: 'text', required: true, maxLen: 120, suggest: 'city', list: true },
       { key: 'discount_paise', label: 'Discount per litre (₹)', type: 'money', required: true, list: true },
     ],
   },
   rate_line: {
     entity: 'rate_line', table: 'rate_lines', label: 'Rate line', plural: 'Rate Master', writeAbility: 'rate.write', nameField: 'line_ref', clientScoped: 'client_id', importable: true,
     fields: [
-      { key: 'line_ref', label: 'Rate line reference', type: 'text', required: true, maxLen: 80, list: true, readOnlyOnEdit: true },
+      { key: 'line_ref', label: 'Rate line reference', type: 'text', maxLen: 80, list: true, readOnlyOnEdit: true, help: 'Leave empty to number it automatically.' },
       { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120 },
       { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
-      { key: 'origin_place_id', label: 'From (origin)', type: 'ref', refEntity: 'place', list: true, help: 'Leave From and To empty for a rate that applies everywhere.' },
-      { key: 'destination_place_id', label: 'To (destination)', type: 'ref', refEntity: 'place', list: true },
+      { key: 'business_type', label: 'Business type', type: 'lookup', lookupEntity: 'business_type', na: true, list: true, help: 'NA means the rate is the same for every business type. Add types under Masters, Business types.' },
+      { key: 'business_sub_type', label: 'Business sub type', type: 'lookup', lookupEntity: 'business_sub_type', na: true, list: true },
+      { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', na: true, list: true },
+      { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any origin.' },
+      { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any destination.' },
+      rateMoney('customer_rate_per_tonne_paise', 'Rate per tonne (₹)', true),
       { key: 'route_id', label: 'Kept automatically', type: 'ref', refEntity: 'route', hidden: true, import: false },
       { key: 'transit_days', label: 'Delivery days (TAT)', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate with the same From and To.' },
       { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
@@ -226,8 +249,8 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'order_type', label: 'Order type', type: 'text', maxLen: 80 },
       { key: 'advance_category', label: 'Advance category', type: 'enum', options: o('cement', 'non_cement') },
       { key: 'applicable_from', label: 'Applicable from', type: 'date', required: true, list: true },
-      { key: 'applicable_to', label: 'Applicable through', type: 'date', list: true },
-      { key: 'activation_at', label: 'Rate change applicable from (IST)', type: 'datetime', required: true, list: true },
+      { key: 'applicable_to', label: 'Applicable through', type: 'date' },
+      { key: 'activation_at', label: 'Rate change applicable from (IST)', type: 'datetime', required: true },
       rateMoney('revenue_paise', 'Revenue per trip (₹)'),
       rateMoney('vendor_payable_paise', 'Vendor payable base per trip (₹)'),
       { key: 'advance_override_pct', label: 'Advance override (%)', type: 'pct' },
@@ -239,7 +262,6 @@ export const MASTERS: Record<string, MasterDef> = {
       rateMoney('customer_bonus_per_tonne_paise', 'Customer performance bonus per tonne (₹)'),
       { key: 'proration_basis', label: 'Rental proration basis', type: 'enum', options: o('calendar_days', 'contracted_days') },
       { key: 'onboarding_recovery_terms', label: 'Onboarding advance recovery terms', type: 'longtext' },
-      rateMoney('customer_rate_per_tonne_paise', 'Customer rate per tonne (₹)'),
       rateMoney('vendor_rate_per_tonne_paise', 'Vendor rate per tonne (₹)'),
       { key: 'billing_basis', label: 'Customer billing basis', type: 'enum', options: o('per_trip', 'per_tonne', 'per_month', 'other') },
       rateMoney('customer_rate_paise', 'Customer rate per selected unit (₹)'),
@@ -254,7 +276,7 @@ export const MASTERS: Record<string, MasterDef> = {
   },
 };
 
-export const IMPORT_ORDER = ['client', 'place', 'truck_type', 'vendor', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
+export const IMPORT_ORDER = ['client', 'place', 'truck_type', 'business_type', 'business_sub_type', 'vendor', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
 /** Add and Delete sit beside the write (Edit) permission; a master without its own uses Edit to add and the Administrator to delete. */
 const sibling = (def: MasterDef, verb: 'add' | 'delete') => { const k = def.writeAbility.replace(/\.write$/, `.${verb}`); return k in ABILITIES ? (k as Ability) : undefined; };
 export const addAbility = (def: MasterDef): Ability => sibling(def, 'add') ?? def.writeAbility;
@@ -275,7 +297,7 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
     if (opts.editing && !has) continue;
     let v = raw[f.key];
     if (typeof v === 'string') v = v.trim();
-    const blank = v === undefined || v === null || v === '' || (f.type === 'idlist' && Array.isArray(v) && v.length === 0);
+    const blank = v === undefined || v === null || v === '' || (f.na && typeof v === 'string' && v.toUpperCase() === 'NA') || (f.type === 'idlist' && Array.isArray(v) && v.length === 0);
     if (f.type === 'bool') {
       if (blank) { values[f.key] = false; continue; }
       const s = String(v).toLowerCase();
@@ -360,6 +382,7 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
       }
     }
   }
+  if (def.entity === 'place' && (opts.editing ? 'kind' in values : true) && !values.kind) values.kind = 'city'; // Type is optional on the form; an empty one means city
   return { values, errors };
 }
 

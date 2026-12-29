@@ -32,7 +32,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       const row = await getRecord(db, actor, entity, id);
       const hist = (await db.query(`select e.at, e.action, e.reason, e.revision, e.from_state, e.to_state, emp.full_name from audit_events e left join employees emp on emp.id = e.actor_employee_id where e.entity_type=$1 and e.entity_id=$2 order by e.id desc limit 50`, [entity, id])).rows;
       return {
-        row, hist, options: await refOptions(db, def), allowed: canWrite(actor, entity), canDelete: canDelete(actor, entity), admin: isAdmin(actor),
+        row, hist, options: await refOptions(db, actor, def), allowed: canWrite(actor, entity), canDelete: canDelete(actor, entity), admin: isAdmin(actor),
         canPlace: can(actor, 'vendor.placement.set'), canKyc: can(actor, 'vendor.kyc.set'), canApproveRate: can(actor, 'rate.approve'), me: isAdmin(actor) ? '' : actor.employeeId, canBank: can(actor, 'vendor.bank.write'),
         bank: entity === 'vendor' ? await getBank(db, actor, id) : null,
         gst: entity === 'vendor' ? await gstHistory(db, actor, id) : [],
