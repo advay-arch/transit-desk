@@ -28,9 +28,10 @@ export default async function SettlementPage({ params, searchParams }: { params:
   const current = steps.findIndex((x) => !x[1]);
   const next = s.status === 'cancelled' ? 'Cancelled: nothing to do' : s.hold_reason ? 'On hold: Finance releases the hold before paying' : s.status === 'prepared' ? (d.approve ? 'Approve and freeze, or cancel the draft' : 'Waiting for Finance approval') : baseDue > 0n ? 'Pay the non-GST amount' : gstTotal > 0n && !s.gst_verification ? 'Verify the vendor invoice in GSTR-2B' : gstDue > 0n ? 'Pay GST' : 'Nothing: fully paid';
   return (<>
-    <PageHead title={`Settlement ${s.settlement_no}`} desc={`${s.vendor_name} · ${s.month} · ${s.status}`} action={<Link href="/settlements" className="btn">All settlements</Link>} />
+    <p className="back"><Link href="/settlements">← All settlements</Link></p>
+    <PageHead title={`Settlement ${s.settlement_no}`} meta={`${s.vendor_name} · ${s.month} · ${s.status}`} />
     {s.hold_reason && <p role="alert" className="err">On hold: {s.hold_reason}</p>}
-    <Stats items={[{ label: 'Non-GST payable', value: formatInr(s.base_payable_paise), hint: `outstanding ${formatInr(baseDue)}` }, { label: 'GST payable', value: formatInr(gstTotal), hint: s.gst_verification ? `outstanding ${formatInr(gstDue)}` : 'after GSTR-2B verification' }, { label: 'Due', value: iso(s.due_date) }, { label: 'Status', value: <Pill tone={s.payment_status === 'paid' ? 'good' : s.hold_reason ? 'bad' : 'warn'}>{s.hold_reason ? 'On hold' : String(s.payment_status).replaceAll('_', ' ')}</Pill> }]} />
+    <Stats items={[{ label: 'Non-GST payable', value: formatInr(s.base_payable_paise), hint: `outstanding ${formatInr(baseDue)}` }, { label: 'GST payable', value: formatInr(gstTotal), hint: s.gst_verification ? `outstanding ${formatInr(gstDue)}` : 'after GSTR-2B verification' }, { label: 'Due', value: iso(s.due_date) }, { label: 'Status', value: <Pill tone={s.payment_status === 'paid' ? 'good' : s.hold_reason ? 'bad' : 'warn'}>{s.hold_reason ? 'On hold' : String(s.payment_status).replaceAll('_', ' ').replace('gst', 'GST')}</Pill> }]} />
     <div className="next" role="status"><strong>Next:</strong> {next}</div>
     <ol className="steps" aria-label="Settlement trail">{steps.map(([label, done, note], n) => <li key={label} className={done ? 'done' : n === current ? 'current' : ''} aria-current={n === current ? 'step' : undefined}><strong>{label}</strong><span className="state">{done ? 'Done' : n === current ? 'Next' : 'Later'}</span><span className="muted">{note}</span></li>)}</ol>
     <nav className="tabs" aria-label="Settlement sections">{[['overview', 'Actions'], ['calculation', 'Calculation'], ['lrs', 'Source LRs'], ['payments', 'Payments and UTRs']].map(([k, l]) => <Link key={k} href={`/settlements/${s.id}?tab=${k}`} scroll={false} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
@@ -42,6 +43,7 @@ export default async function SettlementPage({ params, searchParams }: { params:
       {big(s.gst_paise) > 0n && !s.gst_verification && <ActionForm action={step('verify_gst')} label="Verify vendor invoice in GSTR-2B"><label className="f">Vendor invoice no.<input name="vendor_invoice_no" /></label><label className="f">Invoice date<input name="vendor_invoice_date" type="date" /></label><label className="f">Vendor GSTIN<input name="vendor_gstin" /></label><label className="f">GSTR-2B period<input name="gstr2b_period" type="month" /></label><label className="f">GST on invoice ₹<input name="gst_amount" /></label></ActionForm>}
       {s.gst_verification && big(s.gst_outstanding_paise) > 0n && pay('pay_gst', 'Record GST payment', s.gst_outstanding_paise)}</div>}
     {s.status === 'approved' && d.hold && s.payment_status !== 'paid' && (s.hold_reason ? <ActionForm action={step('release')} label="Release hold" /> : <ActionForm action={step('hold')} label="Place hold"><label className="f">Reason<input name="reason" /></label></ActionForm>)}
+    {s.status === 'approved' && s.payment_status === 'paid' && <p className="ok">Fully paid. Nothing is left to do here; see Payments and UTRs for the record.</p>}
     {(s.status === 'cancelled' || (s.status === 'approved' && !d.pay && !d.hold) || (s.status === 'prepared' && !d.approve && !d.prepare)) && <p className="muted">No action is available to your role on this settlement.</p>}
     </>}
     {on('calculation') && <Panel title="Calculation">
@@ -53,14 +55,14 @@ export default async function SettlementPage({ params, searchParams }: { params:
         <tr><td>TDS ({s.tds_pct ?? '—'}% from Vendor Master)</td><td className="num">−{formatInr(s.tds_paise)}</td></tr><tr><td>Onboarding advance recovery</td><td className="num">−{formatInr(s.onboarding_recovery_paise)}</td></tr>
         <tr><td><strong>Non-GST payable</strong></td><td className="num"><strong>{formatInr(s.base_payable_paise)}</strong> (outstanding {formatInr(s.base_outstanding_paise)})</td></tr>
         <tr><td>GST payable ({s.gst_pct ?? '—'}%) {s.gst_verification ? `· verified in GSTR-2B ${s.gst_verification.gstr2b_period}` : '· not yet verified'}</td><td className="num">{formatInr(s.gst_paise)} (outstanding {formatInr(s.gst_outstanding_paise)})</td></tr></tbody></table></div>
-      <p className="muted">Maintenance and performance bonuses are deferred and are not part of this settlement.</p></div>
+      </div>
     </Panel>}
     {on('lrs') && <>
-    <Panel title="Source LRs" sub="Each LR passed the issued-and-posted invoice gate, the POD gate and the month rules before it was frozen into this settlement."><div className="scrollx"><table><thead><tr><th>LR</th><th className="num">Cost</th><th className="num">Extras</th><th className="num">Recoveries</th><th className="num">Bank</th><th className="num">Diesel</th></tr></thead><tbody>
+    <Panel title="Source LRs" sub="Each LR passed the issued-and-posted invoice gate, the POD gate and the month rules before it was frozen into this settlement."><div className="scrollx"><table className="cardrows"><thead><tr><th>LR</th><th className="num">Cost</th><th className="num">Extras</th><th className="num">Recoveries</th><th className="num">Bank</th><th className="num">Diesel</th></tr></thead><tbody>
       {s.lines.map((l: any) => <tr key={l.id}><td><Link href={`/trips/${l.trip_id}`}>{l.lr_no}</Link></td><td className="num">{formatInr(l.vendor_cost_paise)}</td><td className="num">{formatInr(l.extras_paise)}</td><td className="num">{formatInr(l.recoveries_paise)}</td><td className="num">{formatInr(l.advance_bank_paise)}</td><td className="num">{formatInr(l.advance_diesel_paise)}</td></tr>)}</tbody></table></div></Panel>
     </>}
     {on('payments') && <>
-    <Panel title="Payments and UTRs"><div className="scrollx"><table><thead><tr><th>Part</th><th>UTR</th><th>Paid on</th><th className="num">Amount</th></tr></thead><tbody>{s.payments.map((p: any) => <tr key={p.id}><td>{p.leg === 'base' ? 'Non-GST' : 'GST'}</td><td>{p.utr}</td><td>{iso(p.paid_on)}</td><td className="num">{formatInr(p.amount_paise)}</td></tr>)}{!s.payments.length && <tr><td colSpan={4} className="muted">None recorded.</td></tr>}</tbody></table></div></Panel>
+    <Panel title="Payments and UTRs"><div className="scrollx"><table className="cardrows"><thead><tr><th>Part</th><th>UTR</th><th>Paid on</th><th className="num">Amount</th></tr></thead><tbody>{s.payments.map((p: any) => <tr key={p.id}><td>{p.leg === 'base' ? 'Non-GST' : 'GST'}</td><td>{p.utr}</td><td>{iso(p.paid_on)}</td><td className="num">{formatInr(p.amount_paise)}</td></tr>)}{!s.payments.length && <tr><td colSpan={4} className="muted">None recorded.</td></tr>}</tbody></table></div></Panel>
     </>}
   </>);
 }

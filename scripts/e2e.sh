@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 PORT="${E2E_PORT:-3101}"; PGP="${TD_PG_PORT:-54329}"
 export DATABASE_URL="postgres://td_app:td_app_local@localhost:$PGP/transit_desk_e2e"
 export DATABASE_OWNER_URL="postgres://td_owner@localhost:$PGP/transit_desk_e2e"
-export STORAGE_DIR=".storage-e2e" BANK_ENC_KEY="$(printf '22%.0s' $(seq 32))" APP_SECRET="e2e-secret-e2e-secret-e2e-secret-e2e" SHOW_DEV_LINKS=true MAIL_ADAPTER=test SIGNIN_GOOGLE=false SMTP_HOST= SMTP_USER= SMTP_PASS= S3_ENDPOINT= SMOKE_BASE="http://localhost:$PORT"
+export STORAGE_DIR=".storage-e2e" BANK_ENC_KEY="$(printf '22%.0s' $(seq 32))" APP_SECRET="e2e-secret-e2e-secret-e2e-secret-e2e" SHOW_DEV_LINKS=true MAIL_ADAPTER=test SIGNIN_GOOGLE=false NEON_AUTH_BASE_URL= SMTP_HOST= SMTP_USER= SMTP_PASS= S3_ENDPOINT= SMOKE_BASE="http://localhost:$PORT"
 bash scripts/pg-local.sh start >/dev/null
 psql -h localhost -p "$PGP" -U td_owner -d postgres -tAc "select 1 from pg_database where datname='transit_desk_e2e'" | grep -q 1 || psql -h localhost -p "$PGP" -U td_owner -d postgres -c "create database transit_desk_e2e" >/dev/null
 rm -rf .storage-e2e

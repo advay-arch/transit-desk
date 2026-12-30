@@ -6,24 +6,32 @@ import { listRecords } from '@/lib/masters/service';
 import { formatIst } from '@/lib/time';
 import { PageHead, Panel, Pill } from '@/components/ui';
 
-// Setup steps in load order. `n` is the count of active records; a step is done when it has at least one.
-const SETUP: [string, string, string][] = [
-  ['Add staff beyond the first Administrator', `select greatest(count(*)-1,0) n from employees`, '/admin/access/new'],
-  ['Clients', `select count(*) n from clients where status='active'`, '/masters/client/new'], ['Places', `select count(*) n from places where status='active'`, '/masters/place/new'],
-  ['Vendors', `select count(*) n from vendors where status='active'`, '/masters/vendor/new'], ['Vehicles', `select count(*) n from vehicles where status='active'`, '/masters/vehicle/new'], ['Drivers', `select count(*) n from drivers where status='active'`, '/masters/driver/new'],
-  ['Petrol pumps', `select count(*) n from petrol_pumps where status='active'`, '/masters/petrol_pump/new'], ['Approved client rates', `select count(*) n from rate_lines where approval_status='approved' and status='active'`, '/masters/rate_line'],
+// Setup steps in load order. A step is done when it has at least one record (or, for the last two, once saved in Settings).
+const SETUP: { label: string; sql: string; list: string; add?: string}[] = [
+  { label: 'Staff', sql: `select greatest(count(*)-1,0) n from employees`, list: '/admin/access', add: '/admin/access/new' },
+  { label: 'Clients', sql: `select count(*) n from clients where status='active'`, list: '/masters/client', add: '/masters/client/new' },
+  { label: 'Places', sql: `select count(*) n from places where status='active'`, list: '/masters/place', add: '/masters/place/new' },
+  { label: 'Vendors', sql: `select count(*) n from vendors where status='active'`, list: '/masters/vendor', add: '/masters/vendor/new' },
+  { label: 'Vehicles', sql: `select count(*) n from vehicles where status='active'`, list: '/masters/vehicle', add: '/masters/vehicle/new' },
+  { label: 'Drivers', sql: `select count(*) n from drivers where status='active'`, list: '/masters/driver', add: '/masters/driver/new' },
+  { label: 'Petrol pumps', sql: `select count(*) n from petrol_pumps where status='active'`, list: '/masters/petrol_pump', add: '/masters/petrol_pump/new' },
+  { label: 'Approved rates', sql: `select count(*) n from rate_lines where approval_status='approved' and status='active'`, list: '/masters/rate_line', add: '/masters/rate_line/new' },
+  { label: 'Company details', sql: `select count(*) n from workflow_setting_revisions where setting_group='letterhead'`, list: '/admin/settings?tab=billing' },
+  { label: 'Invoice numbers', sql: `select count(*) n from workflow_setting_revisions where setting_group='billing'`, list: '/admin/settings?tab=billing' },
 ];
+
+const WHAT: Record<string, string> = { employee: 'Person', workflow_settings: 'Settings', import_batch: 'Import', rate_line: 'Rate', diesel_rate: 'Diesel price' };
+const words = (x: string) => WHAT[x] ?? (x.charAt(0).toUpperCase() + x.slice(1)).replace(/_/g, ' ');
 
 export default async function AdminOverview() {
   const d = await runOrDenied(async (db, a) => {
     requireAbility(a, 'employee.manage');
     const n = async (sql: string, p: unknown[] = []) => Number((await db.query(sql, p)).rows[0].n);
-    const setup = []; for (const [label, sql, href] of SETUP) setup.push({ label, n: await n(sql), href });
+    const setup = []; for (const x of SETUP) setup.push({ ...x, n: await n(x.sql) });
     const list = async (entity: string, filter: string) => (await listRecords(db, a, entity, { filter, limit: 1 })).total; // the same predicate the list page uses
     const people = {
       active: await n(`select count(*) n from employees e join lateral (select status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) x on true where x.status='active'`),
       scheduled: await n(`select count(distinct employee_id) n from employee_access_revisions where effective_from > clock_timestamp()`),
-      noUsername: await n(`select count(*) n from employees e join lateral (select role, status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) x on true where x.status='active' and x.role <> 'administrator' and not exists (select 1 from employee_credentials c where c.employee_id=e.id)`),
       help: await n(`select count(*) n from notifications where recipient_id=$1 and kind='help_request' and read_at is null`, [a.employeeId]),
       overrides: await n(`select count(*) n from edit_requests where decision='pending'`),
     };
@@ -36,26 +44,29 @@ export default async function AdminOverview() {
       { label: 'Vehicles with documents expired or expiring', n: await list('vehicle', 'docs_expiring'), href: '/masters/vehicle?filter=docs_expiring' },
     ];
     const recent = (await db.query(`select at, entity_type, action, reason, e.full_name who from audit_events x left join employees e on e.id=x.actor_employee_id
-      where entity_type in ('employee','workflow_settings','import_batch','rate_line','diesel_rate') order by x.id desc limit 10`)).rows;
+      where entity_type in ('employee','workflow_settings','import_batch','rate_line','diesel_rate') and action not in ('export','download','view') order by x.id desc limit 10`)).rows;
     return { setup, people, ex, recent };
   });
   if (!d) notFound();
-  const next = d.setup.find((s) => s.n === 0); const done = d.setup.filter((s) => s.n > 0).length; const open = d.ex.reduce((s, x) => s + x.n, 0);
-  return (<><PageHead title="Admin" desc="Set the business up, look after who can do what, and clear whatever is stuck. Day-to-day work stays under Work." />
-    <Panel title="1. Set up the business" sub={`${done} of ${d.setup.length} steps have records.`} action={next ? undefined : <Pill tone="good">Setup complete</Pill>}>
-      {next ? <p className="next"><strong>Next:</strong> {next.label}. <Link href={next.href} className="btn sm">Do this now →</Link></p> : <p>Every setup step has records. Keep rates and vendors current under <Link href="/masters">Masters</Link>.</p>}
-      <details><summary>All setup steps</summary><ul className="plainlist">{d.setup.map((s) => <li key={s.label}><Pill tone={s.n > 0 ? 'good' : 'warn'}>{s.n > 0 ? 'Done' : 'To do'}</Pill> <Link href={s.href}>{s.label}</Link> <span className="muted">· {s.n}</span></li>)}</ul>
-        <p className="muted">Load in this order: <Link href="/masters">setup order</Link>. Bulk-load with <Link href="/imports">CSV import</Link>. Business rules are in <Link href="/admin/settings">Settings</Link>.</p></details></Panel>
-    <Panel title="2. Manage staff and access" sub="People, sign-in, roles, reporting managers, work allocation and overrides.">
-      <ul className="plainlist">
-        <li><Link href="/admin/access">{d.people.active} people with access</Link>{d.people.scheduled > 0 && <> · <Pill tone="warn">{d.people.scheduled} with a scheduled change</Pill></>}</li>
-        <li>{d.people.noUsername > 0 ? <><Pill tone="due">{d.people.noUsername}</Pill> staff have no username yet; they sign in with an emailed code or Google. <Link href="/admin/access">Issue usernames</Link></> : 'Every non-Admin has a username.'}</li>
-        <li>{d.people.help > 0 ? <><Pill tone="bad">{d.people.help}</Pill> unread sign-in help request(s). <Link href="/notifications?kind=help_request">Open them</Link></> : 'No sign-in help requests waiting.'}</li>
-        <li><Link href="/admin/work-allocation">{d.people.overrides} override request(s) waiting for a decision</Link></li>
-        <li><Link href="/admin/access-control">Access Control Levels</Link> · <Link href="/admin/access/managers">Reporting managers</Link> · <Link href="/admin/work-allocation">Work allocation</Link></li></ul></Panel>
+  const done = d.setup.filter((s) => s.n > 0).length; const open = d.ex.reduce((s, x) => s + x.n, 0);
+  return (<><PageHead title="Admin" />
+    <Panel title="1. Set up the business" action={<Pill tone={done === d.setup.length ? 'good' : 'warn'}>{done === d.setup.length ? 'Setup complete' : `${done} of ${d.setup.length} done`}</Pill>}>
+      <progress className="setprogress" max={d.setup.length} value={done} aria-label="Setup progress" />
+      <ul className="setup">{d.setup.map((s) => <li key={s.label} className={s.n > 0 ? 'done' : 'todo'}>
+        <div className="top"><span className="mark" aria-hidden>{s.n > 0 ? '✓' : '!'}</span><strong>{s.label}</strong>{s.add && <b>{s.n}</b>}</div>
+        
+        <div className="btns"><Link className="btn secondary sm" href={s.list} aria-label={`Open ${s.label}`}>{s.add ? 'View' : s.n > 0 ? 'Change' : 'Fill in'}</Link>{s.add && <Link className="btn sm" href={s.add} aria-label={`Add ${s.label}`}>Add</Link>}</div></li>)}</ul>
+      <div className="rowbtns"><Link className="btn secondary" href="/imports">Bulk-load from CSV</Link><Link className="btn secondary" href="/admin/settings">Business rules</Link></div></Panel>
+    <Panel title="2. Manage staff and access">
+      <ul className="asks">
+        <li><Link href="/admin/access"><strong>{d.people.active} people with access</strong>{d.people.scheduled > 0 && <span>{d.people.scheduled} with a scheduled change</span>}</Link></li>
+        <li><Link href="/admin/access-control"><strong>Access Control Levels</strong></Link></li>
+        <li><Link href="/admin/access/managers"><strong>Reporting managers</strong></Link></li>
+        <li><Link href="/admin/work-allocation"><strong>{d.people.overrides} override request(s)</strong></Link></li>
+        <li><Link href="/notifications?kind=help_request"><strong>{d.people.help} sign-in help request(s)</strong></Link></li></ul></Panel>
     <Panel title="3. Resolve exceptions" sub={open ? `${open} item(s) need a decision. Each opens the exact list it counts.` : 'Nothing is waiting.'}>
-      <ul className="workcards">{d.ex.map((t) => <li key={t.label}><Link href={t.href} className="workcard"><strong>{t.n}</strong><span>{t.label}</span><span className="go">Open →</span></Link></li>)}</ul></Panel>
-    <Panel title="Recent access, settings and import changes"><div className="scrollx"><table><thead><tr><th>When (IST)</th><th>Who</th><th>What</th><th>Reason</th></tr></thead><tbody>
-      {d.recent.map((r, i) => <tr key={i}><td>{formatIst(r.at)}</td><td>{r.who ?? 'system'}</td><td>{r.entity_type} · {r.action}</td><td>{r.reason ?? '—'}</td></tr>)}
+      <ul className="reccards">{d.ex.map((t) => <li key={t.label}><Link href={t.href} className="workcard"><strong>{t.n}</strong><span>{t.label}</span><span className="go">Open →</span></Link></li>)}</ul></Panel>
+    <Panel title="Recent access, settings and import changes"><div className="scrollx"><table className="stacked cardrows"><thead><tr><th>When (IST)</th><th>Who</th><th>What</th><th>Reason</th></tr></thead><tbody>
+      {d.recent.map((r, i) => <tr key={i}><td data-label="When">{formatIst(r.at)}</td><td data-label="Who">{r.who ?? 'system'}</td><td data-label="What">{words(r.entity_type)}: {words(r.action).toLowerCase()}</td><td data-label="Reason">{r.reason ?? '—'}</td></tr>)}
       {!d.recent.length && <tr><td colSpan={4} className="muted">Nothing yet.</td></tr>}</tbody></table></div></Panel></>);
 }

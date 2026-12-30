@@ -9,7 +9,7 @@ Source rules: `Transit_Desk_Starter_Pack/` (Operating Manual §1–6, `PHASE_01_
 | DB isolation (RLS) | `003_…_rls.sql`, `app_org()`, non-bypass role `td_app` | permissions tests: cross-org reads/writes return nothing; direct SQL as `td_app` limited to org |
 | Audit trail, append-only | `src/lib/audit.ts`, `audit_events`, trigger + revoked UPDATE/DELETE | permissions tests (update/delete rejected) |
 | Private attachments | `src/lib/files.ts`, `api/attachments` | files tests + smoke (spoofed file 422, other-org 404, unauthenticated 401, `nosniff`) |
-| Employee Master, invite-only sign-in | `employees.ts`, `auth.ts`, `login`, `auth/accept` | files-auth-work tests (single use, unknown email gets nothing, suspended/future/expired) |
+| Employee Master, invite-only sign-in | `employees.ts`, `auth.ts`, `login` | files-auth-work tests (single use, unknown email gets nothing, suspended/future/expired) |
 | Effective-dated access revisions, assigned clients, manager scope | `employee_access_revisions`, `loadActor` | permissions tests (future start, expiry, revocation takes effect on next action) |
 | Finance direct-acceptance limit | `access.ts` `advanceRouting` | tests: ≤ limit direct, > limit escalate, no limit escalate, zero not required |
 | Work allocation; one-use edit authorisation | `work.ts` | files-auth-work tests (self-approval refused, second use refused, expiry) |
@@ -55,10 +55,10 @@ Closes G-01 to G-06 from the first closeout (except where noted). Tests: `tests/
 
 | Revamp item | Status | Where |
 |---|---|---|
-| Route map: `/sign-in`, `/`, `/masters`, `/masters/:type`, `/imports/:batch`, `/admin/access`, `/admin/work-allocation`, `/admin/settings` | OK | old addresses redirect (`next.config.mjs`); `/work` as an *assigned queue* is `/` |
+| Route map: `/sign-in`, `/`, `/masters/:type`, `/imports/:batch`, `/admin/access`, `/admin/work-allocation`, `/admin/settings` | OK | old addresses redirect (`next.config.mjs`); `/work` as an *assigned queue* is `/` |
 | Role-based short Work view, each total opens its list | OK | `(app)/page.tsx` + shared `WORK_FILTERS` (test: dashboard and list share one definition) |
 | Top bar: navigation, search, current scope | OK | `Shell.tsx`, `/search` (names only) |
-| Setup dependencies screen | OK | `/masters` |
+| Setup dependencies screen | Removed | nothing linked to it; each master list is opened from the sidebar |
 | Import: New / Update / Unchanged / Duplicate / Blocked | OK (G-01 closed) | `imports.ts` update by `legacy_id` |
 | Import: row-error download, source file kept, owner, row mapping, reconcile counts | OK (G-05 closed) | `/imports/:batch`; source stored as private attachment |
 | Import: placeholder dates, formulas, leading zeros, ambiguous/archived references | OK | blocked with a reason per row |
@@ -135,7 +135,7 @@ Closes G-01 to G-06 from the first closeout (except where noted). Tests: `tests/
 | Balance, TDS, onboarding recovery, GST split, beneficiary vs billing vendor | `settlements.ts compute`, migration 010 | settlement.test (RECONUTR0001) |
 | Prepare / approve / freeze / no duplicates | `prepareSettlement`, `approveSettlement`, `freeze_settlement` trigger, partial unique indexes | settlement.test |
 | Non-GST payment, GSTR-2B verification, GST payment, hold | `recordBasePayment`, `verifyVendorGst`, `recordGstPayment`, `placeHold` | settlement.test, browser journey 11 |
-| Ledger once, margin feed, overdue feed | `postLedger`, `settlement_finalisations`, `overdueVendorBalances`, `/api/settlements/overdue` | settlement.test, smoke |
+| Ledger once, margin feed, overdue feed | `postLedger`, `settlement_finalisations`, `overdueVendorBalances` | settlement.test, smoke |
 | Closed-month rollover | `closeSettlementMonth`, `reviewPod` | settlement.test |
 
 ## Phase 4B overdue alerts, retention and archive (2026-12-22)

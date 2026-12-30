@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadActor } from '../src/lib/access';
+import { ABILITIES, SELECTABLE_ROLES, loadActor, type Actor, type Role } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
 import {
   saveRequisition, submitRequisition, reviewRequisition,
@@ -23,7 +23,7 @@ const EXTRA = {
   consignee_address: '9 Synthetic Site Rd',
   goods_invoice_number: 'INV-E2E-1',
   goods_invoice_date: '2027-01-20',
-  eway_bill: '123456789012',
+  eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00',
 };
 
 async function actors(db: Db) {
@@ -39,10 +39,13 @@ async function actors(db: Db) {
   };
 }
 
-describe('end-to-end TripPe workflow continuity', () => {
-  it('carries one trip record from indent requisition through rejection/return loops, LR, advance, POD & 3-day escalation, invoice, vendor payment, ledger posting and trip closure', async () => {
-    await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db);
+/** Every switch on, as if the Administrator had ticked them all in Access Control Levels for a person of this job type. */
+function withEverything(a: Awaited<ReturnType<typeof actors>>, role: Role) {
+  const on = Object.fromEntries(Object.keys(ABILITIES).filter((k) => k !== 'employee.manage').map((k) => [k, true]));
+  return Object.fromEntries(Object.entries(a).map(([n, x]) => [n, n === 'asha' ? x : ({ ...x, role, overrides: on, assignedClientIds: [], managerScopeType: 'all', managerScopeValue: null } satisfies Actor)])) as typeof a;
+}
+
+async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: boolean) {
       await settings(db, a as any);
       const hardRef = `E2E-${Date.now()}`;
       const baseInput = (over: Record<string, any> = {}) => ({
@@ -116,10 +119,12 @@ describe('end-to-end TripPe workflow continuity', () => {
       await recordDelivery(db, a.ines, req.id, { delivered_at: '2027-01-22T08:00', outcome: 'delivered' }, D('2027-01-22'));
       expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Record or correct POD');
 
+      if (defaults) {
       await runReminderJob(db, FIX.orgA, '2027-01-22');
       expect((await myReminders(db, a.ines, '2027-01-22')).some((r) => r.kind === 'pod_pending' && r.item_id === req.id && !r.escalation)).toBe(true);
       await runReminderJob(db, FIX.orgA, '2027-01-25');
       expect((await myReminders(db, a.hari, '2027-01-25')).some((r) => r.kind === 'pod_pending' && r.item_id === req.id && r.escalation)).toBe(true);
+      }
 
       await saveAttachment(db, a.ines, { ownerType: 'trip', ownerId: req.id, kind: 'pod', filename: 'pod.pdf', bytes: PDF });
       await recordPod(db, a.ines, req.id, { reference: 'POD-E2E-1', physical_received_date: '2027-01-26', soft_copy: true }, D('2027-01-26'));
@@ -128,8 +133,10 @@ describe('end-to-end TripPe workflow continuity', () => {
       await reviewPod(db, a.ines, req.id, 'reject', 'Scan blurry', {}, D('2027-01-26'));
       await recordPod(db, a.ines, req.id, { reference: 'POD-E2E-2', physical_received_date: '2027-01-26', soft_copy: true }, D('2027-01-26'));
       await reviewPod(db, a.ines, req.id, 'accept', '', { acceptedDate: '2027-01-26' }, D('2027-01-26'));
+      if (defaults) {
       await runReminderJob(db, FIX.orgA, '2027-01-26');
       expect((await myReminders(db, a.ines, '2027-01-26')).some((r) => r.kind === 'pod_pending' && r.item_id === req.id)).toBe(false);
+      }
       expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Generate invoice');
 
       // 5. Invoice generation + reject loop -> approval -> receipt + credit note ledger posting
@@ -165,7 +172,7 @@ describe('end-to-end TripPe workflow continuity', () => {
 
       // 7. Trip closure + continuity check across getTrip & listTrips
       expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Review trip closure');
-      await expectAppError(closeTrip(db, a.omar, req.id), 'forbidden');
+      if (defaults) await expectAppError(closeTrip(db, a.omar, req.id), 'forbidden');
       await closeTrip(db, a.finch, req.id);
       const closedDetail = await getTrip(db, a.finch, req.id);
       const closedList = await listTrips(db, a.finch, { q: issued.lr_no });
@@ -173,6 +180,14 @@ describe('end-to-end TripPe workflow continuity', () => {
       expect(closedDetail.trip.lr_no).toBe(issued.lr_no);
       expect(closedDetail.next.label).toBe('Trip closed');
       expect(closedList.rows.find((r) => r.id === req.id)?.next.label).toBe('Trip closed');
-    });
+}
+
+describe('end-to-end TripPe workflow continuity', () => {
+  it('carries one trip record from indent requisition through rejection/return loops, LR, advance, POD & 3-day escalation, invoice, vendor payment, ledger posting and trip closure', async () => {
+    await inOrg(FIX.orgA, async (db) => chain(db, await actors(db), true));
+  });
+  // Head-level review stays with the Operations Head (routing rule), so hari keeps that job in every run.
+  it.each(SELECTABLE_ROLES)('what Access Control allows, a person can do: the whole chain run by %s with everything switched on', async (role) => {
+    await inOrg(FIX.orgA, async (db) => { const a = await actors(db); await chain(db, { ...withEverything(a, role), hari: a.hari, north: withEverything(a, role).north }, false); });
   });
 });

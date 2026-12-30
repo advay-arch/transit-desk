@@ -200,10 +200,10 @@ async function seedPhase2(D: any) {
     await submitRequisition(D, omar, fixedId); await reviewRequisition(D, reviewer, fixedId, 'approve');
     await submitTrip(D, omar, fixedId); return reviewTrip(D, hari, fixedId, 'approve');
   };
-  const buildco = { ...base, client_id: FIX.client.buildco, extra: { consignee_address: '9 Synthetic Site Rd, Jaipur', goods_invoice_number: 'INV-SYN-001', goods_invoice_date: '2027-01-28', eway_bill: '123456789012' } };
+  const buildco = { ...base, client_id: FIX.client.buildco, extra: { consignee_address: '9 Synthetic Site Rd, Jaipur', goods_invoice_number: 'INV-SYN-001', goods_invoice_date: '2027-01-28', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } };
   await issueTrip(FIX.trip.lrA, { ...buildco, hard_lr_ref: FIX.hardLr.lrA, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, tonnes: '10', charges: { unloading: '500' }, goods: [{ description: 'Cement bags (synthetic)', packages: '200', gross_kg: '10200', net_kg: '10000' }] });
   await issueTrip(FIX.trip.lrB, { ...buildco, hard_lr_ref: FIX.hardLr.lrB, route_id: FIX.route.r2, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi, tonnes: '10' });
-  await issueTrip(FIX.trip.clientB, { ...base, client_id: FIX.client.clientB, hard_lr_ref: FIX.hardLr.clientB, route_id: FIX.route.r3, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, tonnes: '10', category: 'non_cement', extra: { shipment_ref: 'SHIP-SYN-9' } }, hari); // Manager North is scoped to BuildCo, so the Operations Head reviews Client B
+  await issueTrip(FIX.trip.clientB, { ...base, client_id: FIX.client.clientB, hard_lr_ref: FIX.hardLr.clientB, route_id: FIX.route.r3, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, tonnes: '10', category: 'non_cement', extra: { shipment_ref: 'SHIP-SYN-9', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } }, hari); // Manager North is scoped to BuildCo, so the Operations Head reviews Client B
 
   // LR-A: Rs 7,000 advance, above Finance's Rs 6,000 limit: Finance -> Manager -> Administrator -> Finance, checked sheet, one synthetic Rs 4,150 payment.
   const adv = await saveAdvance(D, omar, FIX.trip.lrA, { diesel_litres: '30.00', pump_id: FIX.pump.sample, cash_trf: '3000', fastag: '500', unloading: '500', bhatta: '150' });

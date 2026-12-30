@@ -19,7 +19,7 @@ export default async function BatchPage({ params, searchParams }: { params: Prom
   const unpaid = d.groups.filter((g) => !paidBy.has(g.vendorId)).length;
   const next = b.status === 'draft' ? (d.verify ? (b.prepared_by === d.me ? 'A different Finance checker must verify this sheet.' : 'Verify the sheet or return it.') : 'Waiting for a Finance checker.')
     : b.status === 'verified' ? (unpaid ? `${unpaid} vendor payment${unpaid === 1 ? '' : 's'} still to record${d.utr ? '' : ' by Finance'}.` : 'All payments recorded.') : 'Nothing further on this sheet.';
-  return (<><p><Link href="/advances?view=sheets">← Advances</Link></p>
+  return (<><p className="back"><Link href="/advances?view=sheets">← Advances</Link></p>
     <h2>Sheet {b.batch_no} <span className="badge">{b.status}</span></h2>
     <div className="next"><strong>Next:</strong> {next}</div>
     <Stats items={[{ label: 'Bank total', value: formatInr(sum((g) => g.bank)) }, { label: 'Diesel total', value: formatInr(sum((g) => g.diesel)) }, { label: 'Sheet total', value: formatInr(sum((g) => g.total)) }, { label: 'Vendors paid', value: `${d.groups.length - unpaid} of ${d.groups.length}` }]} />
@@ -35,7 +35,7 @@ export default async function BatchPage({ params, searchParams }: { params: Prom
           <input type="date" name="paid_on" defaultValue={istDate(new Date())} aria-label="Payment date" />{g.bank > 0n && <><input name="utr" placeholder="UTR (synthetic)" aria-label="UTR" size={18} /><input name="amount" placeholder={`Amount ₹ (${(Number(g.bank) / 100).toFixed(2)})`} aria-label="Amount paid" inputMode="decimal" /></>}</ActionForm> : <p className="muted">Not paid yet.</p>}
     </div>); })}
     {on('allocations') && d.groups.map((g) => (<div className="card" key={g.vendorId}><h3 style={{ marginTop: 0 }}>{g.vendor}</h3>
-      <table><thead><tr><th>LR</th><th>Hard-copy</th><th>Date</th><th>Vehicle</th><th>Diesel L</th><th>Diesel ₹</th><th>Bank ₹</th><th>Total ₹</th><th>Payee (frozen at verification)</th></tr></thead><tbody>
+      <table className="cardrows"><thead><tr><th>LR</th><th>Hard-copy</th><th>Date</th><th>Vehicle</th><th>Diesel L</th><th>Diesel ₹</th><th>Bank ₹</th><th>Total ₹</th><th>Payee (frozen at verification)</th></tr></thead><tbody>
         {g.rows.map((r) => <tr key={r.id}><td><Link href={`/trips/${r.trip_id}?tab=advances`}>{r.lr_no}</Link></td><td>{r.hard_lr_ref}</td><td>{r.trip_date}</td><td>{r.vehicle_number}</td><td>{r.diesel_litres}</td><td>{formatInr(r.diesel_paise)}</td><td>{formatInr(r.bank_paise)}</td><td>{formatInr(r.total_paise)}</td><td>{r.payee ? `${r.payee.bankName} ****${r.payee.accountLast4}` : b.status === 'draft' ? 'frozen on verification' : '—'}</td></tr>)}
         <tr><th colSpan={6}>Vendor total</th><th>{formatInr(g.diesel)}</th><th>{formatInr(g.bank)}</th><th>{formatInr(g.total)}</th><th></th></tr></tbody></table></div>))}
     {on('history') && <div className="card"><h3 style={{ marginTop: 0 }}>History</h3><ol className="timeline">
@@ -43,6 +43,6 @@ export default async function BatchPage({ params, searchParams }: { params: Prom
       {b.verified_by && <li><strong>Verified</strong> <span className="muted">by {d.names[b.verified_by]} · {formatIst(b.verified_at)}</span></li>}
       {b.return_reason && <li><strong>Returned</strong> <span className="muted">{b.return_reason}</span></li>}
       {d.payments.map((p) => <li key={p.id}><strong>{p.status === 'recorded' ? 'Payment recorded' : 'Payment returned'}</strong> <span className="muted">{p.kind === 'diesel_only' ? 'diesel-only' : `UTR ${p.utr}`} · {formatInr(p.amount_paise)} · {formatIst(p.recorded_at)} by {d.names[p.recorded_by]}</span></li>)}</ol>
-      <p className="muted">Bank details are masked. Payments here are synthetic records; no money moves.</p></div>}
+      </div>}
   </>);
 }

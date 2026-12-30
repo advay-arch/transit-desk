@@ -16,10 +16,10 @@ export default async function TallyExport({ params }: { params: Promise<{ id: st
   if (!d) return <Denied />;
   const lab = tallyStatusLabel({ status: d.e.status, downloads: d.downloads, accepted: d.st.accepted.n, rejected: d.st.rejected.n, voucher_count: d.e.voucher_count });
   return (<>
-    <PageHead title={`Export ${d.e.export_no}`} desc={`${d.e.mapping_label}`} action={d.gen && d.e.status === 'generated' ? <a className="btn" href={`/api/tally/${id}/download`}>Download file</a> : undefined} />
+    <PageHead title={`Export ${d.e.export_no}`} meta={`${d.e.mapping_label}`} action={d.gen && d.e.status === 'generated' ? <a className="btn" href={`/api/tally/${id}/download`}>Download file</a> : undefined} />
     <p role="note" className="card"><strong>Synthetic mapping.</strong> Exported means the file was generated and downloaded here. Tally acceptance is verified only by the test-company result recorded below.</p>
     <Stats items={[{ label: 'Status', value: <Pill tone={lab.tone}>{lab.label}</Pill> }, { label: 'Vouchers', value: d.e.voucher_count, hint: formatInr(d.e.total_paise) }, { label: 'File downloads', value: d.downloads }]} />
-    <table><thead><tr><th>Voucher</th><th>Type</th><th>Debit</th><th>Credit</th><th className="num">Amount</th><th>Outcome</th></tr></thead><tbody>
+    <table className="cardrows"><thead><tr><th>Voucher</th><th>Type</th><th>Debit</th><th>Credit</th><th className="num">Amount</th><th>Outcome</th></tr></thead><tbody>
       {d.rows.map((r: any) => <tr key={r.voucher_no}><td>{r.voucher_no}</td><td>{r.voucher_type}</td><td>{r.debit_ledger}</td><td>{r.credit_ledger}</td><td className="num">{formatInr(r.amt)}</td><td>{r.outcome}{r.tally_ref ? ` · ${r.tally_ref}` : ''}{r.reject_reason ? ` · ${r.reject_reason}` : ''}</td></tr>)}</tbody></table>
     <p>Exported {d.st.exported.n} · accepted {d.st.accepted.n} ({formatInr(d.st.accepted.paise)}) · rejected {d.st.rejected.n} · {d.st.reconciled ? 'reconciled to the export total' : 'does not reconcile'}{d.st.company ? ` · test company ${d.st.company} (${d.st.evidence_ref})` : ''}</p>
     {d.gen && <ActionForm action={tallyOutcomeAction.bind(null, id)} label="Record import result"><label className="f">Tally test company<input name="company" /></label><label className="f">Import log reference<input name="evidence_ref" /></label><label className="f">One voucher per line: voucher no, accepted, Tally id  — or —  voucher no, rejected, reason<textarea name="results" rows={4} /></label></ActionForm>}

@@ -60,5 +60,5 @@ export async function listReadings(db: Db, actor: Actor, f: { vehicleId?: string
   if (f.vehicleId) { p.push(f.vehicleId); w.push(`r.vehicle_id=$${p.length}`); }
   if (f.from) { p.push(f.from); w.push(`r.reading_date >= $${p.length}`); }
   if (f.to) { p.push(f.to); w.push(`r.reading_date <= $${p.length}`); }
-  return (await db.query(`select r.*, v.number vehicle_number, e.full_name recorded_by from fixed_readings r join vehicles v on v.id=r.vehicle_id left join employees e on e.id=r.created_by where ${w.join(' and ')} order by r.reading_date desc, r.created_at desc limit 300`, p)).rows;
+  return (await db.query(`select r.*, v.number vehicle_number, e.full_name recorded_by from fixed_readings r join vehicles v on v.id=r.vehicle_id left join employees e on e.id=r.created_by where ${w.join(' and ')} order by r.reading_date desc, r.created_at desc`, p)).rows;
 }

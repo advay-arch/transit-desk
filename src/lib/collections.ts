@@ -4,7 +4,7 @@ import { seriesFy } from './invoices';
 import { nextSeq } from './trips';
 import { effectiveSettings } from './workflow';
 import type { Db } from './db';
-import { type Actor, clientInScope, requireAbility, isSelf } from './access';
+import { type Actor, clientInScope, requireAbility, isSelf, can } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { isValidDate, istDate } from './time';
 import { rupeesToPaise } from './money';
@@ -116,11 +116,11 @@ export async function bankMatchingFeed(db: Db, actor: Actor) {
 }
 
 export async function listReceipts(db: Db, actor: Actor, window?: HistoryWindow) {
-  requireAbility(actor, 'receipt.record');
+  if (!can(actor, 'receipt.reverse.request') && !can(actor, 'receipt.reverse.approve')) requireAbility(actor, 'receipt.record'); // whoever decides a reversal must see the receipt
   const p: unknown[] = []; const w = clientScope(actor, p, 'r.client_id');
   // an old receipt stays while it awaits a reversal decision or any invoice it paid is still unpaid
   if (window) w.push(windowSql('r.received_date', `(r.status = 'reversal_pending' or exists (select 1 from receipt_allocations a where a.receipt_id = r.id and invoice_outstanding(a.invoice_id) > 0))`, window, p));
-  return (await db.query(`select r.*, c.name client_name, (select string_agg(i.invoice_no, ', ') from receipt_allocations a join invoices i on i.id=a.invoice_id where a.receipt_id=r.id) invoices from receipts r join clients c on c.id=r.client_id ${w.length ? 'where ' + w.join(' and ') : ''} order by r.created_at desc limit 200`, p)).rows;
+  return (await db.query(`select r.*, c.name client_name, (select string_agg(i.invoice_no, ', ') from receipt_allocations a join invoices i on i.id=a.invoice_id where a.receipt_id=r.id) invoices from receipts r join clients c on c.id=r.client_id ${w.length ? 'where ' + w.join(' and ') : ''} order by r.created_at desc`, p)).rows;
 }
 
 // ---------- notes ----------

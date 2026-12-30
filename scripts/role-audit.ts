@@ -58,7 +58,7 @@ await browser.close();
 table(['Page', ...ROLES.map((r) => short[r])], rows3);
 
 out.push('## 4. API routes and downloads (HTTP status; 401 anonymous, 403 role)', '');
-const API = ['/api/notifications', '/api/settlements/overdue', '/api/reports/receivables', '/api/reports/sales', '/api/reports/vendorpay', '/api/reports/overdue', '/api/imports/template?master=client&format=csv', '/api/imports/template?master=historic_trips&format=csv', '/api/imports/template?master=daily_trips&format=csv', '/api/imports/template?master=opening_balances&format=csv'];
+const API = ['/api/notifications', '/api/reports/receivables', '/api/reports/sales', '/api/reports/vendorpay', '/api/reports/overdue', '/api/imports/template?master=client&format=csv', '/api/imports/template?master=historic_trips&format=csv', '/api/imports/template?master=daily_trips&format=csv', '/api/imports/template?master=opening_balances&format=csv'];
 table(['Route', 'Anonymous', ...ROLES.map((r) => short[r])], await Promise.all(API.map(async (p) => [`\`${p}\``, String((await fetch(BASE + p, { redirect: 'manual' })).status), ...(await Promise.all(ROLES.map(async (r) => String((await get(p, cookies[r])).status))))])));
 
 out.push('## 5. Findings from sections 2–4', '', ...(findings.length ? findings.map((f) => `- ${f}`) : ['- none']), '');

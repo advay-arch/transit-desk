@@ -80,6 +80,7 @@ async function addRevision(db: Db, actor: Actor, employeeId: string, a: Awaited<
     `insert into employee_access_revisions (org_id, employee_id, seq, role, status, effective_from, assigned_client_ids, manager_scope_type, manager_scope_value, finance_direct_limit_paise, reason, changed_by)
      values ($1,$2,$3,$4,$5,coalesce($6::timestamptz, clock_timestamp()),$7,$8,$9,$10,$11,$12)`,
     [actor.orgId, employeeId, seq, a.role, a.status, a.eff, a.clients, a.scopeType, a.scopeValue, a.limit === null ? null : a.limit.toString(), reason, actor.employeeId]);
+  await refreshCancellations(db, actor, employeeId);
   if (a.status === 'inactive' && (a.eff === null || a.eff <= new Date())) await db.query('select auth_revoke_sessions($1)', [employeeId]);
   return seq;
 }
@@ -138,11 +139,44 @@ async function currentAccess(db: Db, id: string) {
     finance_direct_limit: r.finance_direct_limit_paise === null ? undefined : (BigInt(r.finance_direct_limit_paise) / 100n).toString() + '.' + String(BigInt(r.finance_direct_limit_paise) % 100n).padStart(2, '0') };
 }
 
+const CANCELLED = 'Scheduled change cancelled';
+/** Changes still to come: at each future time only the newest entry counts, and a cancelling entry hides that time. */
+export const upcoming = <T extends { seq: number; effective_from: Date; cancellation: boolean }>(history: T[], now = new Date()) =>
+  [...history].sort((a, b) => b.seq - a.seq).filter((h, i, all) => h.effective_from > now && all.findIndex((x) => +x.effective_from === +h.effective_from) === i && !h.cancellation)
+    .sort((a, b) => +a.effective_from - +b.effective_from);
+
+/** Adds a marker at the time of revision `seq` that carries whatever applied just before it (no access for someone who had none). Revisions are never removed.
+ *  The time is copied inside the database so its microseconds survive: a rounded copy would not tie with the entry it cancels. */
+async function mark(db: Db, actor: Actor, employeeId: string, seq: number) {
+  await db.query(
+    `insert into employee_access_revisions (org_id, employee_id, seq, role, status, effective_from, assigned_client_ids, manager_scope_type, manager_scope_value, finance_direct_limit_paise, reason, changed_by, cancellation)
+     select t.org_id, t.employee_id, (select max(seq)+1 from employee_access_revisions where employee_id=$1), coalesce(k.role, t.role), coalesce(k.status, 'inactive'), t.effective_from,
+            coalesce(k.assigned_client_ids, '{}'), k.manager_scope_type, k.manager_scope_value, k.finance_direct_limit_paise, $3, $4, true
+       from employee_access_revisions t left join lateral (select * from employee_access_revisions p where p.employee_id=$1 and p.effective_from < t.effective_from order by p.effective_from desc, p.seq desc limit 1) k on true
+      where t.employee_id=$1 and t.seq=$2`, [employeeId, seq, CANCELLED, actor.employeeId]);
+}
+
+/** A marker is a copy, so it goes stale when earlier access changes, and a stale one would hand old access back. Recompute every marker still to come, earliest first. */
+async function refreshCancellations(db: Db, actor: Actor, employeeId: string) {
+  const stale = (await db.query(
+    `select seq from (select distinct on (effective_from) seq, effective_from, cancellation from employee_access_revisions where employee_id=$1 and effective_from > clock_timestamp() order by effective_from, seq desc) f
+      where cancellation order by effective_from`, [employeeId])).rows;
+  for (const r of stale) await mark(db, actor, employeeId, r.seq);
+}
+
+export async function cancelScheduledAccess(db: Db, actor: Actor, employeeId: string, seq: number) {
+  requireAbility(actor, 'employee.manage');
+  if (!(await db.query('select 1 from employee_access_revisions where employee_id=$1 and seq=$2 and not cancellation and effective_from > clock_timestamp()', [employeeId, seq])).rowCount) throw conflict('That change has already taken effect or no longer exists');
+  await mark(db, actor, employeeId, seq);
+  await refreshCancellations(db, actor, employeeId);
+  await audit(db, actor, { entityType: 'employee', entityId: employeeId, action: 'access_change_cancelled', revision: seq });
+}
+
 export async function listEmployees(db: Db, actor: Actor) {
   requireAbility(actor, 'employee.manage');
   return (await db.query(
     `select e.*, a.role, a.status, a.effective_from, a.assigned_client_ids, a.manager_scope_type, a.manager_scope_value, a.finance_direct_limit_paise,
-            (select count(*) from employee_access_revisions r where r.employee_id = e.id and r.effective_from > clock_timestamp())::int as pending_changes
+            (select count(*) from (select distinct on (r.effective_from) r.cancellation from employee_access_revisions r where r.employee_id = e.id and r.effective_from > clock_timestamp() order by r.effective_from, r.seq desc) f where not f.cancellation)::int as pending_changes
        from employees e left join lateral (select * from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) a on true
       order by e.code`)).rows;
 }

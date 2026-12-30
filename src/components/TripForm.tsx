@@ -1,8 +1,9 @@
 'use client';
-import { useActionState, useEffect, useState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
 import type { FormState } from '@/lib/server';
 
 import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
+import { LR_REQUIRED as LR } from '@/lib/masters/registry';
 interface Opt { id: string; name: string; extra?: string; fixed?: boolean }
 export interface TripFormProps {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
@@ -22,46 +23,59 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   const [missing, setMissing] = useState(false);
   const [vehId, setVehId] = useState<string>(v.vehicle_id ?? ''); const [rev, setRev] = useState<string>(v.manual_revenue ?? ''); const [cost, setCost] = useState<string>(v.manual_vendor_cost ?? '');
   useEffect(() => { if (state && !state.ok && state.values) { setVer((x) => x + 1); setClientId(state.values.client_id ?? ''); setVehId(state.values.vehicle_id ?? ''); setRev(state.values.manual_revenue ?? ''); setCost(state.values.manual_vendor_cost ?? ''); } }, [state]);
+  // a choice made before the page finished loading is already in the box; pick it up so the dependent fields appear
+  const formRef = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const at = (n: string) => (formRef.current?.elements.namedItem(n) as HTMLInputElement | null)?.value;
+    for (const [n, set] of [['client_id', setClientId], ['vehicle_id', setVehId], ['manual_revenue', setRev], ['manual_vendor_cost', setCost]] as const) { const x = at(n); if (x) set(x); }
+  }, []);
   const err = (k: string) => state?.errors?.[k] ? <span className="err" role="alert" id={`e-${k}`}>{state.errors[k]}</span> : null;
   const d = (k: string) => v[k] ?? '';
   const rules = clientRules[clientId];
+  const goodsLine = (i: number) => (<div className="goods" key={i}>
+          <label className="f">Description<input name={`goods.${i}.description`} defaultValue={d(`goods.${i}.description`)} />{err(`goods.${i}.description`)}</label>
+          <label className="f">Packages<input name={`goods.${i}.packages`} defaultValue={d(`goods.${i}.packages`)} /></label>
+          <label className="f">Gross kg<input name={`goods.${i}.gross_kg`} inputMode="decimal" defaultValue={d(`goods.${i}.gross_kg`)} />{err(`goods.${i}.gross_kg`)}</label>
+          <label className="f">Net kg<input name={`goods.${i}.net_kg`} inputMode="decimal" defaultValue={d(`goods.${i}.net_kg`)} />{err(`goods.${i}.net_kg`)}</label>
+        </div>);
   const veh = options.vehicles.find((o) => o.id === vehId);
   const rN = Number(rev), cN = Number(cost);
   const margin = rules?.adhoc && !veh?.fixed && rN > 0 && cost !== '' && cN >= 0 ? (rN > cN ? <p className="ok-inline" role="status">Margin ₹{(rN - cN).toFixed(2)} ({((rN - cN) * 100 / rN).toFixed(1)}%)</p> : <p className="blocker" role="status">Revenue is not higher than the vendor cost. This goes to the Administrator for approval.</p>) : null;
   const field = (k: string, label: string, props: any = {}) => (<label className="f">{label}<input name={k} defaultValue={d(k)} aria-invalid={!!state?.errors?.[k]} aria-describedby={state?.errors?.[k] ? `e-${k}` : undefined} {...props} />{err(k)}</label>);
   const select = (k: string, label: string, items: Opt[], extra: any = {}) => (<label className="f">{label}<select name={k} defaultValue={d(k)} aria-invalid={!!state?.errors?.[k]} {...extra}><option value="">Select…</option>{items.map((o) => <option key={o.id} value={o.id}>{o.name}{o.extra ? ` — ${o.extra}` : ''}</option>)}</select>{err(k)}</label>);
+  const extraField = (m: string) => <label className="f" key={m}>{labels.mandatory[m]}<input name={`extra.${m}`} defaultValue={d(`extra.${m}`)} type={m.startsWith('gate_') ? 'datetime-local' : m.endsWith('_date') ? 'date' : 'text'} aria-required={LR.includes(m) || undefined} aria-invalid={!!state?.errors?.[`extra.${m}`]} />{err(`extra.${m}`)}</label>;
+  const lrKeys = Object.keys(labels.mandatory).filter((m) => m !== 'driver' && m !== 'portal_lr_ref' && !LR.includes(m) && !rules?.mandatory.includes(m));
   return (
-    <form action={formAction} aria-busy={pending} key={ver}>
+    <form ref={formRef} action={formAction} aria-busy={pending} key={ver}>
       {editId && <input type="hidden" name="_id" value={editId} />}
       {state?.message && !state.ok && <div className="err" role="alert">{state.message}</div>}
-      <fieldset className="card"><legend>1 · Client, from and to</legend>
+      <fieldset className="card"><legend>Client, from and to</legend>
         <div className="grid2">
           <label className="f">Client<select name="client_id" value={clientId} onChange={(e) => setClientId(e.target.value)} aria-invalid={!!state?.errors?.client_id}><option value="">Select…</option>{options.clients.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>{err('client_id')}</label>
           <PlaceSelect key={`o${ver}`} name="origin_place_id" label="Origin" options={options.places} defaultValue={d('origin_place_id')} clientId={clientId} error={state?.errors?.origin_place_id} />
           <PlaceSelect key={`d${ver}`} name="destination_place_id" label="Destination" options={options.places} defaultValue={d('destination_place_id')} clientId={clientId} error={state?.errors?.destination_place_id} />
         </div>
       </fieldset>
-      <fieldset className="card"><legend>2 · Vehicle and driver</legend>
+      <fieldset className="card"><legend>Vehicle and driver</legend>
         <div className="grid2">{select('vehicle_id', 'Vehicle', options.vehicles.map((o) => ({ ...o, extra: `${o.extra ?? ''}${o.extra ? ' · ' : ''}${o.fixed ? 'fixed' : 'ad hoc'}` })), { onChange: (e: any) => setVehId(e.target.value) })}{select('driver_id', rules?.mandatory.includes('driver') ? 'Driver (required for this client)' : 'Driver', options.drivers)}</div>
       </fieldset>
-      <fieldset className="card"><legend>3 · Consignment</legend>
+      <fieldset className="card"><legend>Consignment</legend>
         <div className="grid2">
           {field('hard_lr_ref', 'Hard-copy LR reference', { required: true, maxLength: 40 })}{field('trip_date', 'Trip date', { type: 'date', required: true })}
           {field('consignee', 'Consignee', { required: true, maxLength: 200 })}{field('tonnes', 'Tonnes', { inputMode: 'decimal', required: true })}
           <label className="f">Goods category<select name="category" defaultValue={d('category')}><option value="">Not set</option><option value="cement">Cement</option><option value="non_cement">Non-cement</option></select>{err('category')}</label>
         </div>
-        <h4>Goods (up to 5 lines)</h4>
-        {[0, 1, 2, 3, 4].map((i) => (<div className="goods" key={i}>
-          <label className="f">Description<input name={`goods.${i}.description`} defaultValue={d(`goods.${i}.description`)} />{err(`goods.${i}.description`)}</label>
-          <label className="f">Packages<input name={`goods.${i}.packages`} defaultValue={d(`goods.${i}.packages`)} /></label>
-          <label className="f">Gross kg<input name={`goods.${i}.gross_kg`} inputMode="decimal" defaultValue={d(`goods.${i}.gross_kg`)} />{err(`goods.${i}.gross_kg`)}</label>
-          <label className="f">Net kg<input name={`goods.${i}.net_kg`} inputMode="decimal" defaultValue={d(`goods.${i}.net_kg`)} />{err(`goods.${i}.net_kg`)}</label>
-        </div>))}{err('goods')}
+        <h4>Goods</h4>
+        {goodsLine(0)}
+        <details className="moregoods" open={[1, 2, 3, 4].some((i) => ['description', 'packages', 'gross_kg', 'net_kg'].some((k) => d(`goods.${i}.${k}`)))}><summary>Add more goods lines (up to 5)</summary>{[1, 2, 3, 4].map(goodsLine)}</details>{err('goods')}
       </fieldset>
-      {rules && rules.mandatory.filter((m) => m !== 'driver').length > 0 && <fieldset className="card"><legend>4 · Required by this client</legend>
-        <div className="grid2">{rules.mandatory.filter((m) => m !== 'driver').map((m) => <label className="f" key={m}>{labels.mandatory[m]}<input name={`extra.${m}`} defaultValue={d(`extra.${m}`)} type={m.endsWith('_date') ? 'date' : 'text'} aria-invalid={!!state?.errors?.[`extra.${m}`]} />{err(`extra.${m}`)}</label>)}</div></fieldset>}
-      <fieldset className="card"><legend>5 · Charges and vendor cost</legend>
-        <p className="muted">Only charges this client allows can be added. “Record only” charges are kept but never billed.</p>
+      {rules && rules.mandatory.filter((m) => m !== 'driver' && !LR.includes(m)).length > 0 && <fieldset className="card"><legend>Required by this client</legend>
+        <div className="grid2">{rules.mandatory.filter((m) => m !== 'driver' && !LR.includes(m)).map(extraField)}</div></fieldset>}
+      <fieldset className="card"><legend>Container and gate (required to submit)</legend><div className="grid2">{LR.map(extraField)}</div></fieldset>
+      {rules && <details className="fsec lrextra" open={lrKeys.some((m) => d(`extra.${m}`))}><summary>More details printed on the LR</summary>
+        <div className="grid2">{lrKeys.map(extraField)}</div></details>}
+      <fieldset className="card"><legend>Charges and vendor cost</legend>
+        
         <div className="grid2">{Object.entries(rules?.charges ?? {}).filter(([, r]) => r !== 'no').map(([k, r]) => <label className="f" key={k}>{labels.charges[k]} ₹ <small>({r === 'add_to_revenue' ? 'billed' : 'record only'})</small><input name={`charges.${k}`} inputMode="decimal" defaultValue={d(`charges.${k}`)} />{err(`charges.${k}`)}</label>)}
           {rules?.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal', onChange: (e: any) => setRev(e.target.value) })}
           {!veh?.fixed && field('manual_vendor_cost', 'Vendor cost ₹ (ad hoc vehicle: you key this in)', { inputMode: 'decimal', onChange: (e: any) => setCost(e.target.value) })}</div>

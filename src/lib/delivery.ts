@@ -1,6 +1,6 @@
 // Phase 3: delivery milestone, POD (soft/hard), final-settlement eligibility, restricted corrections.
 import type { Db } from './db';
-import { type Actor, can, requireAbility, isSelf } from './access';
+import { type Actor, requireAbility, isSelf } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { effectiveSettings } from './workflow';
@@ -187,20 +187,14 @@ export async function reviewPod(db: Db, actor: Actor, tripId: string, decision: 
   return r;
 }
 
-export async function setFollowUp(db: Db, actor: Actor, tripId: string, f: { owner_id?: string; comment?: string; next_action?: string; next_action_date?: string }) {
-  if (!can(actor, 'pod.record') && !can(actor, 'pod.review')) throw forbidden('You cannot update POD follow-ups');
-  await issuedTrip(db, actor, tripId);
-  if (f.next_action_date && !isValidDate(f.next_action_date)) throw invalid({ next_action_date: 'Use a valid date' });
-  const r = await db.query(`update pod_records set follow_up_owner=coalesce($2, follow_up_owner, $6), follow_up_comment=coalesce($3, follow_up_comment), next_action=coalesce($4, next_action), next_action_date=coalesce($5::date, next_action_date), updated_at=now() where trip_id=$1 returning id`,
-    [tripId, f.owner_id || null, f.comment?.trim() || null, f.next_action?.trim() || null, f.next_action_date || null, actor.employeeId]);
-  if (!r.rowCount) throw notFound('No POD record yet');
-  await ev(db, actor, 'trip', tripId, 'pod_follow_up', { detail: f as Record<string, unknown> });
-}
-
 /** Restricted correction: someone proposes the change and a different person decides. History and original evidence are kept. */
-export async function requestCorrection(db: Db, actor: Actor, tripId: string, target: 'delivery' | 'pod', proposed: Record<string, string>, reason: string): Promise<Row> {
+export async function requestCorrection(db: Db, actor: Actor, tripId: string, target: 'delivery' | 'pod', proposed: Record<string, string>, reason: string, now = new Date()): Promise<Row> {
   requireAbility(actor, 'correction.request');
-  await issuedTrip(db, actor, tripId);
+  const t = await issuedTrip(db, actor, tripId);
+  if (target === 'delivery') { // refuse a time the approver could never approve
+    const x = proposed.delivered_at ?? ''; const at = x ? istLocalToUtc(x) : null;
+    if (!at || Number.isNaN(at.getTime()) || at.getTime() > now.getTime() || istDate(at) < t.trip_date) throw invalid({ delivered_at: 'Enter the corrected delivery time: not in the future and not before the trip date' });
+  }
   if (!reason.trim()) throw invalid({ reason: 'Give the reason for the correction' });
   if (target === 'delivery' && !(await db.query('select 1 from deliveries where trip_id=$1', [tripId])).rowCount) throw conflict('No delivery is recorded yet; record it normally');
   if (target === 'pod' && (await db.query(`select status from pod_records where trip_id=$1`, [tripId])).rows[0]?.status !== 'accepted') throw conflict('Only an accepted POD needs a correction request');

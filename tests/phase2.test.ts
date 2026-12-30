@@ -17,7 +17,7 @@ import { FIX, inOrg, expectAppError } from './helpers';
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF proof\n');
 const proof = (n: string) => ({ filename: n, bytes: PDF });
 const E = FIX.emp;
-const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012' };
+const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 let n = 0;
 const BASE = (over: any = {}) => ({ hard_lr_ref: `T2-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', extra: EXTRA, ...over });
 
@@ -105,6 +105,13 @@ describe('requisition validation and pre-loading checks', () => {
     expect(cleanTripInput({ ...BASE(), goods: [{ description: 'x', gross_kg: '5', net_kg: '6' }] }).e['goods.0.net_kg']).toMatch(/exceed/);
     const ok = cleanTripInput({ ...BASE(), goods: [g(1), { description: '', gross_kg: '', net_kg: '' }] });
     expect(ok.e).toEqual({}); expect(ok.v.goods).toHaveLength(1);
+  });
+  it('a requisition cannot be submitted without container, seal and gate times', async () => {
+    await inOrg(FIX.orgA, async (db) => {
+      const a = await actors(db);
+      const t = await saveRequisition(db, a.omar, BASE({ extra: { ...EXTRA, seal_number: '' } })); // the draft still saves
+      await expectAppError(submitRequisition(db, a.omar, t.id), 'validation', 'extra.seal_number');
+    });
   });
   it('client mandatory-field switches apply on submit and name the field', async () => {
     await inOrg(FIX.orgA, async (db) => {

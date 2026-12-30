@@ -5,12 +5,15 @@ import { calendarEvents, calendarMonth } from '@/lib/calendar';
 import { addDays } from '@/lib/delivery';
 import { istDate } from '@/lib/time';
 import { PageHead } from '@/components/ui';
+import { Icon } from '@/components/Icons';
 import { TimeBoard } from '@/components/TimeBoard';
 import { can } from '@/lib/access';
 import { listTrips } from '@/lib/trips';
 import { listAdvances } from '@/lib/advances';
 import { queueRows, type QueueKey } from '@/lib/reports';
 import { overdueAlerts } from '@/lib/overdue';
+import { listSettlements } from '@/lib/settlements';
+import { listBankBatches } from '@/lib/bank';
 import { archivePrompt } from '@/lib/archive';
 import { HomeAlerts } from '@/components/HomeAlerts';
 
@@ -28,10 +31,10 @@ export default async function TimeDashboard({ searchParams }: { searchParams: Pr
       const f: { label: string; href: string; n: number | null }[] = []; const trips = async (label: string, status: string) => f.push({ label, href: `/trips?status=${status}`, n: (await listTrips(db, a, { status, limit: 1 })).total });
       const q = async (k: QueueKey, label: string) => f.push({ label, href: `/billing?view=${k}`, n: (await queueRows(db, a, k, today)).length });
       await trips('Requisitions to review', 'requisition_submitted'); await trips('Trips to approve and issue LR', 'trip_submitted');
-      if (can(a, 'advance.view')) { let n = 0; for (const s of ['finance_review', 'pending_manager', 'pending_admin', 'pending_finance']) n += (await listAdvances(db, a, { status: s })).length; f.push({ label: 'Advances to decide', href: '/advances', n }); }
+      if (can(a, 'advance.view')) { let n = 0, first = ''; for (const s of ['finance_review', 'pending_manager', 'pending_admin', 'pending_finance']) { const k = (await listAdvances(db, a, { status: s })).length; n += k; if (k && !first) first = s; } f.push({ label: 'Advances to decide', href: first ? `/advances?status=${first}` : '/advances', n }); }
       if (can(a, 'report.counts')) { await q('pod', 'Waiting for POD'); await q('ready', 'Ready to invoice'); await q('blocked', 'Blocked from invoicing'); await q('approval', 'Invoices to approve'); }
-      if (can(a, 'settlement.view')) f.push({ label: 'Vendor F&F', href: '/settlements', n: null });
-      if (can(a, 'bank.view')) f.push({ label: 'Bank payment', href: '/bank', n: null });
+      if (can(a, 'settlement.view')) f.push({ label: 'Vendor F&F to approve or pay', href: '/settlements', n: (await listSettlements(db, a)).filter((r) => r.status === 'prepared' || (r.status === 'approved' && r.payment_status !== 'paid')).length });
+      if (can(a, 'bank.view')) f.push({ label: 'Bank batches to finish', href: '/bank', n: (await listBankBatches(db, a)).filter((b: { status: string }) => b.status === 'prepared' || b.status === 'approved').length });
       const al = await overdueAlerts(db, a, today);  if (al.sections.receipts) f.push({ label: 'Overdue receipts', href: '/overdue', n: al.receipts.length });
       return f;
     })() }));
@@ -40,14 +43,13 @@ export default async function TimeDashboard({ searchParams }: { searchParams: Pr
   const q = (m: string, v = sp.view) => `/time?month=${m}${v ? `&view=${v}` : ''}`;
   return (<>
     <HomeAlerts alerts={d.alerts} archive={d.archive} />
-    <PageHead title="Dashboard" desc="Where work stands, then what is late, due today and coming up. Click anything to open it." />
-    {d.flow.length > 0 && <section aria-labelledby="flow-h" className="flow"><h3 id="flow-h" className="sectionhead">Where work stands <small>in the order a trip moves</small></h3>
-      <ol>{d.flow.map((x) => <li key={x.label}><Link href={x.href}>{x.n !== null && <strong className={x.n ? undefined : 'zero'}>{x.n}</strong>}<span>{x.label}</span></Link></li>)}</ol></section>}
+    <PageHead title="Dashboard" />
+    {d.flow.length > 0 && <section aria-labelledby="flow-h" className="flow"><h3 id="flow-h" className="sectionhead">Where work stands</h3>
+      <ol>{d.flow.map((x) => <li key={x.label} className={x.n ? 'todo' : 'done'}><Link href={x.href}>{x.n ? <strong>{x.n}</strong> : <><Icon name="check" /><span className="sr-only">0</span></>}<span>{x.label}</span></Link></li>)}</ol></section>}
     <TimeBoard key={month} month={month} today={today} view={view} events={d.events} near={d.near}>
       <div className="toolbar timebar" role="navigation" aria-label="Month and view"><div className="seg"><Link href={q(shift(month, -1))} aria-label="Previous month">←</Link><strong aria-live="polite">{title}</strong><Link href={q(shift(month, 1))} aria-label="Next month">→</Link></div><Link className="btn secondary" href={q(today.slice(0, 7))}>Today</Link>
         <div className="seg views" aria-label="View">{[['auto', 'Automatic'], ['grid', 'Month'], ['agenda', 'Agenda']].map(([k, l]) => <Link key={k} href={q(month, k === 'auto' ? undefined : k)} aria-current={view === k ? 'page' : undefined}>{l}</Link>)}</div></div>
     </TimeBoard>
-    <p className="meta">“Planned” and “Expected” are forecasts (expected = trip date + transit days, shown only until a delivery is recorded). “Delivered (actual)” is a recorded date. Deadlines come from the POD and credit-day rules.</p>
-    {d.missingDate && <div className={d.missingDate.count ? 'next' : 'card'} role="status"><strong>{d.missingDate.count}</strong> sent invoice{d.missingDate.count === 1 ? '' : 's'} with no client-booked date. They have no due date, so they are not on the calendar. <Link href={d.missingDate.href}>Open the missing-date queue →</Link></div>}
+    {!!d.missingDate?.count && <div className="next" role="status"><strong>{d.missingDate.count}</strong> sent invoice{d.missingDate.count === 1 ? '' : 's'} with no client-booked date. They have no due date, so they are not on the calendar. <Link href={d.missingDate.href}>Open the missing-date queue →</Link></div>}
   </>);
 }

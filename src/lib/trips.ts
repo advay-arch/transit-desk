@@ -1,10 +1,11 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import type { Db } from './db';
-import { type Actor, can, loadActor, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner } from './access';
-import { AppError, conflict, forbidden, invalid, notFound } from './errors';
+import { type Actor, can, loadActor, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner, isLimited } from './access';
+import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from './errors';
 import { audit } from './audit';
+import { consumeEditAuthorisation } from './work';
 import { windowSql, TRIP_UNRESOLVED, type HistoryWindow } from './retention';
-import { CHARGES, MANDATORY } from './masters/registry';
+import { CHARGES, LR_REQUIRED, MANDATORY } from './masters/registry';
 import { preLoadingCheck, effectiveBillingVendorId, type Issue } from './eligibility';
 import { ensureLane, checkPlaceClient } from './lanes';
 import { buildQuote, type Quote } from './pricing';
@@ -51,7 +52,7 @@ export function postIssueNext(p: PostIssueProgress | null): { label: string; rol
 // Post-LR handoffs are derived from existing records; they do not close a trip.
 async function postIssueProgress(db: Db, actor: Actor, ids: string[]): Promise<Map<string, PostIssueProgress>> {
   if (!ids.length) return new Map();
-  const advanceVisible = can(actor, 'advance.view'), invoiceVisible = can(actor, 'invoice.view'), settlementVisible = can(actor, 'settlement.view') && !actor.assignedClientIds.length && actor.role !== 'operations_manager';
+  const advanceVisible = can(actor, 'advance.view'), invoiceVisible = can(actor, 'invoice.view'), settlementVisible = can(actor, 'settlement.view') && !isLimited(actor);
   const rows = (await db.query(`select t.id, exists(select 1 from trip_events e where e.trip_id=t.id and e.kind='closed') as closed, case when $2::boolean then a.status end as advance, d.outcome as delivery, (d.exception_kind is not null and d.exception_cleared_by is null) as "deliveryException", p.status as pod, case when $3::boolean then (select i.status from invoice_lrs il join invoices i on i.id=il.invoice_id where il.trip_id=t.id and il.active limit 1) end as invoice, case when $4::boolean then exists(select 1 from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.trip_id=t.id and sl.active and s.status='approved' and coalesce((select sum(sp.amount_paise) from settlement_payments sp where sp.settlement_id=s.id and sp.leg='base'),0) >= coalesce(s.base_payable_paise,0) and coalesce((select sum(sp.amount_paise) from settlement_payments sp where sp.settlement_id=s.id and sp.leg='gst'),0) >= coalesce(s.gst_paise,0)) end as "vendorPaid" from trips t left join advances a on a.trip_id=t.id left join deliveries d on d.trip_id=t.id left join pod_records p on p.trip_id=t.id where t.id = any($1::uuid[])`, [ids, advanceVisible, invoiceVisible, settlementVisible])).rows;
   return new Map(rows.map((r: Row) => [r.id, { closed: r.closed, advance: advanceVisible ? r.advance : undefined, delivery: r.delivery, deliveryException: r.deliveryException, pod: r.pod, invoice: invoiceVisible ? r.invoice : undefined, vendorPaid: settlementVisible ? r.vendorPaid : undefined }] as [string, PostIssueProgress]));
 
@@ -137,7 +138,7 @@ function failIssues(issues: Issue[]): never {
 }
 
 /** Full validation for submit: client switches, master-backed references, route/place match, eligibility. */
-async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date) {
+async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date, requisition = false) {
   const e: Record<string, string> = {};
   const client = (await db.query('select * from clients where id=$1', [t.client_id])).rows[0];
   if (!client || client.status !== 'active') e.client_id = 'Select an active client';
@@ -148,7 +149,9 @@ async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date) {
     if (client.mandatory_fields?.[m.key] !== true) continue;
     if (m.key === 'driver' ? !t.driver_id : !String(t.extra?.[m.key] ?? '').trim()) e[m.key === 'driver' ? 'driver_id' : `extra.${m.key}`] = `${m.label} is required for this client`;
   }
-  if (Object.keys(e).length) throw invalid(e);
+  if (requisition) for (const m of MANDATORY) if (LR_REQUIRED.includes(m.key) && !String(t.extra?.[m.key] ?? '').trim()) e[`extra.${m.key}`] = `${m.label} is required`;
+  if (t.extra?.gate_in && t.extra?.gate_out && String(t.extra.gate_out) < String(t.extra.gate_in)) e['extra.gate_out'] = 'Gate-out cannot be before gate-in';
+  if (Object.keys(e).length) throw invalid(e, Object.keys(e).every((k) => LR_REQUIRED.some((r) => k === `extra.${r}`)) ? `Edit the requisition and add: ${Object.values(e).map((x) => x.replace(' is required', '')).join(', ')}` : undefined);
   const issues = await eligibilityIssues(db, actor, t, at);
   if (issues.length) failIssues(issues);
   return { client, route };
@@ -204,7 +207,7 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
   const t = await load(db, actor, id, true);
   if (!['draft', 'requisition_returned'].includes(t.status)) throw conflict('This requisition has already been submitted');
   if (notOwner(actor, t.created_by)) throw forbidden('Only the executive who created this requisition can submit it');
-  await validateForSubmit(db, actor, t, now);
+  await validateForSubmit(db, actor, t, now, true);
   if (t.missing_reason) return transition(db, actor, t, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, t.missing_reason); // a returned missing trip stays on its own path
   // Form-level money check: a fixed vehicle below the minimum margin cannot go forward; an ad hoc trip whose revenue is not above its cost goes straight to the Administrator.
   const q = await buildQuote(db, actor, t);
@@ -369,7 +372,7 @@ export async function createMissingTrip(db: Db, actor: Actor, raw: TripInput, re
   requireAbility(actor, 'trip.create');
   if (!reason?.trim()) throw invalid({ missing_reason: 'Explain why the trip was not raised in advance' });
   const t = await saveRequisition(db, actor, raw);
-  await validateForSubmit(db, actor, t, now);
+  await validateForSubmit(db, actor, t, now, true);
   const out = await apply(db, t.id, { missing_reason: reason.trim() });
   return transition(db, actor, out, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, reason);
 }
@@ -401,6 +404,7 @@ export interface TripFilter { q?: string; status?: string; clientId?: string; st
 const STAGES: Record<string, string[]> = {
   requisition: ['draft', 'requisition_submitted', 'requisition_returned'], trip: ['trip_draft', 'trip_submitted'],
   missing: ['missing_head_review', 'missing_finance_review'], issued: ['issued'],
+  todo: ['draft', 'requisition_returned'], requisition_review: ['requisition_submitted'], trip_draft: ['trip_draft'], final_review: ['trip_submitted'],
 };
 export async function listTrips(db: Db, actor: Actor, f: TripFilter = {}) {
   requireAbility(actor, 'master.read');
@@ -483,4 +487,30 @@ export async function setReportingManager(db: Db, actor: Actor, employeeId: stri
 }
 export async function listReportingManagers(db: Db) {
   return (await db.query(`select r.employee_id, e.full_name employee, r.manager_id, m.full_name manager from reporting_managers r join employees e on e.id=r.employee_id join employees m on m.id=r.manager_id order by e.full_name, m.full_name`)).rows;
+}
+
+/** The one correction an approved edit request buys on a trip: details that no price, settlement or invoice is worked out from. */
+export async function correctTrip(db: Db, actor: Actor, id: string, raw: { driver_id: string; consignee: string; hard_lr_ref: string }) {
+  const t = await load(db, actor, id, true);
+  if (t.status === 'cancelled') throw conflict('A cancelled trip cannot be edited');
+  const next = { driver_id: raw.driver_id || null, consignee: raw.consignee.trim(), hard_lr_ref: raw.hard_lr_ref.trim() };
+  const e: FieldErrors = {};
+  if (!next.consignee) e.consignee = 'Consignee is required';
+  if (!next.hard_lr_ref) e.hard_lr_ref = 'Hard-copy LR number is required';
+  if (t.driver_id && !next.driver_id) e.driver_id = 'Choose a driver';
+  if (next.driver_id && next.driver_id !== t.driver_id) {
+    const d = (await db.query('select status, vendor_id from drivers where id=$1', [next.driver_id])).rows[0];
+    if (!d || d.status !== 'active') e.driver_id = 'Driver is not active';
+    else if (d.vendor_id && d.vendor_id !== t.primary_vendor_id && d.vendor_id !== t.billing_vendor_id) e.driver_id = 'Driver belongs to a different vendor';
+  }
+  if (Object.keys(e).length) throw invalid(e);
+  const changes = Object.fromEntries(Object.entries(next).filter(([k, v]) => (t[k] ?? null) !== v).map(([k, v]) => [k, { from: t[k] ?? null, to: v }]));
+  if (!Object.keys(changes).length) throw invalid({ consignee: 'Nothing was changed' });
+  if (!(await consumeEditAuthorisation(db, actor, { targetType: 'trip', targetId: id }))) throw forbidden('You need an approved edit request for this trip');
+  try { await apply(db, id, next); } catch (err: any) {
+    if (err.code === '23505') throw invalid({ hard_lr_ref: 'This hard-copy LR reference is already used on another trip' });
+    throw err;
+  }
+  await ev(db, actor, id, 'edited', t.status, t.status, null, changes);
+  await audit(db, actor, { entityType: 'trip', entityId: id, action: 'correct', scope: { clientId: t.client_id }, detail: { changes } });
 }

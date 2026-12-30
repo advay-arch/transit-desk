@@ -1,12 +1,11 @@
 'use server';
-import { cookies, headers } from 'next/headers';
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
-import { COOKIE, acceptToken, cookieValue, endSession, requestSignIn, verifyCode } from '@/lib/auth';
+import { COOKIE, cookieValue, endSession, requestSignIn, verifyCode } from '@/lib/auth';
 import { getNeonAuth, isNeonAuthEnabled } from '@/lib/neon-auth';
 import { setReportingManager } from '@/lib/trips';
-import { appBaseUrl, mailConfig, mailMode, sendCode, sendLink } from '@/lib/mailer';
-import { passwordSignInOn } from '@/lib/signin-methods';
+import { mailConfig, mailMode, sendCode } from '@/lib/mailer';
 import { run, toState, type FormState } from '@/lib/server';
 import { MASTERS, masterDef } from '@/lib/masters/registry';
 import { titledColumns } from '@/lib/imports';
@@ -17,14 +16,14 @@ import { approveRate } from '@/lib/rates';
 import { addChargePolicy, addPumpDiscount } from '@/lib/dated';
 import { CHARGES } from '@/lib/masters/registry';
 import { markRead } from '@/lib/notify';
-import { requestHelp, setCredential, signInWithPassword } from '@/lib/credentials';
-import { createEmployee, inviteEmployee, updateEmployee, deleteEmployee } from '@/lib/employees';
+import { requestHelp } from '@/lib/credentials';
+import { cancelScheduledAccess, createEmployee, updateEmployee, deleteEmployee } from '@/lib/employees';
 import { saveSettings, type SettingGroup } from '@/lib/workflow';
 import { reviewDiesel, submitDiesel } from '@/lib/fuel';
+import { correctTrip } from '@/lib/trips';
 import { allocateWork, decideEdit, requestEdit } from '@/lib/work';
 import { commitAny, previewAny } from '@/lib/history-import';
 
-async function origin() { const h = await headers(); return `${h.get('x-forwarded-proto') ?? 'http'}://${h.get('host')}`; }
 
 export async function signIn(_p: FormState, fd: FormData): Promise<FormState> {
   const mailReady = (() => { try { return !!mailConfig() || mailMode() === 'test'; } catch { return false; } })();
@@ -41,29 +40,9 @@ export async function verifySignIn(_p: FormState, fd: FormData): Promise<FormSta
   (await cookies()).set(COOKIE, cookieValue(s.sessionId), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600 });
   redirect('/');
 }
-export async function passwordSignIn(_p: FormState, fd: FormData): Promise<FormState> {
-  if (!passwordSignInOn()) return { ok: false, message: 'Password sign-in is not switched on. Sign in with an emailed code.' };
-  const s = await signInWithPassword(String(fd.get('username') ?? ''), String(fd.get('password') ?? ''));
-  if (!s) return { ok: false, message: 'The username or password is wrong, or sign-in is paused for a few minutes after too many tries. Use "I cannot sign in" to ask an Administrator.' };
-  (await cookies()).set(COOKIE, cookieValue(s.sessionId), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600 });
-  redirect('/');
-}
 export async function helpRequestAction(_p: FormState, fd: FormData): Promise<FormState> {
   await requestHelp(String(fd.get('who') ?? ''), String(fd.get('note') ?? ''));
   return { ok: true, message: 'If that name or email belongs to an active person, the Administrators have been told and will contact you.' };
-}
-export async function credentialAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try {
-    const r = await run((db, a) => setCredential(db, a, id, { username: String(fd.get('username') ?? '') || undefined, resetPassword: fd.get('reset') === '1' }));
-    revalidatePath(`/admin/access/${id}`);
-    return { ok: true, message: r.tempPassword ? `Username ${r.username}. Temporary password, shown once: ${r.tempPassword}. Give it to the person directly. They are signed out everywhere.` : `Username is now ${r.username}. They are signed out everywhere.` };
-  } catch (e) { return toState(e); }
-}
-export async function acceptLink(fd: FormData) {
-  const s = await acceptToken(String(fd.get('token') ?? ''));
-  if (!s) redirect('/sign-in?invalid=1');
-  (await cookies()).set(COOKIE, cookieValue(s.sessionId), { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 12 * 3600 });
-  redirect('/');
 }
 export async function signOut() {
   const jar = await cookies();
@@ -133,7 +112,7 @@ export async function saveEmployee(id: string | null, _p: FormState, fd: FormDat
   const g = (k: string) => String(fd.get(k) ?? '');
   const input = { code: g('code'), work_email: g('work_email'), full_name: g('full_name'), mobile: g('mobile'), department: g('department'), designation: g('designation'), role: g('role'), status: g('status') || 'active',
     effective_from: g('effective_from') || undefined, assigned_client_ids: fd.getAll('assigned_client_ids').map(String), manager_scope_type: g('manager_scope_type'), manager_scope_value: g('manager_scope_value'),
-    finance_direct_limit: g('finance_direct_limit'), reason: g('reason') || undefined };
+    reason: g('reason') || undefined };
   let target: string;
   try {
     const out = await run(async (db, a) => id ? updateEmployee(db, a, id, input, { accessChange: true }).then(() => ({ id })) : createEmployee(db, a, input).then(async (o) => { const m = g('reporting_manager_id'); if (m) await setReportingManager(db, a, o.id, m, true); return o; }));
@@ -146,14 +125,14 @@ export async function setAccessAction(id: string, active: boolean, _p: FormState
   try { await run((db, a) => updateEmployee(db, a, id, { status: active ? 'active' : 'inactive', reason: String(fd.get('reason') ?? '') || (active ? 'Switched on' : 'Switched off') }, { accessChange: true })); revalidatePath('/admin/access'); revalidatePath(`/admin/access/${id}`); return { ok: true, message: active ? 'Access switched on' : 'Access switched off; any open sessions have ended' }; }
   catch (e) { return toState(e); }
 }
-export async function inviteAction(id: string, _p: FormState): Promise<FormState> {
-  try { const r = await run((db, a) => inviteEmployee(db, a, id)); const sent = await sendLink(r.email, 'invite', `${appBaseUrl(await origin())}/auth/accept?token=${r.token}`); return { ok: true, message: sent ? `Invite emailed to ${r.email}` : `Invite issued for ${r.email}${process.env.SMTP_HOST ? ' (the email could not be sent; check the SMTP settings)' : ''}`, devLink: process.env.SHOW_DEV_LINKS === 'true' ? `${await origin()}/auth/accept?token=${r.token}` : undefined }; }
+export async function cancelScheduledAction(id: string, seq: number, _p: FormState): Promise<FormState> {
+  try { await run((db, a) => cancelScheduledAccess(db, a, id, seq)); revalidatePath(`/admin/access/${id}`); return { ok: true, message: 'Cancelled' }; }
   catch (e) { return toState(e); }
 }
 
 export async function settingsAction(group: SettingGroup, _p: FormState, fd: FormData): Promise<FormState> {
   const raw = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v)]));
-  try { await run((db, a) => saveSettings(db, a, group, raw, { effectiveFromIst: raw.effective_from || undefined, reason: raw.reason || undefined })); revalidatePath('/admin/settings'); return { ok: true, message: 'Saved' }; }
+  try { await run((db, a) => saveSettings(db, a, group, raw, { effectiveFromIst: raw.effective_from || undefined, reason: raw.reason || undefined })); revalidatePath('/', 'layout'); return { ok: true, message: 'Saved' }; }
   catch (e) { return toState(e); }
 }
 export async function dieselSubmit(_p: FormState, fd: FormData): Promise<FormState> {
@@ -165,11 +144,16 @@ export async function dieselReview(id: string, decision: 'approved' | 'rejected'
   catch (e) { return toState(e); }
 }
 export async function allocateAction(_p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => allocateWork(db, a, { itemType: String(fd.get('item_type')), subjectType: String(fd.get('subject_type')), subjectId: String(fd.get('subject_id')), assigneeId: String(fd.get('assignee_id')), approverId: String(fd.get('approver_id')) })); revalidatePath('/admin/work-allocation'); return { ok: true, message: 'Allocated' }; }
+  const [itemType, subjectType, subjectId] = String(fd.get('task') ?? '').split(/[|:]/); // "pod|trip:<id>" from the one Task list
+  try { await run((db, a) => allocateWork(db, a, { itemType, subjectType, subjectId, assigneeId: String(fd.get('assignee_id')), approverId: String(fd.get('approver_id')) })); revalidatePath('/admin/work-allocation'); return { ok: true, message: 'Allocated' }; }
+  catch (e) { return toState(e); }
+}
+export async function correctTripAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
+  try { await run((db, a) => correctTrip(db, a, id, { driver_id: String(fd.get('driver_id') ?? ''), consignee: String(fd.get('consignee') ?? ''), hard_lr_ref: String(fd.get('hard_lr_ref') ?? '') })); revalidatePath(`/trips/${id}`); return { ok: true, message: 'Saved. The approval is now used up.' }; }
   catch (e) { return toState(e); }
 }
 export async function editRequestAction(_p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => requestEdit(db, a, { targetType: String(fd.get('target_type')), targetId: String(fd.get('target_id')), reason: String(fd.get('reason')) })); revalidatePath('/admin/work-allocation'); return { ok: true, message: 'Edit request recorded' }; }
+  try { await run((db, a) => requestEdit(db, a, { targetType: String(fd.get('target')).split(':')[0], targetId: String(fd.get('target')).split(':')[1] ?? '', reason: String(fd.get('reason')) })); revalidatePath('/admin/work-allocation'); return { ok: true, message: 'Edit request recorded' }; }
   catch (e) { return toState(e); }
 }
 export async function editDecideAction(id: string, decision: 'approved' | 'rejected', _p: FormState, fd: FormData): Promise<FormState> {

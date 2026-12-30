@@ -1,37 +1,41 @@
 'use client';
-import { useActionState, useEffect, useId, useRef } from 'react';
+import { useId } from 'react';
 import type { PublicDef } from '@/lib/public-def';
 import { useState } from 'react';
 import type { FormState } from '@/lib/server';
 import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
 import { CITIES } from '@/lib/masters/standard-lists';
 import { DISTRICTS } from '@/lib/masters/districts';
+import { useFormAction } from './useFormAction';
 
 export type RefOptions = Record<string, PlaceOpt[]>;
 
 function Err({ m }: { m?: string }) { return m ? <div className="err" role="alert">{m}</div> : null; }
 
+function sections(fields: PublicDef['fields']) {
+  const out: { title: string; fields: PublicDef['fields'] }[] = [];
+  for (const f of fields) { if (f.hidden) continue; if (f.section || !out.length) out.push({ title: f.section ?? '', fields: [] }); out[out.length - 1].fields.push(f); }
+  return out;
+}
+
 export function MasterForm({ def, values, action, refOptions, revision, editing, submitLabel, extraButton, readOnly, hiddenFields }: {
   def: PublicDef; values: Record<string, any>; action: (s: FormState, fd: FormData) => Promise<FormState>; refOptions: RefOptions;
   revision?: number; editing?: boolean; submitLabel?: string; extraButton?: { name: string; value: string; label: string }; readOnly?: boolean; hiddenFields?: Record<string, string>;
 }) {
-  const [state, formAction, pending] = useActionState(action, undefined);
+  const [state, formAction, pending, ref] = useFormAction(action);
   const requestId = useId();
   const e = state?.errors ?? {};
   const [st, setSt] = useState<string>(String((values as any).state ?? '')); // the chosen State drives the City and District suggestions
   const [cl, setCl] = useState<string>(String(hiddenFields?.client_id ?? (values as any).client_id ?? ''));
   return (
-    <form action={formAction} className="form" aria-busy={pending} key={state?.values ? JSON.stringify(state.errors) : 'f'}>
+    <form ref={ref} action={formAction} className="form" aria-busy={pending} key={state?.values ? JSON.stringify(state.errors) : 'f'}>
       <input type="hidden" name="request_id" value={`${def.entity}-${requestId}`} />
       {hiddenFields && Object.entries(hiddenFields).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
       {revision ? <input type="hidden" name="expected_revision" value={revision} /> : null}
       {state?.message && <div className={state.ok ? 'ok' : 'err'} role="status">{state.message}</div>}
-      {(() => { const vis = def.fields.filter((f) => !f.hidden); const part = (name: string, list: typeof vis, open: boolean, title: string) => list.length ? { name, list, open, title } : null;
-        const essentials = vis.filter((f) => f.required && f.type !== 'group'), rules = vis.filter((f) => f.type === 'group'), more = vis.filter((f) => !f.required && f.type !== 'group');
-        const hasErr = (l: typeof vis) => l.some((f) => e[f.key] || (f.group ?? []).some((g) => e[`${f.key}.${g.key}`]));
-        const secs = [part('essentials', essentials, true, 'Essentials'), part('more', more, !!editing || hasErr(more) || !essentials.length, 'More details'), part('rules', rules, !!editing || hasErr(rules), def.entity === 'client' ? 'Billing and charge rules' : 'Rules')].filter(Boolean) as NonNullable<ReturnType<typeof part>>[];
-        return secs.map((sec) => (<details key={sec.name} className="fsec" open={sec.open}><summary>{sec.title}<span className="count">{sec.list.length}</span></summary><div className="grid">
-        {sec.list.map((f) => {
+      
+      {sections(def.fields).map((s) => <fieldset key={s.title} className="fsec">{s.title && <legend>{s.title}</legend>}<div className="grid">
+        {s.fields.map((f) => {
           const dis = readOnly || (editing && f.readOnlyOnEdit);
           const v = (state?.values ?? values)[f.key];
           const id = `f-${f.key}`;
@@ -59,11 +63,11 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
             <div key={f.key} className={`field ${f.type === 'group' || f.type === 'longtext' ? 'wide' : ''} ${e[f.key] ? 'has-err' : ''}`}>
               <label htmlFor={id}>{f.label}{f.required ? <span className="req"> *</span> : null}</label>
               {input}
-              {f.help && <div className="help">{f.help}</div>}
+              
               <Err m={e[f.key]} />
             </div>);
         })}
-      </div></details>)); })()}
+      </div></fieldset>)}
       {editing && !readOnly && <div className="field"><label htmlFor="reason">Reason for change (optional, recorded in the audit trail)</label><input id="reason" name="reason" /></div>}
       {!readOnly && (
         <div className="actions sticky">
@@ -75,14 +79,7 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
 }
 
 export function ActionForm({ action, children, label, danger, pendingLabel, className, primary }: { action: (s: FormState, fd: FormData) => Promise<FormState>; children?: React.ReactNode; label: string; danger?: boolean; pendingLabel?: string; className?: string; primary?: boolean }) {
-  const ref = useRef<HTMLFormElement>(null);
-  const sent = useRef<FormData | null>(null);
-  const [state, formAction, pending] = useActionState(async (prev: FormState, fd: FormData) => { sent.current = fd; return action(prev, fd); }, undefined);
-  // React 19 clears uncontrolled forms after an action; on a failed attempt put back what the person typed.
-  useEffect(() => {
-    if (!state || state.ok || !sent.current || !ref.current) return;
-    for (const [k, v] of sent.current.entries()) { const el = ref.current.querySelector<HTMLInputElement>(`[name="${k}"]`); if (typeof v === 'string' && el && el.type !== 'hidden') el.value = v; }
-  }, [state]);
+  const [state, formAction, pending, ref] = useFormAction(action);
   return (
     <form ref={ref} action={formAction} className={className ?? 'inline-form'} aria-busy={pending}>
       {children}

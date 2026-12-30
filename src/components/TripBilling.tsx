@@ -1,14 +1,14 @@
 import { ActionForm } from '@/components/MasterForm';
 import { Panel, Pill } from '@/components/ui';
-import { formatInr } from '@/lib/money';
+import { formatInr, paiseToRupees } from '@/lib/money';
 import { formatIst } from '@/lib/time';
 import { POD_LABEL } from '@/lib/delivery';
 import { ADJ_LABEL, CATEGORIES } from '@/lib/adjustments';
 import { randomUUID } from 'node:crypto';
-import { deliveryAction, podAction, podReviewAction, correctionRequestAction, adjustmentProposeAction, adjustmentStepAction, billingGstinAction } from '@/app/actions-p3';
+import { deliveryAction, podAction, podReviewAction, correctionRequestAction, correctionDecideAction, adjustmentProposeAction, adjustmentReviseAction, adjustmentStepAction, billingGstinAction } from '@/app/actions-p3';
 
 /** Delivery, POD and post-delivery charges for one LR. Delivery TAT and POD TAT are shown separately. */
-export function TripBilling({ part, t, g, adjustments, can, me }: { part: 'pod' | 'billing'; t: any; g: any; adjustments: any[]; me: string; can: { delivery: boolean; pod: boolean; podReview: boolean; adjPropose: boolean; adjReview: boolean; adjAdmin: boolean; adjPay: boolean; correction: boolean; gstin: boolean } }) {
+export function TripBilling({ part, t, g, adjustments, corrections, can, me }: { part: 'pod' | 'billing'; t: any; g: any; adjustments: any[]; corrections: any[]; me: string; can: { delivery: boolean; pod: boolean; podReview: boolean; adjPropose: boolean; adjReview: boolean; adjAdmin: boolean; adjPay: boolean; correction: boolean; correctionDecide: boolean; gstin: boolean } }) {
   const d = g.delivery, p = g.pod;
   const tone = p?.status === 'accepted' ? 'good' : p?.status === 'rejected' || p?.status === 'insufficient' ? 'bad' : 'warn';
   return (<>
@@ -17,6 +17,8 @@ export function TripBilling({ part, t, g, adjustments, can, me }: { part: 'pod' 
         <dt>Delivery TAT</dt><dd>{g.deliveryTatDays} day(s) from trip date{g.commitmentDays !== null ? ` · commitment ${g.commitmentDays} day(s)${g.lateVsCommitment ? ' · late' : ' · on time'}` : ''}</dd>
         {d.exception_kind && <><dt>Exception</dt><dd><Pill tone={d.exception_cleared_at ? 'good' : 'bad'}>{d.exception_kind}</Pill> {d.exception_note}{d.exception_cleared_at ? ' (cleared)' : ' — blocks invoicing until cleared'}</dd></>}</dl>
         : <p className="muted">Not delivered yet.{p && <> Forecast: expected delivery {p.base_date}{p.base_source === 'forecast' ? ' (trip date + Delivery TAT)' : ' (no Delivery TAT)'}, POD due {p.due_date ?? '—'}.</>}</p>}
+      {corrections.map((x) => <div key={x.id} className="blocker" role="status"><p><strong>{x.target === 'pod' ? 'POD' : 'Delivery'} correction waiting</strong> · asked by {x.requester}: {x.reason}{x.proposed?.delivered_at ? ` · corrected time ${String(x.proposed.delivered_at).replace('T', ' ')}` : ''}</p>
+        {can.correctionDecide && x.requested_by !== me ? <div className="actions"><ActionForm action={correctionDecideAction.bind(null, t.id, x.id, 'approve')} label="Approve correction" /><ActionForm action={correctionDecideAction.bind(null, t.id, x.id, 'reject')} label="Reject correction" danger><input name="reason" placeholder="Reason (required)" aria-label="Reason for rejecting" /></ActionForm></div> : <p className="muted">A different person with Finance approval decides it.</p>}</div>)}
       {can.delivery && t.status === 'issued' && !d && <details open><summary>Record delivery</summary>
         <ActionForm action={deliveryAction.bind(null, t.id)} label="Save delivery"><div className="grid2" style={{ width: '100%' }}>
           <label className="f">Delivered at (IST)<input type="datetime-local" name="delivered_at" required /></label>
@@ -32,8 +34,9 @@ export function TripBilling({ part, t, g, adjustments, can, me }: { part: 'pod' 
           <dt>Received</dt><dd>{p.soft_copy ? `soft proof ${p.received_date ?? ''}` : 'no soft proof'} · {p.physical_received_date ? `hard copy ${p.physical_received_date} (verifier recorded)` : 'no hard copy'}</dd>
           {p.accepted_date && <><dt>Accepted</dt><dd>{p.accepted_date} · service month {p.service_month} → <strong>eligible month {p.eligible_month}</strong>{p.late ? ' (late: moved to receipt month)' : ''}{p.rolled_from_month ? ` · rolled forward from closed month ${p.rolled_from_month}` : ''}</dd></>}
           {g.forfeiture && <><dt>Vendor F&amp;F</dt><dd><Pill tone="bad">Forfeited</Pill> {g.forfeiture.reason}. Invoice eligibility is unaffected; Phase 4 applies this at final settlement.</dd></>}
-          {p.review_reason && <><dt>Reviewer note</dt><dd>{p.review_reason}</dd></>}</dl> : <p className="muted">No POD recorded.</p>}
-        {can.pod && p?.status !== 'accepted' && <details><summary>Record POD receipt</summary><p className="muted">A soft copy needs an uploaded proof (file section below, kind "POD"). A hard-copy client needs the physical receipt date.</p>
+          {p.review_reason && <><dt>Reviewer note</dt><dd>{p.review_reason}</dd></>}{p.follow_up_comment && <><dt>Follow-up</dt><dd>{p.follow_up_comment}</dd></>}{p.next_action && <><dt>Next action</dt><dd>{p.next_action}{p.next_action_date ? ` · ${String(p.next_action_date instanceof Date ? p.next_action_date.toLocaleDateString('en-CA') : p.next_action_date).slice(0, 10)}` : ''}</dd></>}</dl> : <p className="muted">No POD recorded.</p>}
+        {can.correction && p?.status === 'accepted' && <ActionForm action={correctionRequestAction.bind(null, t.id, 'pod')} label="Request POD correction"><input name="reason" placeholder="Reason (required)" aria-label="Reason for POD correction" /></ActionForm>}
+        {can.pod && p?.status !== 'accepted' && <details><summary>Record POD receipt</summary>
           <ActionForm action={podAction.bind(null, t.id)} label="Save POD"><div className="grid2" style={{ width: '100%' }}>
             <label className="f">Reference<input name="reference" maxLength={80} /></label><label className="f">Soft copy received on<input type="date" name="received_date" /></label>
             <label className="f"><span><input type="checkbox" name="soft_copy" /> Soft proof uploaded</span></label><label className="f">Physical copy received on<input type="date" name="physical_received_date" /></label>
@@ -48,13 +51,25 @@ export function TripBilling({ part, t, g, adjustments, can, me }: { part: 'pod' 
       <p>{t.billing_gstin ?? 'Client default'}</p>
       <details><summary>Bill this LR under a different GSTIN</summary><ActionForm action={billingGstinAction.bind(null, t.id)} label="Save GSTIN"><input name="billing_gstin" placeholder="15-character GSTIN" aria-label="Billing GSTIN" /><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm></details></Panel>}
     {part === 'billing' && t.status === 'issued' && (can.adjPropose || can.adjReview || can.adjAdmin || can.adjPay) && <Panel title="Post-delivery charges and credits" sub="Billing enters them, Finance verifies against the contract or client approval, and Admin approves any extra the client will not reimburse. Quoted, actual, approved and reconciled amounts stay separate.">
-      <table><thead><tr><th>Item</th><th className="num">Vendor cost</th><th className="num">Expected recovery</th><th className="num">Margin impact</th><th>Status</th><th></th></tr></thead><tbody>
+      <table className="cardrows"><thead><tr><th>Item</th><th className="num">Vendor cost</th><th className="num">Expected recovery</th><th className="num">Margin impact</th><th>Status</th><th></th></tr></thead><tbody>
         {adjustments.map((a) => <tr key={a.id}><td>{CATEGORIES.find(([k]) => k === a.category)?.[1] ?? a.category}<div className="muted">{a.reason}</div>
           <div className="muted">Client: {a.client_effect === 'none' ? '—' : `${a.client_effect} ${formatInr(a.client_amount_paise)}`} · Vendor: {a.vendor_effect === 'none' ? '—' : `${a.vendor_effect} ${formatInr(a.vendor_amount_paise)}`}{a.verification_basis ? ` · verified against ${a.verification_basis.replace('_', ' ')}: ${a.verification_ref}` : ''}</div>
           {a.mismatch_paise && a.mismatch_paise !== '0' && <Pill tone="warn">Recovery mismatch {formatInr(a.mismatch_paise)}: stays open for Finance</Pill>}</td>
           <td className="num">{formatInr(a.vendor_cost_paise)}{BigInt(a.paid_paise) > 0n && <div className="muted">paid {formatInr(a.paid_paise)}</div>}</td><td className="num">{formatInr(a.expected_recovery_paise)}</td><td className="num">{formatInr(a.margin_impact_paise)}</td>
           <td><Pill tone={a.status === 'approved' && !a.awaiting_admin ? 'good' : a.status === 'rejected' ? 'bad' : 'warn'}>{a.awaiting_admin ? 'Awaiting Admin approval' : ADJ_LABEL[a.status]}</Pill>{a.review_reason && <div className="muted">{a.review_reason}</div>}</td>
-          <td>{can.adjReview && a.status === 'proposed' && a.proposed_by !== me && <div className="stack">
+          <td>{can.adjPropose && a.status === 'returned' && (!me || a.proposed_by === me) && <details><summary>Revise and resubmit</summary>
+            <ActionForm action={adjustmentReviseAction.bind(null, t.id, a.id)} label="Resubmit"><div className="grid2" style={{ width: '100%' }}>
+              <label className="f">Category<select name="category" defaultValue={a.category}>{CATEGORIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+              <label className="f">Client side<select name="client_effect" defaultValue={a.client_effect}><option value="none">None</option><option value="charge">Charge the client</option><option value="credit">Credit the client</option></select></label>
+              <label className="f">Client amount ₹<input name="client_amount" inputMode="decimal" defaultValue={BigInt(a.client_amount_paise) > 0n ? paiseToRupees(a.client_amount_paise) : ''} /></label>
+              <label className="f">Vendor side<select name="vendor_effect" defaultValue={a.vendor_effect}><option value="none">None</option><option value="charge">Charge by vendor</option><option value="recovery">Recover from vendor</option></select></label>
+              <label className="f">Vendor amount ₹<input name="vendor_amount" inputMode="decimal" defaultValue={BigInt(a.vendor_amount_paise) > 0n ? paiseToRupees(a.vendor_amount_paise) : ''} /></label>
+              <label className="f">Actual ₹ (if known)<input name="actual" inputMode="decimal" defaultValue={a.actual_paise ? paiseToRupees(a.actual_paise) : ''} /></label>
+              <label className="f">Reason<input name="reason" defaultValue={a.reason ?? ''} /></label><label className="f">Evidence reference<input name="evidence_ref" defaultValue={a.evidence_ref ?? ''} /></label>
+              <input type="hidden" name="payer" value={a.payer ?? ''} /><input type="hidden" name="liable" value={a.liable ?? ''} />
+              <label className="f"><span><input type="checkbox" name="is_additional" defaultChecked={a.is_additional} /> Separate extra amount</span></label>
+              <label className="f"><span><input type="checkbox" name="advance_linked" defaultChecked={a.advance_linked} /> Pay it with the advance</span></label></div></ActionForm></details>}
+            {can.adjReview && a.status === 'proposed' && a.proposed_by !== me && <div className="stack">
             <ActionForm action={adjustmentStepAction.bind(null, t.id, a.id, 'approve')} label="Verify and approve"><select name="basis" aria-label="Verified against"><option value="contract">Contract</option><option value="client_approval">Client approval</option></select><input name="ref" placeholder="Contract clause / approval ref" aria-label="Reference" /></ActionForm>
             <ActionForm action={adjustmentStepAction.bind(null, t.id, a.id, 'return')} label="Return"><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm>
             <ActionForm action={adjustmentStepAction.bind(null, t.id, a.id, 'reject')} label="Reject" danger><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm></div>}

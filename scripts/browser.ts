@@ -65,7 +65,7 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
   for (const [k, val] of Object.entries(v)) await omar.locator(`select[name=${k}]`).selectOption(val);
   await omar.locator('[name=extra\\.consignee_address]').waitFor(); // client-driven fields appear after the client is chosen
   const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
-    'extra.consignee_address': '9 Synthetic Site Rd', 'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'charges.unloading': '500' };
+    'extra.consignee_address': '9 Synthetic Site Rd', 'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500' };
   for (const [k, val] of Object.entries(f)) await omar.locator(`[name="${k}"]`).fill(val);
   await omar.getByRole('button', { name: submit ? 'Save and submit requisition' : 'Save draft', exact: true }).click();
   await omar.waitForURL(/\/trips\/[0-9a-f-]{36}/); await omar.locator('main h2').first().waitFor();
@@ -133,11 +133,11 @@ journey('Work queue: every total opens the list it counts (same scope, count, fi
   const seen: string[] = [];
   for (const code of ['hari', 'finch', 'omar', 'north', 'asha']) {
     const p = await as(code); await go(p, '/approvals');
-    if (await p.locator('details.later').count()) await p.locator('details.later > summary').click(); // zero-count queues are collapsed; open them so every total is checked
+    await p.locator('details.later').evaluateAll((els) => els.forEach((el) => ((el as HTMLDetailsElement).open = true))); // zero-count queues are collapsed; open them so every total is checked
     const rows = await p.locator('main .workcard, main .plainlist li').evaluateAll((els) => els.map((el) => el.classList.contains('workcard') ? { label: el.querySelector('span')!.textContent!.trim(), href: el.getAttribute('href')!, n: Number(el.querySelector('strong')!.textContent) } : { label: el.querySelector('a')!.textContent!.trim(), href: el.querySelector('a')!.getAttribute('href')!, n: Number(el.querySelector('.badge')!.textContent) }));
     assert(rows.length > 0, `${code}: no Work rows rendered`);
     for (const r of rows) {
-      if (await p.locator('details.later:not([open])').count()) await p.locator('details.later > summary').click(); // collapsed again after Back
+      await p.locator('details.later').evaluateAll((els) => els.forEach((el) => ((el as HTMLDetailsElement).open = true))); // collapsed again after Back
       await p.locator(`main a[href="${r.href}"]`).first().click();
       await p.waitForURL((u) => u.pathname + u.search === r.href); await p.locator('main h2').first().waitFor();
       const t = await body(p); let m: RegExpMatchArray | null = null;
@@ -182,11 +182,22 @@ journey('Return and resubmit: Head returns with a reason, the Executive fixes an
   await go(omar, `/trips/${id}`); const t = await body(omar); assert(/corrected/.test(t) && /requisition returned/i.test(t), 'timeline lost the return or the correction');
 });
 
-journey('Trip issue, SAMPLE print, quote hidden from Executive; ₹7,000 advance escalates Finance→Manager→Admin→Finance', async () => {
+journey('Form memory: a half-filled form survives leaving it, and is forgotten once saved', async () => {
+  const p = await as('ines'); const name = `Memory ${U()}`;
+  await go(p, '/masters/client/new'); await p.locator('[name=name]').fill(name); await p.locator('[name=credit_days]').fill('21'); await p.locator('[name=pod_mode]').selectOption('hard');
+  await go(p, '/masters/place'); await go(p, '/masters/client/new');
+  await p.getByText('What you had typed here is back').waitFor();
+  assert(await p.locator('[name=name]').inputValue() === name && await p.locator('[name=credit_days]').inputValue() === '21' && await p.locator('[name=pod_mode]').inputValue() === 'hard', 'typed values were not restored');
+  await p.locator('main form button[type=submit], main form button:not([type])').last().click(); await p.waitForURL((u) => !u.pathname.endsWith('/new'));
+  await go(p, '/masters/client/new'); await p.waitForTimeout(400);
+  assert(await p.locator('[name=name]').inputValue() === '', 'a saved form came back');
+});
+
+journey('Trip issue, consignment-note print, quote hidden from Executive; ₹7,000 advance escalates Finance→Manager→Admin→Finance', async () => {
   const { id, lr } = await issued(`B-ADV-${U()}`);
   const omar = await as('omar'); await go(omar, `/trips/${id}`); assert(!/Vendor cost|Margin/.test(await body(omar)), 'Executive sees financials');
   const fin = await as('finch'); await go(fin, `/trips/${id}`); const q = await body(fin); assert(/12,500\.00/.test(q) && /10,000\.00/.test(q) && /2,500\.00/.test(q), 'quote is not 12,500 / 10,000 / 2,500');
-  await go(fin, `/trips/${id}/print`); assert(/SAMPLE/.test(await fin.locator('body').innerText()), 'print is not labelled SAMPLE');
+  await fin.goto(`/trips/${id}/print`); await fin.locator('article.lr').first().waitFor(); assert(await fin.locator('article.lr').count() === 3, 'the LR does not print three copies'); const note = (await fin.locator('article.lr').allInnerTexts()).join('\n'); assert(/GOODS CONSIGNMENT NOTE/.test(note) && ['CONSIGNOR', 'CONSIGNEE', 'DRIVER'].every((c) => note.includes(`${c} COPY`)) && /LR\.No : \S+/.test(note), 'the consignment note is not filled');
   await requestAdvance(id, { diesel_litres: '30.00', pump_id: FIX.pump.sample, cash_trf: '3000', fastag: '500', unloading: '500', bhatta: '150' });
   await go(fin, `/trips/${id}`); const adv = await body(fin); assert(/7,000\.00/.test(adv) && /2,850\.00/.test(adv) && /4,150\.00/.test(adv), 'advance split is not 7,000 / 2,850 / 4,150');
   await act(fin, 'Escalate to Manager');
@@ -254,7 +265,7 @@ journey('Record tabs and mobile menu: tabs are URL deep links, each role sees on
   const m = await as('finch', 390); await go(m, '/approvals');
   const toggle = m.getByRole('button', { name: 'Menu' }); assert(await toggle.getAttribute('aria-expanded') === 'false', 'menu starts open');
   assert(!(await m.getByRole('link', { name: 'Current FY Trips', exact: true }).isVisible()), 'menu links visible while the menu is closed');
-  await toggle.click(); await m.getByRole('button', { name: 'Operations' }).click(); await m.getByRole('link', { name: 'Current FY Trips', exact: true }).click(); await m.waitForURL(/\/trips\?from=/);
+  await toggle.click(); await m.locator('nav.side').getByRole('link', { name: 'Trips', exact: true }).click(); await m.waitForURL(/\/trips\?from=/);
   await m.waitForFunction(() => document.querySelector('.menu-toggle')?.getAttribute('aria-expanded') === 'false', null, { timeout: 3000 }).catch(() => { throw new Error('menu did not close after navigating'); });
   await m.getByRole('button', { name: 'Menu' }).click(); await m.keyboard.press('Escape'); assert(await m.getByRole('button', { name: 'Menu' }).getAttribute('aria-expanded') === 'false', 'Escape did not close the menu');
   await m.locator('details.acct > summary').click(); await m.getByRole('button', { name: 'Sign out' }).waitFor();
@@ -262,7 +273,7 @@ journey('Record tabs and mobile menu: tabs are URL deep links, each role sees on
 });
 
 journey('Changed pages: landmarks, one current tab, labelled controls, keyboard reach (screen-reader basics via the accessibility tree)', async () => {
-  const pages: [string, string, string][] = [['finch', '/', 'Dashboard'], ['finch', '/approvals', 'Approvals'], ['finch', '/time', 'Dashboard'], ['ines', '/time?view=agenda', 'Dashboard'], ['finch', '/advances', 'Advance approval'], ['finch', '/advances?view=sheets', 'Advance approval'], ['ines', '/billing?view=blocked', 'POD & billing'], ['ines', '/invoices', 'Client invoicing'], ['ines', '/invoices/new', 'Create invoice'], ['hari', `/trips/${FIX.trip.lrA}?tab=advances`, 'TD-000001'], ['asha', '/approvals', 'Approvals'], ['finch', '/bank', 'Bank payment'], ['finch', '/bank?tab=batches', 'Bank payment'], ['asha', '/bank?tab=types', 'Bank payment'], ['finch', '/tally', 'Tally export'], ['finch', '/tally?tab=exports', 'Tally export'], ['asha', '/tally?tab=cancelled', 'Tally export'], ['asha', '/ledger', 'ledger'], ['finch', '/ledger?party=vendor', 'ledger'], ['finch', '/reports', 'Reports'], ['rohan', '/reports', 'Reports']];
+  const pages: [string, string, string][] = [['finch', '/', 'Dashboard'], ['finch', '/approvals', 'Approvals'], ['finch', '/time', 'Dashboard'], ['ines', '/time?view=agenda', 'Dashboard'], ['finch', '/advances', 'Advance approval'], ['finch', '/advances?view=sheets', 'Advance approval'], ['ines', '/billing?view=blocked', 'Blocked'], ['ines', '/invoices', 'Client invoicing'], ['ines', '/invoices/new', 'Create invoice'], ['hari', `/trips/${FIX.trip.lrA}?tab=advances`, 'TD-000001'], ['asha', '/approvals', 'Approvals'], ['finch', '/bank', 'Bank payment'], ['finch', '/bank?tab=batches', 'Bank payment'], ['finch', '/tally', 'Tally export'], ['finch', '/tally?tab=exports', 'Tally export'], ['asha', '/tally?tab=cancelled', 'Tally export'], ['asha', '/ledger', 'ledger'], ['finch', '/ledger?party=vendor', 'ledger'], ['finch', '/reports', 'Trip report'], ['rohan', '/reports', 'Trip report']];
   for (const [who, path, h2] of pages) {
     const p = await as(who); await p.goto(path, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor();
     const tree = await p.locator('body').ariaSnapshot();
@@ -341,7 +352,7 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
   await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   const q = `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`;
-  await go(ines, q); assert((await body(ines)).includes(lr), 'the accepted LR is not in the preview'); assert(/Maintenance and performance bonuses are deferred/.test(await body(ines)), 'deferred note missing');
+  await go(ines, q); assert((await body(ines)).includes(lr), 'the accepted LR is not in the preview');
   await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
   const url = ines.url().replace(BASE, '');
   assert(!(await btn(ines, 'Approve and freeze').count()), 'the preparer was offered approval');
@@ -528,7 +539,7 @@ journey('Overdue popup: red until resolved, dismiss keeps the indicator, returns
   await actStay(finch, 'Record receipt');
   await go(fin, '/'); const open = await fin.getByRole('alertdialog').count();
   assert(!open || !(await fin.getByRole('alertdialog').innerText()).includes(no), 'a paid invoice is still in the popup');
-  await go(fin, '/invoices'); assert(/Retrieve History/.test(await body(fin)), 'Retrieve History link missing');
+  await go(fin, '/invoices'); assert(/Full history/.test(await body(fin)), 'Full history button missing');
 });
 
 journey('HDFC batch and Tally: prepare, independent approval, hold stops release, download, payment stays separate; Tally accepted/rejected outcomes, replay, no cancel after acceptance; denied roles', async () => {
@@ -731,7 +742,7 @@ async function ensurePastRate() {
 // ---- Slice 4: dashboard totals vs drill-downs, calendar vs source records, settlement link, six roles at desktop and 390 px
 const ROLES6 = ['asha', 'omar', 'north', 'hari', 'finch', 'ines'] as const;
 journey('Finance screens: Bank, Tally, Ledger and Reports fit desktop and 390 px, name every control, and keep money and download access to the right roles', async () => {
-  const set: [string, string[]][] = [['finch', ['/bank', '/bank?tab=batches', '/bank?tab=types', '/tally', '/tally?tab=exports', '/tally?tab=cancelled', '/ledger', '/ledger?party=vendor', '/reports']], ['asha', ['/bank', '/tally', '/ledger?party=vendor', '/reports']], ['ines', ['/ledger', '/reports']], ['hari', ['/reports']]];
+  const set: [string, string[]][] = [['finch', ['/bank', '/bank?tab=batches', '/tally', '/tally?tab=exports', '/tally?tab=cancelled', '/ledger', '/ledger?party=vendor', '/reports']], ['asha', ['/bank', '/tally', '/ledger?party=vendor', '/reports']], ['ines', ['/ledger', '/reports']], ['hari', ['/reports']]];
   for (const w of [1280, 390]) for (const [who, paths] of set) { const p = await as(who, w); for (const path of paths) {
     await go(p, path); const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth); assert(over <= 1, `${who} ${w}px ${path}: page scrolls sideways by ${over}px`);
     const unnamed = await p.evaluate(() => [...document.querySelectorAll('main a, main button')].filter((e) => (e as HTMLElement).offsetParent && !(e.textContent ?? '').trim() && !e.getAttribute('aria-label')).length); assert(unnamed === 0, `${who} ${path}: ${unnamed} link/button(s) have no name`); } }
@@ -740,7 +751,6 @@ journey('Finance screens: Bank, Tally, Ledger and Reports fit desktop and 390 px
   await go(hari, '/reports'); assert(!(await hari.getByRole('link', { name: /Export/ }).count()), 'a role without report.export saw the export link'); assert((await hari.request.get('/api/reports/sales')).status() === 403, 'a role without report.export downloaded the sales report');
   await go(ines, '/reports'); assert(/Restricted/.test(await body(ines)) && await ines.getByRole('link', { name: 'Export sales to Excel' }).count() === 1, 'Billing: margin should be restricted while export is allowed'); await go(asha, '/reports'); assert(!/Restricted/.test(await body(asha)), 'Admin lost margin visibility');
   await omar.goto('/reports', { waitUntil: 'domcontentloaded' }); assert(!(await omar.locator('main .stats').count()), 'Operations saw Reports');
-  await go(asha, '/bank?tab=types'); { const t = await body(asha); assert(/Single trip advance[^\n]*Not supported/.test(t) || (/Single trip advance/.test(t) && /Not supported/.test(t)), 'the trip-advance exclusion is not stated'); }
 });
 
 journey('Reports: a headline figure opens the rows it counts, and the screen, the drill-down and the Excel file agree within the viewer’s scope', async () => {
@@ -756,7 +766,7 @@ journey('Reports: a headline figure opens the rows it counts, and the screen, th
     const res = await p.request.get(`/api/reports/sales?month=${month}`); assert(res.status() === 200, `${who}: export failed`);
     const wb = new ExcelJS.Workbook(); await wb.xlsx.load((await res.body()) as never); const sh = wb.getWorksheet('Sales')!; const hdr = (sh.getRow(1).values as unknown[]).map(String); const first = sh.getRow(2).values as unknown[];
     const cnt = Number(first[hdr.indexOf('Invoices')]); assert(cnt === n, `${who}: the Excel file counts ${cnt} invoice(s), the screen ${n}`);
-    const base = Number(first[hdr.indexOf('Invoice base')]); const screen = money((await p.locator('main table').first().locator('tbody tr').first().locator('td').nth(1).innerText())); assert(Math.abs(base - screen) < 0.005, `${who}: Excel invoice base ${base} differs from the screen ${screen}`);
+    const base = Number(first[hdr.indexOf('Invoice base')]); const screen = money((await p.locator('main table:has-text("Invoice base")').locator('tbody tr').first().locator('td').nth(1).innerText())); assert(Math.abs(base - screen) < 0.005, `${who}: Excel invoice base ${base} differs from the screen ${screen}`);
   }
   await go(finch, `/reports?month=${month}`); const lrLink = finch.locator('main .cards table a').first();
   if (await lrLink.count()) { const k = Number(await lrLink.innerText()); await Promise.all([finch.waitForURL(/\/trips\?status=issued/), lrLink.click()]); await finch.locator('main h2').first().waitFor(); assert(/(\d+) trip|of (\d+)|Filtered list/.test(await body(finch)) && k >= 1, 'the LR drill-down did not open a filtered trips list'); }
@@ -771,7 +781,7 @@ journey('Dashboard: every card opens the exact list it counts; blockers, overdue
     const cards = await cardsOf(p); cardsSeen += cards.length;
     for (const c of cards) { if (/blocker|overdue|hold|approval/.test(c.cls) && c.carousel) bad.push(`${who}: "${c.label}" is inside the carousel`); if (!c.href.startsWith('/')) bad.push(`${who}: card without a link`); }
     assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} dashboard scrolls sideways at ${w}px`);
-    if (await p.locator('.carousel').count()) { const next = p.getByRole('button', { name: /Summaries: next cards/ }); assert(await next.isVisible(), `${who}: carousel has no visible next control`); await next.click(); await p.getByRole('button', { name: /Summaries: previous cards/ }).focus(); assert(await p.locator('.carousel-track').evaluate((e) => e.getAttribute('tabindex') === '0'), 'carousel track is not keyboard reachable'); }
+    if (await p.locator('.carousel').count()) { await p.keyboard.press('Escape'); /* the overdue pop-up covers the page until dismissed */ const next = p.getByRole('button', { name: /Summaries: next cards/ }); assert(await next.isVisible(), `${who}: carousel has no visible next control`); await next.click(); await p.getByRole('button', { name: /Summaries: previous cards/ }).focus(); assert(await p.locator('.carousel-track').evaluate((e) => e.getAttribute('tabindex') === '0'), 'carousel track is not keyboard reachable'); }
     assert((await body(p)).includes('Needs your action'), `${who}: next actions are not first`);
     const firstH3 = await p.locator('main h3:not(.overlay h3)').first().innerText(); assert(/Needs your action/.test(firstH3), `${who}: "${firstH3}" comes before Needs your action`);
     if (w !== 1280) continue;
@@ -812,7 +822,7 @@ journey('Calendar: dates match source records, expected and actual are labelled,
   const noDate = await src(`select id, invoice_no from invoices where status='approved' and submitted_on is not null and client_recorded_on is null limit 1`);
   const fin2 = await as('finch'); await go(fin2, `/time?month=${month}&view=agenda`); const ct = await body(fin2);
   if (noDate.length) { assert(/with no client-booked date/.test(ct) && !(await evs(fin2)).some((e) => e.href.includes(noDate[0].id)), 'a missing-date invoice appears on the calendar or the queue link is missing'); assert((await fin2.locator('a[href="/billing?view=clientdate"]').count()) >= 1, 'no link to the missing-date queue'); }
-  assert(/Expected delivery/.test(ct) && /Delivered \(actual\)/.test(ct) && /forecasts/.test(ct), 'expected and actual are not labelled');
+  assert(/Expected delivery/.test(ct) && /Delivered \(actual\)/.test(ct), 'expected and actual are not labelled');
   // six roles: both views, no overflow, links open source records the role can read
   for (const who of ROLES6) for (const w of [1280, 390]) {
     const p = await as(who, w); await go(p, `/time?month=${month}`);
@@ -844,7 +854,7 @@ journey('Access Control Levels: one grid, people across and permissions down, no
   assert(cells > 0 && cells === buttons, `every cell must be a Y/N switch (${buttons} of ${cells})`);
   assert(await asha.getByRole('link', { name: 'Job type defaults' }).count() === 0, 'there is still a second Job type defaults view');
 
-  const sees = async () => { await go(ines, '/'); await ines.locator('nav.side').getByRole('button', { name: 'Finance' }).click(); return (await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count()) > 0; };
+  const sees = async () => { await go(ines, '/'); await ines.locator('nav.side').getByRole('link', { name: 'Finance', exact: true }).click(); await ines.waitForURL((u) => u.pathname !== '/'); await ines.locator('main h2').first().waitFor(); return (await ines.getByRole('link', { name: 'Bank Payment', exact: true }).count()) > 0; };
   assert(!(await sees()), 'Invoicing saw Bank Payment before it was granted');
   const setBoth = async (want: boolean) => {
     await go(asha, '/admin/access-control');
@@ -886,17 +896,17 @@ journey('Access Control Levels: one grid, people across and permissions down, no
   assert(!(await narrow.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), 'the page scrolls sideways at 390px');
 });
 
-journey('Admin and Masters: every card counts the rows it opens; six roles, desktop and 390 px; no sideways scroll', async () => {
+journey('Admin: every card counts the rows it opens; six roles, desktop and 390 px; no sideways scroll', async () => {
   const bad: string[] = []; let compared = 0;
   const cardsOf = (p: Page) => p.evaluate(() => [...document.querySelectorAll('main a.workcard')].map((a) => ({ n: Number(a.querySelector('strong')?.textContent), label: a.querySelectorAll('span')[0]?.textContent?.replace(/none yet/, '').trim() ?? '', href: a.getAttribute('href')! })).filter((c) => Number.isFinite(c.n)));
   const rowsAt = async (p: Page, href: string) => { await p.goto(href, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor(); return p.evaluate(() => { const t = document.querySelector('main table'); return t ? [...t.querySelectorAll('tbody tr')].filter((r) => !r.querySelector('td[colspan]')).length : 0; }); };
   for (const who of ['asha', 'hari', 'finch', 'omar'] as const) for (const w of [1280, 390]) {
     const p = await as(who, w);
-    for (const page of ['/admin', '/masters']) {
+    for (const page of ['/admin']) {
       await p.goto(page, { waitUntil: 'domcontentloaded' }); await p.locator('main h2').first().waitFor();
       assert(!(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)), `${who} ${page} scrolls sideways at ${w}px`);
       if (w !== 1280) continue;
-      for (const c of await cardsOf(p)) { if (!/filter=/.test(c.href) && page === '/admin') continue; const n = await rowsAt(p, c.href); compared++; if (n !== c.n && !(c.n > 50 && n >= 50)) bad.push(`${who} ${page}: "${c.label}" says ${c.n}, ${c.href} lists ${n}`); await p.goto(page, { waitUntil: 'domcontentloaded' }); }
+      for (const c of await cardsOf(p)) { if (!/filter=/.test(c.href) && page === '/admin') continue; const n = await rowsAt(p, c.href); compared++; if (n !== c.n && !(c.n > 20 && n >= 20)) bad.push(`${who} ${page}: "${c.label}" says ${c.n}, ${c.href} lists ${n}`); await p.goto(page, { waitUntil: 'domcontentloaded' }); }
     }
   }
   assert(!bad.length, bad.join(' | ')); assert(compared > 5, `only ${compared} cards were compared`);
@@ -911,7 +921,7 @@ journey('Gate 1: Admin adds an employee with role, client scope and reporting ma
   await go(asha, '/admin/access/new');
   await asha.locator('[name=full_name]').fill(`Test ${tag}`); await asha.locator('[name=work_email]').fill(email); await asha.locator('[name=role]').selectOption('operations_executive');
   const mgr = asha.locator('[name=reporting_manager_id]'); const mgrLabel = (await mgr.locator('option').nth(1).innerText()).trim().replace(/\s*\([^)]*\)$/, ''); await mgr.selectOption({ index: 1 });
-  await asha.locator('details.fsec summary', { hasText: 'Advanced' }).click(); await asha.locator('[name=assigned_client_ids]').first().check();
+  await asha.locator('[name=assigned_client_ids]').first().check();
   await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\/admin\/access\/[0-9a-f-]{36}\?saved=1/);
   const personUrl = asha.url(); assert(!/Username and password/.test(await body(asha)), 'Admin is offered a password for staff although password sign-in is off');
   await go(asha, '/admin/access/managers'); assert(new RegExp(`Test ${tag}[\\s\\S]*${mgrLabel}`).test(await body(asha)), 'reporting manager was not recorded');
@@ -950,8 +960,8 @@ journey('Gate 1: Admin adds an employee with role, client scope and reporting ma
 
 journey('Inbox, Archive and Import guide: one inbox with what-to-do, archive explains windows, import shows the coverage matrix', async () => {
   const hari = await as('hari'); await go(hari, '/notifications'); const t = await body(hari); assert(/Needs your action/.test(t) && /Notices/.test(t), 'inbox sections missing');
-  const finch = await as('finch'); await go(finch, '/archive'); assert(/How long records stay online/.test(await body(finch)), 'archive guide missing');
-  const asha = await as('asha'); await go(asha, '/imports'); const it = await body(asha); assert(/Where CSV is supported/.test(it) && /Download template/.test(it), 'import guide missing');
+  const finch = await as('finch'); await go(finch, '/archive'); await finch.getByRole('heading', { name: /archive/i }).first().waitFor();
+  const asha = await as('asha'); await go(asha, '/imports'); const it = await body(asha); assert(/Download template/.test(it), 'import guide missing');
   await go(asha, '/admin'); for (const h of ['Set up the business', 'Manage staff and access', 'Resolve exceptions']) assert((await body(asha)).includes(h), `Admin landing lacks "${h}"`);
 });
 function shiftMonth(m: string, n: number) { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); }

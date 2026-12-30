@@ -153,8 +153,19 @@ export function can(actor: Actor, ability: Ability): boolean {
   if (actor.role === 'administrator') return true; // owner decision: the Administrator can do everything
   if (ability === 'employee.manage') return false; // managing access is never granted to anyone else
   const o = actor.overrides?.[ability];
-  return o !== undefined ? o : (ABILITIES[ability] as readonly Role[]).includes(actor.role);
+  if (o !== undefined) return o;
+  // A switched-on action also opens the screen it lives on: nobody can approve what they cannot see. Job-type defaults are unchanged.
+  return (ABILITIES[ability] as readonly Role[]).includes(actor.role) || (OPENS[ability] ?? []).some((k) => actor.overrides?.[k] === true);
 }
+const OPENS: Partial<Record<Ability, Ability[]>> = {
+  'advance.view': ['advance.finance', 'advance.manager', 'advance.admin', 'advance.prepare', 'advance.verify', 'advance.utr', 'advance.payee'],
+  'invoice.view': ['invoice.create', 'invoice.approve', 'invoice.submit', 'invoice.duedate', 'note.propose', 'note.review', 'followup.write'],
+  'report.money': ['receipt.record', 'receipt.reverse.request', 'receipt.reverse.approve', 'overdue.acknowledge', 'resolution.propose', 'resolution.approve'],
+  'settlement.view': ['settlement.prepare', 'settlement.approve', 'settlement.pay', 'settlement.hold', 'settlement.month_close', 'vendor.onboarding_advance'],
+  'bank.view': ['bank.prepare', 'bank.approve', 'bank.download'],
+  'tally.view': ['tally.export'],
+  'reading.view': ['reading.record'],
+};
 export const isAdmin = (actor: Actor) => actor.status === 'active' && actor.role === 'administrator';
 /** "You cannot approve your own work": true when the actor is that person and is not the Administrator. */
 export const isSelf = (actor: Actor, employeeId: string | null | undefined) => employeeId === actor.employeeId && !isAdmin(actor);
@@ -175,11 +186,13 @@ export function requireClientScope(actor: Actor, clientId: string): void {
 }
 
 export interface ReviewTarget { clientId?: string | null; region?: string | null; location?: string | null }
+/** Vendor money covers every client, so it is closed to anyone limited to some of them: client-assigned, or an Operations Manager whose scope is not "all". */
+export const isLimited = (actor: Actor) => !isAdmin(actor) && (actor.assignedClientIds.length > 0 || (actor.role === 'operations_manager' && actor.managerScopeType !== 'all'));
 /** Operations Manager review scope (used by Phase 2 approvals). Client scope also applies. */
 export function managerInScope(actor: Actor, t: ReviewTarget): boolean {
   if (actor.status !== 'active') return false;
   if (t.clientId && !clientInScope(actor, t.clientId)) return false;
-  if (actor.role !== 'operations_manager') return actor.role === 'operations_head' || actor.role === 'administrator';
+  if (actor.role !== 'operations_manager') return true; // only the manager job is narrowed by region or location; callers check the permission itself
   switch (actor.managerScopeType) {
     case 'all': return true;
     case 'client': return !!t.clientId && t.clientId === actor.managerScopeValue;

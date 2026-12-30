@@ -1,9 +1,12 @@
 import type { Db } from './db';
-import { type Actor, requireAbility, loadActor, isSelf } from './access';
+import { type Actor, requireAbility, loadActor, isSelf, isAdmin } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 
 export const WORK_ITEMS = ['daily_reading', 'milestone', 'pod', 'invoice_submission'] as const;
+/** Which kind of record each task is about. */
+export const WORK_TARGETS = { daily_reading: 'vehicle', milestone: 'trip', pod: 'trip', invoice_submission: 'invoice' } as const;
+export const WORK_LABEL: Record<string, string> = { daily_reading: 'Daily reading', milestone: 'Milestone', pod: 'Proof of delivery', invoice_submission: 'Invoice submission' };
 
 /** Assign one item to one employee with a distinct approver (Operations Head / Administrator). */
 export async function allocateWork(db: Db, actor: Actor, p: { itemType: string; subjectType: string; subjectId: string; assigneeId: string; approverId: string }) {
@@ -27,11 +30,12 @@ export async function allocateWork(db: Db, actor: Actor, p: { itemType: string; 
 
 export async function listAllocations(db: Db, actor: Actor) {
   requireAbility(actor, 'master.read');
-  return (await db.query(`select w.*, a.full_name assignee_name, b.full_name approver_name from work_allocations w join employees a on a.id=w.assignee_id join employees b on b.id=w.approver_id order by w.created_at desc limit 200`)).rows;
+  return (await db.query(`select w.*, a.full_name assignee_name, b.full_name approver_name from work_allocations w join employees a on a.id=w.assignee_id join employees b on b.id=w.approver_id order by w.created_at desc`)).rows;
 }
 
 export async function requestEdit(db: Db, actor: Actor, p: { targetType: string; targetId: string; reason: string; allocationId?: string }) {
   requireAbility(actor, 'editrequest.create');
+  if (p.targetType === 'invoice') throw invalid({ target: 'Invoices are corrected with a credit or debit note, not an edit' });
   if (!p.reason?.trim()) throw invalid({ reason: 'A reason is required' });
   const r = await db.query(`insert into edit_requests (org_id, allocation_id, target_type, target_id, requested_by, reason) values ($1,$2,$3,$4,$5,$6) returning *`,
     [actor.orgId, p.allocationId ?? null, p.targetType, p.targetId, actor.employeeId, p.reason.trim()]);
@@ -52,6 +56,13 @@ export async function decideEdit(db: Db, actor: Actor, id: string, decision: 'ap
     [id, decision, actor.employeeId, reason ?? null, expiresAt ?? null]); // owner decision: an approval lapses when the IST date changes
   await audit(db, actor, { entityType: 'edit_request', entityId: id, action: 'decide', from: 'pending', to: decision, reason });
   return r.rows[0];
+}
+
+/** The approval this person can still use on this record, if any. `byAdmin` matters for fields the Administrator has set. */
+export async function liveAuthorisation(db: Db, actor: Actor, targetType: string, targetId: string): Promise<{ expiresAt: Date; byAdmin: boolean } | null> {
+  const r = (await db.query(`select approver_id, expires_at from edit_requests where requested_by=$1 and target_type=$2 and target_id=$3 and decision='approved' and consumed_at is null and expires_at > now() order by decided_at limit 1`, [actor.employeeId, targetType, targetId])).rows[0];
+  if (!r) return null;
+  return { expiresAt: r.expires_at, byAdmin: isAdmin(await loadActor(db, r.approver_id)) };
 }
 
 /** Atomically consumes an approved authorisation for exactly one controlled edit. Returns false if absent, used, expired or for another target. */

@@ -5,7 +5,7 @@ import { istDate } from '@/lib/time';
 import { run } from '@/lib/server';
 import { clientsWithoutCurrentRate } from '@/lib/rates';
 import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
-import { can, ROLE_LABEL, isAdmin } from '@/lib/access';
+import { can, isAdmin, isLimited } from '@/lib/access';
 import { listTrips } from '@/lib/trips';
 import { listAdvances } from '@/lib/advances';
 import { overdueAlerts } from '@/lib/overdue';
@@ -41,7 +41,7 @@ export default async function Approvals() {
     if (can(a, 'advance.verify')) add({ label: 'Sheets awaiting a checker', n: Number((await db.query(`select count(*)::int n from advance_batches where status='draft' and prepared_by <> $1`, [isAdmin(a) ? NOBODY : a.employeeId])).rows[0].n), href: '/advances?sheet=checker', group: 'approval' });
     if (can(a, 'advance.utr')) add({ label: 'Verified sheets awaiting payment records', n: Number((await db.query(`select count(*)::int n from advance_batches where status='verified'`)).rows[0].n), href: '/advances?sheet=payment' });
     if (can(a, 'report.counts')) for (const k of ['pod', 'ready', 'blocked', 'approval', 'submission', 'clientdate'] as QueueKey[]) { const r = await queueRows(db, a, k, istDate(new Date()));
-      add({ label: QUEUES[k].label, n: r.length, href: `/billing?view=${k}`, group: k === 'blocked' ? 'blocker' : k === 'approval' ? 'approval' : 'summary', records: r.slice(0, 3).map((x) => ({ href: x.href, title: x.ref, sub: x.client_name })) }); }
+      add({ label: QUEUES[k].label, n: r.length, href: `/billing?view=${k}`, group: k === 'blocked' ? 'blocker' : k === 'approval' ? 'approval' : 'summary', records: r.filter((x) => x.href).slice(0, 3).map((x) => ({ href: x.href, title: x.ref, sub: x.client_name })) }); }
     const mine = Number((await db.query(`select count(*)::int n from work_allocations where status='open' and (assignee_id=$1 or approver_id=$1)`, [isAdmin(a) ? NOBODY : a.employeeId])).rows[0].n);
     add({ label: 'Work assigned to you or awaiting your approval', n: mine, href: '/admin/work-allocation' });
     if (can(a, 'vendor.placement.set')) {
@@ -53,16 +53,19 @@ export default async function Approvals() {
     if (can(a, 'rate.approve')) add({ label: 'Rate lines awaiting approval', n: Number((await db.query(`select count(*)::int n from rate_lines where approval_status='pending' and status='active' and created_by <> $1 and coalesce(updated_by, created_by) <> $1`, [isAdmin(a) ? NOBODY : a.employeeId])).rows[0].n), href: '/masters/rate_line?filter=rate_pending', group: 'approval' });
     if (can(a, 'import.approve')) add({ label: 'Invoicing uploads awaiting your approval', n: Number((await db.query(`select count(*)::int n from import_batches where requires_approval and status='previewed' and error_rows=0 and created_by <> $1`, [isAdmin(a) ? NOBODY : a.employeeId])).rows[0].n), href: '/imports', group: 'approval' });
     if (can(a, 'editrequest.decide')) add({ label: 'Edit requests awaiting a decision', n: Number((await db.query(`select count(*)::int n from edit_requests where decision='pending' and requested_by <> $1`, [isAdmin(a) ? NOBODY : a.employeeId])).rows[0].n), href: '/admin/work-allocation', group: 'approval' });
+    if (can(a, 'correction.decide')) { const r = (await db.query(`select c.trip_id, c.target, t.lr_no from corrections c join trips t on t.id=c.trip_id where c.status='pending' and c.requested_by <> $1 order by c.created_at`, [isAdmin(a) ? NOBODY : a.employeeId])).rows;
+      const to = (x: any) => `/trips/${x.trip_id}?tab=dispatch`;
+      add({ label: 'Delivery and POD corrections awaiting you', n: r.length, href: r[0] ? to(r[0]) : '/trips', group: 'approval', records: r.slice(0, 3).map((x: any) => ({ href: to(x), title: x.lr_no, sub: x.target === 'pod' ? 'POD' : 'Delivery' })) }); }
     const today0 = istDate(new Date()); const alerts = await overdueAlerts(db, a, today0);
     if (alerts.sections.receipts) add({ label: 'Overdue client receipts', n: alerts.receipts.length, href: '/overdue', group: 'overdue', records: alerts.receipts.slice(0, 3).map((x) => ({ href: x.href, title: x.ref, sub: x.party })) });
-    if (can(a, 'settlement.view') && !a.assignedClientIds.length && a.role !== 'operations_manager') { const h = (await listSettlements(db, a, { asOf: today0, history: false })).filter((r) => r.hold_reason && r.payment_status !== 'paid');
+    if (can(a, 'settlement.view') && !isLimited(a)) { const h = (await listSettlements(db, a, { asOf: today0, history: false })).filter((r) => r.hold_reason && r.payment_status !== 'paid');
       add({ label: 'Vendor settlements on hold', n: h.length, href: '/settlements?view=holds', group: 'hold', records: h.slice(0, 3).map((s: any) => ({ href: `/settlements/${s.id}`, title: s.settlement_no, sub: s.vendor_name })) }); }
     const noRate = can(a, 'rate.add') ? await clientsWithoutCurrentRate(db, a) : [];
     const today = istDate(new Date());
-    return { items, noRate, role: ROLE_LABEL[a.role], alerts, archive: await archivePrompt(db, a, today) };
+    return { items, noRate, alerts, archive: await archivePrompt(db, a, today) };
   });
   return (<><HomeAlerts alerts={d.alerts} archive={d.archive} />
-        <PageHead title="Approvals" desc={`What is waiting on you as ${d.role}, most urgent first. Click a card to see the whole list, or a line under it to open that record.`} />
+        <PageHead title="Approvals" />
     <ApprovalsBoard items={d.items} />
     {d.noRate.length > 0 && <section className="norate" aria-labelledby="norate-h"><h3 id="norate-h">Clients without a current rate</h3><div>{d.noRate.map((c) => <Link key={c.id} href={`/clients/${c.id}/rates`} className="chipcard">{c.name}<span aria-hidden>Set rate →</span></Link>)}</div></section>}</>);
 }

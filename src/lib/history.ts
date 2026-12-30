@@ -1,7 +1,7 @@
 // History-window views for PODs and the ledger. Default: latest 15 months plus anything unresolved. Retrieve History: current FY plus the previous two.
 // An explicit accounting period always returns every row in that period; reports and exports use periods, never the window.
 import type { Db } from './db';
-import { type Actor, can, requireAbility } from './access';
+import { type Actor, can, requireAbility, isLimited } from './access';
 import { forbidden } from './errors';
 import { tripScope } from './scope';
 import { TRIP_UNRESOLVED, windowSql, activeFrom, onlineFrom, type HistoryWindow } from './retention';
@@ -22,7 +22,7 @@ export interface LedgerView { party_type: 'client' | 'vendor'; party_id: string;
  */
 export async function ledgerView(db: Db, actor: Actor, party: 'client' | 'vendor', partyId: string, o: { window?: HistoryWindow; from?: string; to?: string } = {}): Promise<LedgerView> {
   if (party === 'client') { requireAbility(actor, 'report.money'); if (actor.assignedClientIds.length && !actor.assignedClientIds.includes(partyId)) throw forbidden('This client is outside your assigned scope'); }
-  else { requireAbility(actor, 'report.vendor_payments'); if (actor.assignedClientIds.length || actor.role === 'operations_manager') throw forbidden('Vendor ledgers cover all clients; they are not available to a scoped role'); }
+  else { requireAbility(actor, 'report.vendor_payments'); if (isLimited(actor)) throw forbidden('Vendor ledgers cover all clients; they are not available to a scoped role'); }
   const rows = (await db.query(`select e.id, e.entry_type, e.amount_paise::text amount, e.source_key, e.invoice_id, e.trip_id, e.adjustment_id, e.note_id, e.settlement_id, e.posted_at,
       (e.posted_at at time zone 'Asia/Kolkata')::date::text posted_on,
       ((e.invoice_id is not null and invoice_outstanding(e.invoice_id) > 0) or (e.settlement_id is not null and settlement_unpaid(e.settlement_id) > 0)) unresolved

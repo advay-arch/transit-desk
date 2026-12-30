@@ -8,7 +8,7 @@ export async function proxy(req: NextRequest) {
   if (req.nextUrl.pathname.startsWith('/api/') && !hasVerifier) return NextResponse.next();
   const mw = getNeonAuth().middleware({
     loginUrl: '/sign-in',
-    publicRoutes: ['/sign-in', '/auth/accept', '/api/health'],
+    publicRoutes: ['/sign-in', '/api/health'],
   });
   return mw(req);
 }

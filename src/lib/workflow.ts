@@ -22,8 +22,10 @@ export const DEFAULTS = {
   // P3-07: invoice and note series (prefix/FY/sequence). Numbering is refused until a prefix is configured.
   billing: { invoice_prefix: null as string | null, invoice_start: 1, credit_prefix: null as string | null, debit_prefix: null as string | null, note_start: 1 },
   // our own details printed at the head of a client's freight bill
-  letterhead: { company_name: '', address: '', phone: '', email: '', gstin: '', sac: '' },
+  letterhead: { company_name: '', address: '', phone: '', email: '', gstin: '', pan: '', sac: '' },
 };
+/** The details on the company's printed consignment note: what the LR shows, and what Settings starts from, until they are saved. */
+export const OWN_DETAILS = { company_name: 'Advay Corporation', address: 'Registered Office: Raheja Vihar, C-1813, Maple Leaf,\nChandivali Farm Road, Powai, Mumbai - 400072.', phone: '9004648037', email: 'operations@advaycorp.in', gstin: '27AAFHV3053B1ZD', pan: 'AAFHV3053B' };
 export interface EffectiveSettings {
   lr_numbering: typeof DEFAULTS.lr_numbering;
   advance_policy: typeof DEFAULTS.advance_policy;
@@ -59,8 +61,9 @@ function validate(group: SettingGroup, raw: Record<string, any>): { values: Reco
     if (!e.invoice_prefix && !e.credit_prefix && !e.debit_prefix && new Set([v.invoice_prefix, v.credit_prefix, v.debit_prefix]).size < 3) e.credit_prefix = 'Invoice, credit-note and debit-note series need three different prefixes';
   }
   else if (group === 'letterhead') {
-    for (const k of ['company_name', 'address', 'phone', 'email', 'gstin', 'sac']) v[k] = String(raw[k] ?? '').replace(/\r/g, '').trim();
-    v.gstin = v.gstin.toUpperCase();
+    for (const k of ['company_name', 'address', 'phone', 'email', 'gstin', 'pan', 'sac']) v[k] = String(raw[k] ?? '').replace(/\r/g, '').trim();
+    v.gstin = v.gstin.toUpperCase(); v.pan = v.pan.toUpperCase();
+    if (v.pan && !/^[A-Z]{5}\d{4}[A-Z]$/.test(v.pan)) e.pan = 'Enter a valid 10-character PAN';
     if (!v.company_name) e.company_name = 'Enter the company name';
     if (!v.address) e.address = 'Enter the address';
     if (v.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v.gstin)) e.gstin = 'Enter a valid 15-character GSTIN';

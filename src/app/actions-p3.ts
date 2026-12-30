@@ -2,10 +2,10 @@
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
-import { recordDelivery, recordPod, reviewPod, clearException, setFollowUp, requestCorrection, decideCorrection } from '@/lib/delivery';
+import { recordDelivery, recordPod, reviewPod, clearException, requestCorrection, decideCorrection } from '@/lib/delivery';
 import { proposeAdjustment, reviewAdjustment, resubmitAdjustment, reconcileAdjustment, approveExtra, payExtra } from '@/lib/adjustments';
 import { billEdits } from '@/lib/bill';
-import { closeFinancialYear, createInvoice, updateBill, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
+import { closeFinancialYear, createIncentiveInvoice, createInvoice, updateBill, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
 import { recordReceipt, requestReceiptReversal, decideReceiptReversal, proposeNote, reviewNote, postAdjustmentCredit, addFollowUp } from '@/lib/collections';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
@@ -28,10 +28,6 @@ export async function podReviewAction(tripId: string, decision: 'accept' | 'reje
     await run(async (db, a) => { if (decision === 'clear') await clearException(db, a, tripId, str(fd, 'reason')); else await reviewPod(db, a, tripId, decision, str(fd, 'reason'), { acceptedDate: str(fd, 'accepted_date') || undefined }); });
     return done(trip(tripId), decision === 'accept' ? 'POD accepted' : 'Saved');
   } catch (e) { return toState(e, plain(fd)); }
-}
-export async function followUpAction(tripId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => setFollowUp(db, a, tripId, { comment: str(fd, 'comment'), next_action: str(fd, 'next_action'), next_action_date: str(fd, 'next_action_date') })); return done(trip(tripId), 'Follow-up saved'); }
-  catch (e) { return toState(e, plain(fd)); }
 }
 export async function correctionRequestAction(tripId: string, target: 'delivery' | 'pod', _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => requestCorrection(db, a, tripId, target, target === 'delivery' ? { delivered_at: str(fd, 'delivered_at') } : {}, str(fd, 'reason'))); return done(trip(tripId), 'Correction requested; a different person decides'); }
@@ -69,7 +65,7 @@ export async function clientGstAction(clientId: string, _p: FormState, fd: FormD
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function adjustmentReviseAction(tripId: string, id: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => resubmitAdjustment(db, a, id, { category: str(fd, 'category'), client_effect: str(fd, 'client_effect'), client_amount: str(fd, 'client_amount'), vendor_effect: str(fd, 'vendor_effect'), vendor_amount: str(fd, 'vendor_amount'), reason: str(fd, 'reason'), evidence_ref: str(fd, 'evidence_ref') })); return done(trip(tripId), 'Resubmitted'); }
+  try { await run((db, a) => resubmitAdjustment(db, a, id, { category: str(fd, 'category'), client_effect: str(fd, 'client_effect'), client_amount: str(fd, 'client_amount'), vendor_effect: str(fd, 'vendor_effect'), vendor_amount: str(fd, 'vendor_amount'), payer: str(fd, 'payer'), liable: str(fd, 'liable'), actual: str(fd, 'actual'), reason: str(fd, 'reason'), evidence_ref: str(fd, 'evidence_ref'), is_additional: fd.get('is_additional') === 'on', advance_linked: fd.get('advance_linked') === 'on' })); return done(trip(tripId), 'Resubmitted'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 
@@ -79,6 +75,12 @@ export async function invoiceCreateAction(_p: FormState, fd: FormData): Promise<
     id = await run(async (db, a) => (await createInvoice(db, a, { client_id: str(fd, 'client_id'), invoice_date: str(fd, 'invoice_date'), trip_ids: fd.getAll('trip_ids').map(String) })).id as string);
   } catch (e) { return toState(e, { ...plain(fd), trip_ids: fd.getAll('trip_ids').join(',') }); }
   revalidatePath('/invoices'); revalidatePath('/billing'); redirect(`/invoices/${id}`);
+}
+export async function incentiveInvoiceAction(clientId: string, month: string, _p: FormState, _fd: FormData): Promise<FormState> {
+  let id: string;
+  try { id = await run(async (db, a) => (await createIncentiveInvoice(db, a, clientId, month)).id as string); }
+  catch (e) { return toState(e, {}); }
+  revalidatePath('/invoices'); redirect(`/invoices/${id}`);
 }
 export async function invoiceBillAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
   const edits = billEdits(fd);

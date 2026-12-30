@@ -357,7 +357,7 @@ async function main() {
 
     // ===== Gate 2: mixed-validity daily file, then the good file =====
     const ref = (s: string) => `ACC-${RUN}-${s}`;
-    const goodRow = (s: string, o2: Record<string, string> = {}) => ({ hard_lr_ref: ref(s), trip_date: day(-3), client_name: 'BuildCo Accept', vehicle_no: 'DL01AC0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: 'BuildCo Jaipur Site', tonnes: '10', category: 'cement', driver_name: 'Driver One', goods_description: 'Cement bags (synthetic)', goods_net_kg: '10000', goods_gross_kg: '10200', consignee_address: '9 Synthetic Site Rd', goods_invoice_number: `GI-${s}`, goods_invoice_date: day(-4), eway_bill: '123456789012', charge_unloading: '500', ...o2 });
+    const goodRow = (s: string, o2: Record<string, string> = {}) => ({ hard_lr_ref: ref(s), trip_date: day(-3), client_name: 'BuildCo Accept', vehicle_no: 'DL01AC0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: 'BuildCo Jaipur Site', tonnes: '10', category: 'cement', driver_name: 'Driver One', goods_description: 'Cement bags (synthetic)', goods_net_kg: '10000', goods_gross_kg: '10200', consignee_address: '9 Synthetic Site Rd', goods_invoice_number: `GI-${s}`, goods_invoice_date: day(-4), eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00', charge_unloading: '500', ...o2 });
     const dh = await templateOf(omar, 'daily_trips');
     let tripA = '', tripB = '';
     await step('G2 daily CSV: a mixed-validity file is blocked as a whole, names row and column, and nothing is created', async () => {

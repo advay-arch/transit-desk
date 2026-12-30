@@ -224,12 +224,12 @@ export async function listAdvances(db: Db, actor: Actor, f: { status?: string; q
   const w: string[] = []; const p: any[] = [];
   if (f.status) { p.push(f.status); w.push(`a.status = $${p.length}`); }
   if (f.q?.trim()) { p.push(`%${f.q.trim().toLowerCase()}%`); w.push(`(lower(t.lr_no) like $${p.length} or lower(t.hard_lr_ref) like $${p.length} or lower(ven.name) like $${p.length})`); }
-  const rows = (await db.query(`select a.*, t.lr_no, t.trip_no, t.hard_lr_ref, t.trip_date, t.client_id, t.route_id, c.name client_name, ven.name vendor_name, r.approval_region, r.approval_location from advances a join trips t on t.id=a.trip_id join clients c on c.id=t.client_id join vendors ven on ven.id=a.vendor_id join routes r on r.id=t.route_id ${w.length ? 'where ' + w.join(' and ') : ''} order by a.updated_at desc limit 300`, p)).rows;
+  const rows = (await db.query(`select a.*, t.lr_no, t.trip_no, t.hard_lr_ref, t.trip_date, t.client_id, t.route_id, c.name client_name, ven.name vendor_name, r.approval_region, r.approval_location from advances a join trips t on t.id=a.trip_id join clients c on c.id=t.client_id join vendors ven on ven.id=a.vendor_id join routes r on r.id=t.route_id ${w.length ? 'where ' + w.join(' and ') : ''} order by a.updated_at desc`, p)).rows;
   return rows.filter((x) => tripVisible(actor, x, { approval_region: x.approval_region, approval_location: x.approval_location }));
 }
 export async function eligibleLrs(db: Db, actor: Actor) {
   requireAbility(actor, 'advance.view');
-  const rows = (await db.query(`select t.id, t.lr_no, t.hard_lr_ref, t.trip_date, t.client_id, t.quote, c.name client_name, r.approval_region, r.approval_location from trips t join clients c on c.id=t.client_id join routes r on r.id=t.route_id where t.status='issued' and not exists (select 1 from advances a where a.trip_id=t.id) order by t.issued_at desc limit 300`)).rows;
+  const rows = (await db.query(`select t.id, t.lr_no, t.hard_lr_ref, t.trip_date, t.client_id, t.quote, c.name client_name, r.approval_region, r.approval_location from trips t join clients c on c.id=t.client_id join routes r on r.id=t.route_id where t.status='issued' and not exists (select 1 from advances a where a.trip_id=t.id) order by t.issued_at desc`)).rows;
   return rows.filter((x) => tripVisible(actor, x, x)).map((x) => ({ ...x, target: x.quote?.advance?.target ?? null }));
 }
 export async function getAdvance(db: Db, actor: Actor, id: string) {

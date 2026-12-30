@@ -16,7 +16,7 @@ export function ImportPanel({ types, initial }: { types: { value: string; label:
       <label className="chk">What is in it? <select name="master" aria-label="What is in the file" value={type} onChange={(e) => setType(e.target.value)}><option value="auto">Work it out from the file</option>{types.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</select></label>
       <label className={`drop${over ? ' over' : ''}`} onDragOver={() => setOver(true)} onDragLeave={() => setOver(false)} onDrop={() => setOver(false)}>
         <strong>{pending ? 'Checking your file…' : file || 'Drop an Excel or CSV file, or click to choose'}</strong>
-        <span className="muted">It is checked first. Nothing is saved until you press Import.</span>
+        
         <input type="file" name="file" accept=".xlsx,.csv" required aria-label="CSV or Excel file" onChange={(e) => { if (!e.target.files?.length) return; setFile(e.target.files[0].name); form.current?.requestSubmit(); }} />
       </label>
       <button className="secondary sm" disabled={pending}>Check file</button>
@@ -35,15 +35,15 @@ function Result({ s, label }: { s: NonNullable<FormState>; label: string }) {
     <h3>3. Check and import: {label}</h3>
     <p className="sr-only" role="status">{s.message}</p>
     <ul className="tally"><li><strong>{n.create}</strong> new</li><li><strong>{n.update}</strong> changed</li><li><strong>{n.unchanged}</strong> already there</li><li className={n.blocked ? 'bad' : ''}><strong>{n.blocked}</strong> with problems</li></ul>
-    {problems.length > 0 && <><table><thead><tr><th>Row in your file</th><th>What to fix</th></tr></thead><tbody>{problems.slice(0, 20).map((p, i) => { const m = p.match(/^Row (\d+): (.*)$/); return <tr key={i}><td>{m?.[1]}</td><td className="err">{m?.[2] ?? p}</td></tr>; })}</tbody></table>
+    {problems.length > 0 && <><table className="cardrows"><thead><tr><th>Row in your file</th><th>What to fix</th></tr></thead><tbody>{problems.slice(0, 20).map((p, i) => { const m = p.match(/^Row (\d+): (.*)$/); return <tr key={i}><td>{m?.[1]}</td><td className="err">{m?.[2] ?? p}</td></tr>; })}</tbody></table>
       {problems.length > 20 && <p className="muted">Showing 20 of {problems.length}.</p>}
-      <p><a download="import_row_errors.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent('row,problem\n' + problems.map((p) => { const m = p.match(/^Row (\d+): (.*)$/); return `${m?.[1] ?? ''},"${(m?.[2] ?? p).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`; }).join('\n'))}`}>Download all problems</a></p></>}
+      <p><a className="btn secondary sm" download="import_row_errors.csv" href={`data:text/csv;charset=utf-8,${encodeURIComponent('row,problem\n' + problems.map((p) => { const m = p.match(/^Row (\d+): (.*)$/); return `${m?.[1] ?? ''},"${(m?.[2] ?? p).replace(/^([=+\-@])/, "'$1").replace(/"/g, '""')}"`; }).join('\n'))}`}>Download all problems</a></p></>}
     {s.done ? <p className="ok" role="status">This exact file has already been imported. Nothing changed.</p>
       : c?.ok ? null
         : s.requiresApproval ? <p className="ok" role="status">Uploaded. It now waits for a Finance Head or the Administrator to approve it on the <a href={`/imports/${s.batchId}`}>batch page</a>. Nothing has been written.</p>
           : ready === 0 ? <p className="muted">There is nothing new to import.</p>
             : n.blocked === 0 ? <form action={ca}><button disabled={pending}>{pending ? 'Importing…' : `Import ${rows(ready)}`}</button></form>
-              : canSkip ? <form action={ca}><input type="hidden" name="skip" value="1" /><button disabled={pending}>{pending ? 'Importing…' : `Skip problem rows and import ${rows(ready)}`}</button> <span className="muted">Or fix the file and drop it again.</span></form>
+              : canSkip ? <form action={ca}><input type="hidden" name="skip" value="1" /><button disabled={pending}>{pending ? 'Importing…' : `Skip problem rows and import ${rows(ready)}`}</button> </form>
                 : <p className="err">Money and history files import all or nothing. Fix the rows above and drop the file again.</p>}
     {c?.message && <div className={c.ok ? 'ok' : 'err'} role="status">{c.message}</div>}
     <p><a href={`/imports/${s.batchId}`}>See every row</a></p>

@@ -213,6 +213,8 @@ describe('manager scope and finance limit routing', () => {
       expect(clientInScope(a, FIX.client.clientB)).toBe(false);
     });
     await as(FIX.emp.manager_south, async (_db, a) => { expect(managerInScope(a, { clientId: FIX.client.buildco, region: 'North' })).toBe(false); });
+    // only the manager job is narrowed by region: anyone else who has been given the permission is not refused for their job title
+    await as(FIX.emp.casey, async (_db, a) => { expect(managerInScope(a, { clientId: FIX.client.buildco, region: 'South' })).toBe(true); });
   });
   it('₹6,000.00 is direct, ₹6,000.01 escalates, a blank limit escalates any positive amount', async () => {
     const finch = await as(FIX.emp.finch, async (_d, a) => a);
@@ -222,5 +224,17 @@ describe('manager scope and finance limit routing', () => {
     expect(advanceRouting(finch.financeLimitPaise, 600001n)).toBe('escalate');
     expect(advanceRouting(casey.financeLimitPaise, 1n)).toBe('escalate');
     expect(advanceRouting(casey.financeLimitPaise, 0n)).toBe('not_required');
+  });
+});
+
+describe('a switched-on action can actually be used', () => {
+  it('opens the screen it lives on, unless that view is switched off; job-type defaults are unchanged', async () => {
+    await as(FIX.emp.omar, async (_db, a) => {
+      expect(can(a, 'settlement.view')).toBe(false);
+      expect(can({ ...a, overrides: { 'settlement.approve': true } }, 'settlement.view')).toBe(true);
+      expect(can({ ...a, overrides: { 'settlement.approve': true, 'settlement.view': false } }, 'settlement.view')).toBe(false);
+      expect(can({ ...a, overrides: { 'settlement.approve': true } }, 'settlement.pay')).toBe(false); // nothing but the view is added
+      expect(can(a, 'advance.view')).toBe(false); // an executive raises advances without seeing the advance register
+    });
   });
 });

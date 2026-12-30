@@ -23,6 +23,7 @@ export interface Field {
   maxLen?: number;
   readOnlyOnEdit?: boolean;
   help?: string;
+  section?: string;            // form heading; a field without one stays in the section above it
   na?: boolean;               // empty means NA (not applicable): the blank choice reads "NA" and the list shows NA
   suggest?: 'city' | 'district'; // text box that offers the cities or districts of the chosen State (any other text is still allowed)
   list?: boolean;             // show in list
@@ -61,26 +62,29 @@ export const CHARGES = [
   { key: 'detention', label: 'Detention' }, { key: 'driver_bhatta', label: 'Driver bhatta' }, { key: 'other', label: 'Other' },
 ];
 export const MANDATORY = [
-  ['driver', 'Driver'], ['consignor_name', 'Consignor name'], ['consignor_address', 'Consignor address'], ['consignor_gstin', 'Consignor GSTIN'],
+  ['driver', 'Driver'], ['consignor_address', 'Consignor address'], ['consignor_gstin', 'Consignor GSTIN'],
   ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], ['portal_lr_ref', 'Portal LR reference'],
   ['goods_invoice_number', 'Goods invoice number'], ['goods_invoice_date', 'Goods invoice date'], ['eway_bill', 'E-way bill number'],
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
+/** Printed on the LR and compulsory on every requisition, whatever the client's switches say. */
+export const LR_REQUIRED = ['container_number', 'seal_number', 'gate_in', 'gate_out'];
 
 const rateMoney = (key: string, label: string, list?: boolean): Field => ({ key, label, type: 'money', ...(list ? { list } : {}) });
 
 export const MASTERS: Record<string, MasterDef> = {
   client: {
     entity: 'client', table: 'clients', label: 'Client', plural: 'Clients', writeAbility: 'client.write', nameField: 'name', clientScoped: 'self', importable: true,
+    validate: (v) => { const e: FieldErrors = {}; if (v.incentive_basis && v.incentive_amount_paise === null) e.incentive_amount_paise = 'Enter the incentive amount'; return e; },
     fields: [
-      { key: 'name', label: 'Client name', type: 'text', required: true, maxLen: 200, list: true },
+      { key: 'name', section: 'Client details', label: 'Client name', type: 'text', required: true, maxLen: 200, list: true },
       gstin(),
       { key: 'address', label: 'Address', type: 'longtext' },
-      { key: 'client_type', label: 'Type', type: 'text', maxLen: 80, list: true },
+      { key: 'client_type', label: 'Type', type: 'text', maxLen: 80, hidden: true },
       { key: 'billing_contact', label: 'Billing / POD contact', type: 'text', maxLen: 200 },
       phone('whatsapp_number', 'WhatsApp number'),
-      { key: 'credit_days', label: 'Credit days', type: 'int', required: true, list: true, help: 'Whole calendar days. Due date = the date the client records the invoice + these days (owner decision P3-09).' },
-      { key: 'credit_start', label: 'Credit period starts from', type: 'enum', required: true, options: o('invoice_date', 'invoice_submission', 'customer_acceptance'),
+      { key: 'credit_days', section: 'Billing and proof of delivery', label: 'Credit days', type: 'int', required: true, list: true, help: 'Whole calendar days. Due date = the date the client records the invoice + these days (owner decision P3-09).' },
+      { key: 'credit_start', label: 'Credit period starts from', type: 'enum', hidden: true, options: o('invoice_date', 'invoice_submission', 'customer_acceptance'),
         help: 'Kept for history only. The owner decision (P3-09) counts credit days from the date the client records the invoice, whatever is chosen here.' },
       { key: 'pod_mode', label: 'POD required for billing', type: 'enum', required: true, options: [{ value: 'soft', label: 'Soft accepted' }, { value: 'hard', label: 'Hard copy required' }], list: true },
       { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the default.' },
@@ -88,14 +92,17 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
       { key: 'bill_format', label: 'Bill format', type: 'enum', options: BILL_FORMATS, list: true, help: 'The layout this client is billed in. Empty means the standard invoice.' },
       { key: 'vendor_code', label: 'Our transporter code at this client', type: 'text', maxLen: 30, help: 'Printed on the freight bill.' },
-      { key: 'bill_prefix', label: 'Own bill-number prefix', type: 'text', maxLen: 12, pattern: /^[A-Za-z0-9-]+$/, patternMsg: 'Letters, digits or - only', help: 'JSW gives numbers like JSW/0001/26-27. Empty uses the company series.' },
+      { key: 'bill_prefix', label: 'Own bill-number prefix', type: 'text', pattern: /^[A-Za-z0-9 /-]+$/, patternMsg: 'Letters, digits, spaces, - or / only', help: 'JSW gives numbers like JSW/0001/26-27. Empty uses the company series.' },
       { key: 'bill_start', label: 'Next bill number in that series', type: 'int', help: 'Used for the first bill of the series in a year. For example 264.' },
-      { key: 'revenue_mode', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
+      { key: 'revenue_mode', section: 'Pricing and charges', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
         help: 'Contract rate: the price comes from this client\u2019s rate rows. Adhoc rate: the executive types the client price on each requisition.' },
       { key: 'vendor_cost_mode', label: 'Vendor cost method (retired)', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }], hidden: true, import: false },
       { key: 'vendor_share_pct', label: 'Vendor share of revenue (%)', type: 'pct', hidden: true, import: false },
       { key: 'charge_rules', label: 'Client charge rules', type: 'group', group: CHARGES, groupKind: 'enum', groupOptions: [{ value: 'no', label: 'No' }, { value: 'record_only', label: 'Record only' }, { value: 'add_to_revenue', label: 'Add to revenue' }] },
-      { key: 'mandatory_fields', label: 'Required trip fields', type: 'group', group: MANDATORY, groupKind: 'bool' },
+      { key: 'incentive_basis', section: 'Incentive', label: 'Incentive based on', type: 'enum', options: [{ value: 'fixed', label: 'Fixed amount per month' }, { value: 'tonnage', label: 'Tonnage delivered in the month' }], help: 'Empty means no incentive.' },
+      { key: 'incentive_amount_paise', label: 'Incentive amount (₹)', type: 'money', help: 'Fixed: the amount for a month. Tonnage: rupees per tonne above the level below.' },
+      { key: 'incentive_min_tonnes', label: 'Tonnes a month to cross', type: 'decimal', help: 'Tonnage pays only on tonnes above this. Fixed pays once it is reached. Empty means from the first tonne.' },
+      { key: 'mandatory_fields', section: 'Required trip fields', label: 'Required trip fields', type: 'group', group: MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out'].includes(m.key)), groupKind: 'bool' },
     ],
   },
   place: {
@@ -140,23 +147,23 @@ export const MASTERS: Record<string, MasterDef> = {
   vendor: {
     entity: 'vendor', table: 'vendors', label: 'Vendor', plural: 'Vendors', writeAbility: 'vendor.write', nameField: 'name', importable: true,
     fields: [
-      { key: 'name', label: 'Vendor name', type: 'text', required: true, maxLen: 200, list: true },
+      { key: 'name', section: 'Vendor details', label: 'Vendor name', type: 'text', required: true, maxLen: 200, list: true },
       { key: 'supplier_code', label: 'Supplier code', type: 'text', maxLen: 40, list: true },
       { key: 'state', label: 'Vendor state', type: 'enum', options: STATES.map((s) => ({ value: s, label: s })) },
       { key: 'address', label: 'Address', type: 'longtext' },
-      phone('mobile', 'Mobile number'),
+      { ...phone('mobile', 'Mobile number'), section: 'Contacts' },
       { key: 'email', label: 'Email address', type: 'text', pattern: EMAIL_RE, patternMsg: 'Enter a valid email address' },
       { key: 'contact_person', label: 'Contact person name', type: 'text', maxLen: 120 },
       { key: 'secondary_contact_name', label: 'Secondary contact name', type: 'text', maxLen: 120 },
       phone('secondary_contact_mobile', 'Secondary contact mobile'),
-      { key: 'pan', label: 'PAN', type: 'text', pattern: /^[A-Z]{5}\d{4}[A-Z]$/, patternMsg: 'Enter a valid PAN (e.g. ABCDE1234F)' },
+      { key: 'pan', section: 'Tax', label: 'PAN', type: 'text', pattern: /^[A-Z]{5}\d{4}[A-Z]$/, patternMsg: 'Enter a valid PAN (e.g. ABCDE1234F)' },
       { key: 'gst_registered', label: 'GST registered', type: 'bool', required: true, list: true },
       gstin('gstin', 'GST registration number'),
       { key: 'gst_registration_date', label: 'GST registration date', type: 'date' },
       { key: 'trade_name', label: 'Trade name', type: 'text', maxLen: 200 },
       { key: 'gst_billing', label: 'Vendor issues GST bills', type: 'bool' },
       { key: 'gst_effective_from', label: 'GST applicable from (IST)', type: 'datetime' },
-      { key: 'supply_type', label: 'Vehicles this vendor supplies', type: 'enum', options: [{ value: 'fixed', label: 'Fixed vehicles only' }, { value: 'adhoc', label: 'Ad hoc vehicles only' }, { value: 'both', label: 'Both' }], list: true, help: 'A fixed vehicle is on a contract rate with this vendor; an ad hoc vehicle is hired trip by trip with the cost typed on the requisition.' },
+      { key: 'supply_type', section: 'Supply and placement', label: 'Vehicles this vendor supplies', type: 'enum', options: [{ value: 'fixed', label: 'Fixed vehicles only' }, { value: 'adhoc', label: 'Ad hoc vehicles only' }, { value: 'both', label: 'Both' }], list: true, help: 'A fixed vehicle is on a contract rate with this vendor; an ad hoc vehicle is hired trip by trip with the cost typed on the requisition.' },
       { key: 'tds_pct', label: 'TDS rate in your records (%)', type: 'pct' },
       { key: 'placement_status', label: 'Placement approval', type: 'enum', options: o('pending', 'approved', 'suspended'), list: true, hidden: true, import: false },
       { key: 'kyc_status', label: 'KYC status', type: 'enum', options: o('pending', 'verified', 'rejected'), hidden: true, import: false },
@@ -195,14 +202,14 @@ export const MASTERS: Record<string, MasterDef> = {
   vehicle: {
     entity: 'vehicle', table: 'vehicles', label: 'Vehicle', plural: 'Vehicles', writeAbility: 'vehicle.write', nameField: 'number', importable: true,
     fields: [
-      { key: 'number', label: 'Vehicle number', type: 'text', required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
+      { key: 'number', section: 'Vehicle', label: 'Vehicle number', type: 'text', required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
       { key: 'primary_vendor_id', label: 'Primary vendor', type: 'ref', refEntity: 'vendor', required: true, list: true },
       { key: 'vehicle_type', label: 'Truck type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Masters, Truck types.' },
       { key: 'rated_tonnes', label: 'Rated capacity (tonnes)', type: 'decimal' },
-      { key: 'insurance_valid_to', label: 'Insurance valid up to', type: 'date', required: true, list: true },
+      { key: 'insurance_valid_to', section: 'Documents', label: 'Insurance valid up to', type: 'date', required: true, list: true },
       { key: 'permit_valid_to', label: 'Permit valid up to', type: 'date', required: true },
       { key: 'fitness_valid_to', label: 'Fitness valid up to', type: 'date', required: true },
-      { key: 'allocated_by_other', label: 'Vehicle allocated by other vendor', type: 'bool' },
+      { key: 'allocated_by_other', section: 'Allocation', label: 'Vehicle allocated by other vendor', type: 'bool' },
       { key: 'allocating_vendor_id', label: 'Allocating vendor', type: 'ref', refEntity: 'vendor' },
       { key: 'default_driver_id', label: 'Default driver', type: 'ref', refEntity: 'driver' },
       { key: 'fixed_vehicle', label: 'Fixed vehicle (on a contract rate; otherwise ad hoc)', type: 'bool', list: true },
@@ -227,7 +234,7 @@ export const MASTERS: Record<string, MasterDef> = {
   rate_line: {
     entity: 'rate_line', table: 'rate_lines', label: 'Rate line', plural: 'Rate Master', writeAbility: 'rate.write', nameField: 'line_ref', clientScoped: 'client_id', importable: true,
     fields: [
-      { key: 'line_ref', label: 'Rate line reference', type: 'text', maxLen: 80, list: true, readOnlyOnEdit: true, help: 'Leave empty to number it automatically.' },
+      { key: 'line_ref', section: 'What the rate covers', label: 'Rate line reference', type: 'text', maxLen: 80, list: true, readOnlyOnEdit: true, help: 'Leave empty to number it automatically.' },
       { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120 },
       { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
       { key: 'business_type', label: 'Business type', type: 'lookup', lookupEntity: 'business_type', na: true, list: true, help: 'NA means the rate is the same for every business type. Add types under Masters, Business types.' },
@@ -235,24 +242,24 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', na: true, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any origin.' },
       { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any destination.' },
-      rateMoney('customer_rate_per_tonne_paise', 'Rate per tonne (₹)', true),
+      { ...rateMoney('customer_rate_per_tonne_paise', 'Rate per tonne (₹)', true), section: 'Price' },
+      rateMoney('revenue_paise', 'Rate per trip (₹)', true),
       { key: 'route_id', label: 'Kept automatically', type: 'ref', refEntity: 'route', hidden: true, import: false },
-      { key: 'transit_days', label: 'Delivery days (TAT)', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate with the same From and To.' },
+      { key: 'transit_days', section: 'Delivery and approval', label: 'Delivery days (TAT)', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate with the same From and To.' },
       { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
       { key: 'distance_km', label: 'Standard distance (km)', type: 'decimal' },
       { key: 'default_consignee', label: 'Default consignee', type: 'text', maxLen: 200 },
       { key: 'approval_region', label: 'Approval region', type: 'text', maxLen: 80 },
       { key: 'approval_location', label: 'Dispatch location for approvals', type: 'text', maxLen: 80 },
-      { key: 'vehicle_id', label: 'Dedicated vehicle', type: 'ref', refEntity: 'vehicle' },
+      { key: 'vehicle_id', section: 'Contract terms', label: 'Dedicated vehicle', type: 'ref', refEntity: 'vehicle' },
       { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
-      { key: 'business_model', label: 'Business model', type: 'enum', required: true, options: [{ value: 'monthly_rental', label: 'Monthly rental' }, { value: 'flexible_per_tonne', label: 'Flexible per tonne' }, { value: 'fixed_term', label: 'Fixed-term deployment' }], list: true },
+      { key: 'business_model', label: 'Business model', type: 'enum', help: 'Empty: fixed-term if a rate per trip is given, otherwise per tonne.', options: [{ value: 'monthly_rental', label: 'Monthly rental' }, { value: 'flexible_per_tonne', label: 'Flexible per tonne' }, { value: 'fixed_term', label: 'Fixed-term deployment' }], list: true },
       { key: 'order_type', label: 'Order type', type: 'text', maxLen: 80 },
       { key: 'advance_category', label: 'Advance category', type: 'enum', options: o('cement', 'non_cement') },
-      { key: 'applicable_from', label: 'Applicable from', type: 'date', required: true, list: true },
+      { key: 'applicable_from', section: 'Dates', label: 'Applicable from', type: 'date', required: true, list: true },
       { key: 'applicable_to', label: 'Applicable through', type: 'date' },
-      { key: 'activation_at', label: 'Rate change applicable from (IST)', type: 'datetime', required: true },
-      rateMoney('revenue_paise', 'Revenue per trip (₹)'),
-      rateMoney('vendor_payable_paise', 'Vendor payable base per trip (₹)'),
+      { key: 'activation_at', label: 'Rate change applicable from (IST)', type: 'datetime', help: 'Empty: from the start of the Applicable from date.' },
+      { ...rateMoney('vendor_payable_paise', 'Vendor payable base per trip (₹)'), section: 'Vendor cost and other rates' },
       { key: 'advance_override_pct', label: 'Advance override (%)', type: 'pct' },
       { key: 'invoice_prep_days', label: 'Invoice preparation turnaround (days)', type: 'int' },
       rateMoney('customer_rent_paise', 'Customer monthly rental (₹)'),
@@ -268,8 +275,13 @@ export const MASTERS: Record<string, MasterDef> = {
       rateMoney('vendor_rate_per_trip_paise', 'Vendor rate per trip (₹)'),
       { key: 'supersedes_id', label: 'Supersedes', type: 'ref', refEntity: 'rate_line', hidden: true, import: false },
     ],
-    validate: (v) => {
+    validate: (v, o) => {
       const e: FieldErrors = {};
+      if (!o.editing || v.business_model === null) {
+        v.business_model ||= v.revenue_paise != null ? 'fixed_term' : 'flexible_per_tonne';
+        if (v.revenue_paise != null && !v.billing_basis) v.billing_basis = 'per_trip';
+      }
+      if ((!o.editing || v.activation_at === null) && !v.activation_at && v.applicable_from) v.activation_at = istLocalToUtc(`${v.applicable_from}T00:00`);
       if (v.applicable_from && v.applicable_to && v.applicable_to < v.applicable_from) e.applicable_to = 'Must be on or after Applicable from';
       return e;
     },

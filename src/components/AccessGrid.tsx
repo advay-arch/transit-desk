@@ -72,7 +72,7 @@ export function AccessGrid({ people, roles, action }: Props) {
       <div className="acl-filters">
         <input type="search" value={qPerm} onChange={(e) => setQPerm(e.target.value)} placeholder="Find a permission, e.g. invoice" aria-label="Find a permission" />
         <input type="search" value={qPerson} onChange={(e) => setQPerson(e.target.value)} placeholder="Find a person" aria-label="Find a person" />
-        <span className="muted">Row buttons <b>Y</b> / <b>N</b> set that permission for everyone shown.</span>
+        
       </div>
 
       <div className="acl-scroll" tabIndex={0} role="region" aria-label="Access grid">

@@ -7,6 +7,7 @@ import { listReadings } from '@/lib/readings';
 import { ActionForm } from '@/components/MasterForm';
 import { readingAction, readingCorrectAction } from '@/app/actions-p2';
 import { formatIst } from '@/lib/time';
+import { Pager, pageOf } from '@/components/Pager';
 
 export default async function Readings({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -16,8 +17,9 @@ export default async function Readings({ searchParams }: { searchParams: Promise
     record: can(a, 'reading.record'),
   }));
   if (!d) return <Denied />;
+  const pg = pageOf(d.rows, sp.page);
   return (<><PageHead title="Fixed vehicle kms" desc="Opening and closing kilometre readings for fixed vehicles, each with a photo as proof." />
-    <p className="muted">One reading per fixed vehicle and date, with opening and closing odometer photos. Kilometres are derived. A correction keeps the earlier entry in history.</p>
+    
     <form className="toolbar" action="/fleet/readings"><select name="vehicle" defaultValue={sp.vehicle ?? ''} aria-label="Vehicle"><option value="">All fixed vehicles</option>{d.vehicles.map((v) => <option key={v.id} value={v.id}>{v.number}</option>)}</select>
       <input type="date" name="from" defaultValue={sp.from} aria-label="From" /><input type="date" name="to" defaultValue={sp.to} aria-label="To" />
       <label><input type="checkbox" name="history" value="1" defaultChecked={sp.history === '1'} /> Show corrected history</label><button>Apply</button></form>
@@ -27,13 +29,13 @@ export default async function Readings({ searchParams }: { searchParams: Promise
         <input type="date" name="date" aria-label="Date" required /><input name="opening_km" placeholder="Opening km" inputMode="decimal" aria-label="Opening km" size={10} required /><input name="closing_km" placeholder="Closing km" inputMode="decimal" aria-label="Closing km" size={10} required />
         <label>Opening photo <input type="file" name="opening_proof" accept=".pdf,.png,.jpg,.jpeg" required /></label><label>Closing photo <input type="file" name="closing_proof" accept=".pdf,.png,.jpg,.jpeg" required /></label>
       </ActionForm></div>}
-    <table><thead><tr><th>Date</th><th>Vehicle</th><th>Opening</th><th>Closing</th><th>Km</th><th>Proofs</th><th>Recorded by</th><th>State</th><th></th></tr></thead><tbody>
-      {d.rows.map((r) => <tr key={r.id}><td>{r.reading_date}</td><td>{r.vehicle_number}</td><td>{String(r.opening_km)}</td><td>{String(r.closing_km)}</td><td><strong>{String(r.derived_km)}</strong></td>
+    <div className="scrollx"><table className="cardrows"><thead><tr><th>Date</th><th>Vehicle</th><th>Opening</th><th>Closing</th><th>Km</th><th>Proofs</th><th>Recorded by</th><th>State</th><th></th></tr></thead><tbody>
+      {pg.rows.map((r) => <tr key={r.id}><td>{r.reading_date}</td><td>{r.vehicle_number}</td><td>{String(r.opening_km)}</td><td>{String(r.closing_km)}</td><td><strong>{String(r.derived_km)}</strong></td>
         <td><a href={`/api/attachments/${r.opening_proof_id}`}>Opening</a> · <a href={`/api/attachments/${r.closing_proof_id}`}>Closing</a></td><td>{r.recorded_by} <span className="muted">{formatIst(r.created_at)}</span></td>
         <td>{r.status === 'active' ? <span className="badge good">active</span> : <span className="badge">superseded</span>}{r.correction_reason && <div className="muted">Correction: {r.correction_reason}</div>}</td>
         <td>{r.status === 'active' && d.record && <details><summary>Correct</summary><ActionForm action={readingCorrectAction.bind(null, r.id)} label="Save correction">
           <input name="opening_km" defaultValue={String(r.opening_km)} aria-label="Opening km" size={8} /><input name="closing_km" defaultValue={String(r.closing_km)} aria-label="Closing km" size={8} /><input name="reason" placeholder="Reason" aria-label="Reason" />
           <input type="file" name="opening_proof" aria-label="Opening photo" required /><input type="file" name="closing_proof" aria-label="Closing photo" required /></ActionForm></details>}</td></tr>)}
-      {!d.rows.length && <tr><td colSpan={9} className="muted">No readings yet.</td></tr>}</tbody></table>
+      {!d.rows.length && <tr><td colSpan={9} className="muted">No readings yet.</td></tr>}</tbody></table></div><Pager of={pg} path="/fleet/readings" sp={sp} />
     <p><Link href="/masters/vehicle">Vehicles →</Link></p></>);
 }

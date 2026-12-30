@@ -2,7 +2,7 @@
 // Items stay until the balance is resolved by a linked record: a receipt, a recorded payment or an approved balance adjustment. A reason alone never clears one;
 // Finance can only acknowledge an item while investigating, and it stays visible as overdue. Role and data scope apply here, so every consumer inherits them.
 import type { Db } from './db';
-import { type Actor, can, requireAbility } from './access';
+import { type Actor, can, requireAbility, isLimited } from './access';
 import { audit } from './audit';
 import { conflict, invalid, notFound } from './errors';
 import { receivables } from './reports';
@@ -45,7 +45,7 @@ export async function overdueAlerts(db: Db, actor: Actor, asOf: string) {
       (state === 'exception' ? exceptions : receipts).push(item);
     }
   }
-  const wholeOrg = !actor.assignedClientIds.length && actor.role !== 'operations_manager';
+  const wholeOrg = !isLimited(actor);
   if (can(actor, 'overdue.vendor') && wholeOrg) {
     sections.payables = true;
     for (const s of await listSettlements(db, actor)) {
@@ -77,7 +77,7 @@ export async function acknowledgeOverdueItem(db: Db, actor: Actor, type: 'invoic
     const i = (await db.query(`select i.status from invoices i where i.id=$1 ${w.length ? 'and ' + w.join(' and ') : ''}`, p)).rows[0];
     if (!i) throw notFound('Invoice not found'); if (i.status !== 'approved' || (await invoiceBalance(db, id)).outstanding <= 0n) throw conflict('Only an approved invoice with a balance can be acknowledged');
   } else {
-    if (actor.assignedClientIds.length || actor.role === 'operations_manager') throw notFound('Settlement not found');
+    if (isLimited(actor)) throw notFound('Settlement not found');
     const s = (await db.query('select status, settlement_unpaid(id) unpaid from vendor_settlements where id=$1', [id])).rows[0];
     if (!s) throw notFound('Settlement not found'); if (s.status !== 'approved' || BigInt(s.unpaid) <= 0n) throw conflict('Only an approved settlement with an unpaid balance can be acknowledged');
   }

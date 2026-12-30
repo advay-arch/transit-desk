@@ -3,7 +3,7 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import { createHash } from 'node:crypto';
 import type { Db } from './db';
-import { type Actor, requireAbility, isSelf } from './access';
+import { type Actor, requireAbility, isSelf, isLimited } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { effectiveSettings } from './workflow';
@@ -24,7 +24,7 @@ const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 /** A settlement covers every LR of a vendor, so a role limited to some clients or a region cannot see or build a partial one. */
 function wholeOrg(actor: Actor) {
-  if (actor.assignedClientIds.length || actor.role === 'operations_manager') throw forbidden('Vendor settlement covers all of a vendor\'s LRs; it is not available to a client- or region-scoped role');
+  if (isLimited(actor)) throw forbidden('Vendor settlement covers all of a vendor\'s LRs; it is not available to a client- or region-scoped role');
 }
 
 export interface Line {
@@ -335,10 +335,12 @@ export async function getSettlement(db: Db, actor: Actor, id: string) {
 export async function listSettlements(db: Db, actor: Actor, window?: { asOf: string; history: boolean }) {
   requireAbility(actor, 'settlement.view'); wholeOrg(actor);
   const rows = (await db.query(`select s.*, v.name vendor_name, b.name beneficiary_name from vendor_settlements s join vendors v on v.id=s.vendor_id join vendors b on b.id=s.beneficiary_id order by s.prepared_at desc`)).rows;
-  const out = [];
+  const out = []; const ids = rows.map((r) => r.id);
+  const paid = (await db.query('select settlement_id, leg, amount_paise from settlement_payments where settlement_id = any($1)', [ids])).rows;
+  const verified = new Set((await db.query('select settlement_id from settlement_gst_verifications where settlement_id = any($1)', [ids])).rows.map((r) => r.settlement_id));
   for (const st of rows) {
-    const pays = (await db.query('select leg, amount_paise from settlement_payments where settlement_id=$1', [st.id])).rows;
-    const ver = (await db.query('select 1 from settlement_gst_verifications where settlement_id=$1', [st.id])).rows[0] ?? null;
+    const pays = paid.filter((p) => p.settlement_id === st.id);
+    const ver = verified.has(st.id) ? {} : null;
     const x = { ...st, snapshot: undefined, ...status(st, pays, ver) };
     if (window && !inWindow(`${st.month}-01`, st.status === 'prepared' || (st.status === 'approved' && x.payment_status !== 'paid'), window.asOf, window.history)) continue;
     out.push(x);

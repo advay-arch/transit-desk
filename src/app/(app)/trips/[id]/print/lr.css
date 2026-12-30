@@ -1,0 +1,50 @@
+/* Goods Consignment Note: fixed 794px (A4 width) so screen and paper match the printed stationery. */
+.lr-bar { display: flex; gap: 10px; margin-bottom: 14px; justify-content: space-between; max-width: 794px; }
+.lr-scroll { overflow-x: auto; }
+.lr { width: 760px; margin: 0; background: #fff; color: #231f20; border: 2px solid #231f20; font: 13px/1.35 Carlito, Calibri, 'Segoe UI', Arial, sans-serif; }
+.lr .red { color: #d92d27; }
+.lr + .lr { margin-top: 20px; }
+.lr header { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1.5px solid #231f20; }
+.lr header img { flex: none; width: 118px; height: auto; }
+.lr header > div { flex: 1; text-align: center; }
+.lr h1 { margin: 0; color: #d92d27; font: 700 45px/1.1 'Times New Roman', Tinos, serif; white-space: nowrap; letter-spacing: 0; }
+.lr header p { margin: 0; font-size: 15.5px; white-space: pre-line; }
+.lr header p span { margin-left: 36px; }
+.lr .row { display: grid; border-bottom: 1.5px solid #231f20; }
+.lr .row > * + * { border-left: 1.5px solid #231f20; }
+.lr .ids { grid-template-columns: 1fr 1fr; text-align: center; font-size: 15px; padding: 0; }
+.lr .ids > * { padding: 2px; }
+.lr .title { grid-template-columns: 34.3% 36.5% 1fr; min-height: 44px; }
+.lr .title > * { padding: 11px 9px; }
+.lr .title .no { font-size: 18px; }
+.lr .parties { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; padding: 8px 9px 12px; border-bottom: 1.5px solid #231f20; }
+.lr .parties > div { display: flex; flex-direction: column; min-width: 0; }
+.lr .parties i { display: block; min-height: 21px; border-bottom: 1px solid #231f20; font-style: normal; overflow-wrap: anywhere; }
+.lr .parties .f, .lr .parties p { margin: 0; min-height: 21px; }
+.lr .f { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 0; min-width: 0; }
+.lr .f > span { white-space: nowrap; }
+.lr .f > b { flex: 1; min-width: 90px; min-height: 18px; border-bottom: 1px solid #231f20; font-weight: 700; padding-left: 4px; overflow-wrap: anywhere; }
+.lr b { font-weight: 700; }
+.lr table { width: 100%; margin: 0; border-collapse: collapse; table-layout: fixed; border: 0; border-radius: 0; box-shadow: none; background: none; }
+.lr th, .lr td { border: 0; border-bottom: 1.5px solid #231f20; padding: 1px 6px; height: 21px; font-size: 12.5px; color: #231f20; background: none; text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
+.lr th { text-align: center; font-weight: 700; }
+.lr th + th, .lr td + td { border-left: 1.5px solid #231f20; }
+.lr th:nth-child(1) { width: 15%; } .lr th:nth-child(2) { width: 36.5%; } .lr th:nth-child(3) { width: 23.5%; }
+.lr table tbody tr:last-child td { border-bottom: 2.5px solid #231f20; }
+.lr .block { padding: 10px 7px 6px; }
+.lr .line { display: flex; gap: 8px; align-items: flex-end; min-height: 27px; }
+.lr .line.short { width: 62%; }
+.lr .line.short:has(> .f:only-child) { width: 48%; }
+.lr .line.between { justify-content: space-between; }
+.lr .line.between .f { flex: 0 0 29%; }
+.lr .sign { font-size: 17px; }
+.lr .band { border-block: 1.5px solid #231f20; text-align: center; font-weight: 700; font-size: 14px; padding: 2px; }
+.lr .remark { border-bottom: 1.5px solid #231f20; font-weight: 700; padding: 2px 6px; min-height: 23px; }
+.lr .foot { min-height: 58px; }
+@media print {
+  @page { size: A4 portrait; margin: 8mm; }
+  .lr-scroll { overflow: visible; }
+  .lr, .lr * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .lr { break-inside: avoid; }
+  .lr + .lr { margin-top: 0; break-before: page; }
+}

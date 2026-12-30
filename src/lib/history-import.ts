@@ -15,7 +15,7 @@ import { CHARGES, IMPORT_ORDER, MASTERS, addAbility } from './masters/registry';
 import { cleanTripInput, saveRequisition, type TripInput } from './trips';
 import { assertNoPodHold } from './podhold';
 
-const EXTRA_COLS = ['consignor_name', 'consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'portal_lr_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number'];
+const EXTRA_COLS = ['consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'portal_lr_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number', 'gate_in', 'gate_out'];
 interface Col { h: string; req?: boolean; note: string }
 export const HISTORY = {
   historic_trips: {

@@ -15,7 +15,7 @@ const E = FIX.emp; const D_ = (d: string, t = '05:00') => new Date(`${d}T${t}:00
 async function actors(db: Db) { const a = (id: string) => loadActor(db, id); return { omar: await a(E.omar), hari: await a(E.hari), finch: await a(E.finch), casey: await a(E.casey), asha: await a(E.asha), ines: await a(E.ines), north: await a(E.north) }; }
 type A = Awaited<ReturnType<typeof actors>>;
 let seq = 0;
-const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012' };
+const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 async function issued(db: Db, a: A, tripDate: string) {
   const t = await saveRequisition(db, a.omar, { hard_lr_ref: `CO-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', extra: EXTRA });
   await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve');

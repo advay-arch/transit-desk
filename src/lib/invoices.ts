@@ -1,4 +1,5 @@
 // Phase 3: multi-LR client invoices, approval, rejection, submission and due date. Sample, synthetic GST policy comes from settings.
+import { monthlyIncentive } from './incentive';
 import type { Db } from './db';
 import { type Actor, clientInScope, requireAbility, can, isSelf, isAdmin } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
@@ -149,6 +150,29 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   return inv;
 }
 
+/** A month's incentive as its own invoice: same GST treatment, numbering, approval and ledger posting as a freight invoice, with no LRs. */
+export async function createIncentiveInvoice(db: Db, actor: Actor, clientId: string, month: string, now = new Date()): Promise<Row> {
+  requireAbility(actor, 'invoice.create');
+  if (!clientInScope(actor, clientId)) throw forbidden('This client is outside your assigned scope');
+  const today = istDate(now);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month >= today.slice(0, 7)) throw conflict('An incentive can be invoiced only after its month has ended');
+  const client = (await db.query('select * from clients where id=$1 for update', [clientId])).rows[0]; // the lock serialises two people pressing the button
+  if (!client) throw notFound('Client not found');
+  if ((await db.query(`select 1 from invoices where client_id=$1 and incentive_month=$2 and status <> 'rejected'`, [clientId, month])).rowCount) throw conflict(`The ${month} incentive is already invoiced`);
+  const got = (await monthlyIncentive(db, clientId, client, 1, month))[0];
+  if (!got || got.amount <= 0n) throw conflict(`No incentive is due for ${month}`);
+  const gstSource = client.gst_pct !== null ? 'client' : 'default';
+  const gst: string | null = client.gst_pct !== null ? String(client.gst_pct) : (await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct;
+  if (gst === null) throw conflict('GST policy is missing. Finance must set the GST percentage before any invoice can be created.');
+  const { tax, gross } = billTotals(got.amount, gst, 'standard', true);
+  const no = `DRAFT-${String(await nextSeq(db, actor.orgId, 'invoice_draft', 1)).padStart(6, '0')}`;
+  const detail = { basis: client.incentive_basis, amount_paise: String(client.incentive_amount_paise), min_tonnes: client.incentive_min_tonnes, tonnes: got.tonnes, trips: got.trips };
+  const inv = (await db.query(`insert into invoices (org_id, invoice_no, client_id, invoice_date, prepared_on, billing_name, billing_gstin, base_paise, tax_pct, tax_paise, gross_paise, credit_days, credit_start, created_by, gst_source, bill_format, incentive_month, incentive)
+    values ($1,$2,$3,$4,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'standard',$15,$16) returning *`, [actor.orgId, no, client.id, today, client.name, client.gstin, got.amount, gst, tax, gross, client.credit_days, client.credit_start, actor.employeeId, gstSource, month, JSON.stringify(detail)])).rows[0];
+  await ev(db, actor, 'invoice', inv.id, 'created', { detail: { incentive: month, base: got.amount.toString(), taxPct: gst }, effectiveDate: today });
+  return inv;
+}
+
 async function loadInvoice(db: Db, actor: Actor, id: string, lock = false): Promise<Row> {
   const i = (await db.query(`select * from invoices where id=$1${lock ? ' for update' : ''}`, [id])).rows[0];
   if (!i || !clientInScope(actor, i.client_id)) throw notFound('Invoice not found');
@@ -162,7 +186,7 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
   if (inv.status !== 'pending_approval') throw conflict(`This invoice is already ${INVOICE_LABEL[inv.status].toLowerCase()}`);
   if (isSelf(actor, inv.created_by)) throw forbidden('A different person must approve an invoice you prepared');
   const rows = (await db.query('select * from invoice_lrs where invoice_id=$1 and active order by created_at, id', [id])).rows;
-  if (!rows.length) throw conflict('This invoice has no active LRs');
+  if (!rows.length && !inv.incentive_month) throw conflict('This invoice has no active LRs');
   if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('GST policy is missing; the invoice cannot be approved');
   const snap: Row[] = []; let base = 0n; const problems: string[] = [];
   const clientRow = (await db.query('select name, gstin, address, vendor_code, bill_prefix, bill_start from clients where id=$1', [inv.client_id])).rows[0];
@@ -180,8 +204,12 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
     base += big(r.base_paise) + big(r.adjustments_paise);
     snap.push({ trip_id: t.id, lr_no: t.lr_no, hard_lr_ref: t.hard_lr_ref, trip_date: t.trip_date, base: String(r.base_paise), adjustments: adj.map((a) => ({ id: a.id, category: a.category, amount: String(a.client_amount_paise) })), adjustments_total: String(r.adjustments_paise), quote_hash: t.quote?.hash ?? null, bill: r.bill });
   }
+  if (inv.incentive_month) { // deliveries or the rule may have changed since it was prepared
+    const rule = (await db.query('select incentive_basis, incentive_amount_paise, incentive_min_tonnes from clients where id=$1', [inv.client_id])).rows[0];
+    base = (await monthlyIncentive(db, inv.client_id, rule, 1, inv.incentive_month))[0]?.amount ?? 0n;
+  }
   if (problems.length) throw invalid({ approval: problems.join(' | ') });
-  if (base !== big(inv.base_paise)) throw conflict('The invoice total no longer matches its LRs');
+  if (base !== big(inv.base_paise)) throw conflict(inv.incentive_month ? 'The incentive has changed since this invoice was prepared. Reject it and raise it again.' : 'The invoice total no longer matches its LRs');
   const fy = await seriesFy(db, actor.orgId, inv.invoice_date); const bs = settings.billing;
   const own = String(clientRow.bill_prefix ?? '').trim().toUpperCase(); // a client with its own series: PREFIX/0001/26-27
   if (!own && bs.invoice_prefix === null) throw conflict('Invoice numbering is not configured. Set the prefix and starting number in Billing Settings before approving.');
@@ -189,7 +217,7 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
     ? `${own}/${String(await nextSeq(db, actor.orgId, `invoice:${own}:${fy}`, clientRow.bill_start ?? 1)).padStart(4, '0')}/${fy.slice(2)}`
     : `${bs.invoice_prefix}/${fy}/${String(await nextSeq(db, actor.orgId, `invoice:${fy}`, bs.invoice_start ?? 1)).padStart(4, '0')}`;
   const r = (await db.query(`update invoices set status='approved', invoice_no=$4, fy=$5, numbered_at=now(), approved_by=$2, approved_at=now(), snapshot=$3, version=version+1, updated_at=now() where id=$1 returning *`,
-    [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap, bill_format: inv.bill_format, ...(freightBill ? { letterhead: settings.letterhead, client: { name: clientRow.name, address: clientRow.address, gstin: inv.billing_gstin, vendor_code: clientRow.vendor_code } } : {}) }), no, fy])).rows[0];
+    [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, ...(inv.incentive_month ? { incentive_month: inv.incentive_month, incentive: inv.incentive } : {}), base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap, bill_format: inv.bill_format, ...(freightBill ? { letterhead: settings.letterhead, client: { name: clientRow.name, address: clientRow.address, gstin: inv.billing_gstin, vendor_code: clientRow.vendor_code } } : {}) }), no, fy])).rows[0];
   await postLedger(db, actor, { party: 'client', partyId: inv.client_id, type: 'invoice', amount: big(inv.gross_paise), key: `inv:${id}`, invoiceId: id }); // posted once, when the invoice is issued
   await ev(db, actor, 'invoice', id, 'approved', { effectiveDate: istDate(now), detail: { invoice_no: no, fy } });
   return r;
@@ -328,16 +356,24 @@ export async function setClientGst(db: Db, actor: Actor, clientId: string, pct: 
 
 /** Receivable position of one invoice. Credit notes reduce it, debit notes add to it; bank and TDS both settle it. */
 export async function invoiceBalance(db: Db, invoiceId: string) {
-  const r = (await db.query(`select i.gross_paise::bigint gross,
+  const b = (await invoiceBalances(db, [invoiceId])).get(invoiceId);
+  if (!b) throw notFound('Invoice not found');
+  return b;
+}
+
+/** The same balance for many invoices in one query, so a list never asks once per row. */
+export async function invoiceBalances(db: Db, ids: string[]) {
+  const rows = (await db.query(`select i.id, i.gross_paise::bigint gross,
       coalesce((select sum(bank_paise) from receipt_allocations a where a.invoice_id=i.id and not a.reversed),0)::bigint bank,
       coalesce((select sum(tds_paise) from receipt_allocations a where a.invoice_id=i.id and not a.reversed),0)::bigint tds,
       coalesce((select sum(amount_paise) from notes n where n.invoice_id=i.id and n.status='approved' and n.kind='credit'),0)::bigint credits,
       coalesce((select sum(amount_paise) from notes n where n.invoice_id=i.id and n.status='approved' and n.kind='debit'),0)::bigint debits,
       coalesce((select sum(amount_paise) from balance_resolutions x where x.invoice_id=i.id and x.status='approved'),0)::bigint resolutions
-    from invoices i where i.id=$1`, [invoiceId])).rows[0];
-  if (!r) throw notFound('Invoice not found');
-  const gross = big(r.gross), bank = big(r.bank), tds = big(r.tds), credits = big(r.credits), debits = big(r.debits), resolutions = big(r.resolutions);
-  return { gross, bank, tds, credits, debits, resolutions, outstanding: gross - credits + debits - bank - tds - resolutions };
+    from invoices i where i.id = any($1)`, [ids])).rows;
+  return new Map(rows.map((r) => {
+    const gross = big(r.gross), bank = big(r.bank), tds = big(r.tds), credits = big(r.credits), debits = big(r.debits), resolutions = big(r.resolutions);
+    return [r.id as string, { gross, bank, tds, credits, debits, resolutions, outstanding: gross - credits + debits - bank - tds - resolutions }] as const;
+  }));
 }
 
 export async function listInvoices(db: Db, actor: Actor, f: { status?: string; clientId?: string; q?: string; from?: string; to?: string; window?: { asOf: string; history: boolean } } = {}) {
@@ -347,10 +383,10 @@ export async function listInvoices(db: Db, actor: Actor, f: { status?: string; c
   if (f.clientId) { p.push(f.clientId); w.push(`i.client_id = $${p.length}`); }
   if (f.from) { p.push(f.from); w.push(`i.invoice_date >= $${p.length}`); } if (f.to) { p.push(f.to); w.push(`i.invoice_date <= $${p.length}`); } // an explicit period returns the whole period
   if (f.q?.trim()) { p.push(`%${f.q.trim().toLowerCase()}%`); w.push(`(lower(i.invoice_no) like $${p.length} or lower(i.billing_name) like $${p.length})`); }
-  const rows = (await db.query(`select i.*, c.name client_name, (select count(*)::int from invoice_lrs l where l.invoice_id=i.id and l.active) lr_count from invoices i join clients c on c.id=i.client_id ${w.length ? 'where ' + w.join(' and ') : ''} order by i.created_at desc limit 200`, p)).rows;
-  const out = [];
+  const rows = (await db.query(`select i.*, c.name client_name, (select count(*)::int from invoice_lrs l where l.invoice_id=i.id and l.active) lr_count from invoices i join clients c on c.id=i.client_id ${w.length ? 'where ' + w.join(' and ') : ''} order by i.created_at desc`, p)).rows;
+  const out = []; const balances = await invoiceBalances(db, rows.map((r) => r.id));
   for (const i of rows) {
-    const balance = await invoiceBalance(db, i.id);
+    const balance = balances.get(i.id)!;
     // retention window: older resolved invoices drop out of the normal view; anything unresolved stays
     if (f.window && !f.from && !f.to && !inWindow(String(i.invoice_date).slice(0, 10), i.status === 'pending_approval' || (i.status === 'approved' && balance.outstanding > 0n), f.window.asOf, f.window.history)) continue;
     out.push({ ...i, balance });

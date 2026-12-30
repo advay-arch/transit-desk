@@ -1,6 +1,6 @@
 // Slice 4: one read-only event feed for the calendar. Every event carries its source record's link; scope is applied here, on the server.
 import type { Db } from './db';
-import { can, type Actor } from './access';
+import { can, type Actor, isLimited } from './access';
 import { tripScope } from './scope';
 import { receivables, queueRows } from './reports';
 import { listSettlements } from './settlements';
@@ -43,7 +43,7 @@ export async function calendarEvents(db: Db, actor: Actor, from: string, to: str
   if (can(actor, 'report.money')) {
     for (const r of await receivables(db, actor, asOf)) if (BigInt(r.outstanding) > 0n && inRange(r.due_date)) events.push({ date: r.due_date, kind: 'client_due', title: r.invoice_no, detail: `${r.client_name} · outstanding ${(Number(r.outstanding) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`, href: `/invoices/${r.invoice_id}` });
   }
-  if (can(actor, 'settlement.view') && !actor.assignedClientIds.length && actor.role !== 'operations_manager') {
+  if (can(actor, 'settlement.view') && !isLimited(actor)) {
     for (const s of await listSettlements(db, actor)) if (s.status === 'approved' && s.payment_status !== 'paid' && inRange(s.due_date ? String(s.due_date).slice(0, 10) : null)) events.push({ date: String(s.due_date).slice(0, 10), kind: 'vendor_due', title: s.settlement_no, detail: `${s.vendor_name}${s.hold_reason ? ' · on hold' : ''}`, href: `/settlements/${s.id}` });
   }
   return events.sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind) || a.title.localeCompare(b.title));

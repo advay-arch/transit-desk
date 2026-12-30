@@ -11,7 +11,7 @@ import { FIX } from './helpers';
 
 export const E = FIX.emp; export const V = FIX.vendor; export const D_ = (d: string, t = '05:00') => new Date(`${d}T${t}:00Z`);
 export const TODAY = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
-export const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012' };
+export const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 let n = 0;
 export async function actors(db: Db) { const a = (id: string) => loadActor(db, id); return { omar: await a(E.omar), north: await a(E.north), hari: await a(E.hari), finch: await a(E.finch), casey: await a(E.casey), asha: await a(E.asha), ines: await a(E.ines), rohan: await a(E.rohan) }; }
 export type A = Awaited<ReturnType<typeof actors>>;

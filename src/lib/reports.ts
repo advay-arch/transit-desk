@@ -3,7 +3,7 @@ import type { Db } from './db';
 import { type Actor, can, requireAbility } from './access';
 import { clientScope, tripScope } from './scope';
 import { addDays, daysBetween } from './delivery';
-import { invoiceBalance, fyOf, lrBlockers } from './invoices';
+import { invoiceBalances, fyOf, lrBlockers } from './invoices';
 
 export type QueueKey = 'delivery' | 'pod' | 'ready' | 'blocked' | 'approval' | 'submission' | 'clientdate';
 export const QUEUES: Record<QueueKey, { label: string; hint: string; basis: string; unit: 'lr' | 'invoice' }> = {
@@ -57,7 +57,7 @@ export async function queueRows(db: Db, actor: Actor, q: QueueKey, asOf: string)
   const rows = (await db.query(`select i.id, i.invoice_no, i.client_id, c.name client_name, i.base_paise::text base, i.prepared_on::text prepared,
       i.submitted_on::text sent, (select count(*)::int from invoice_lrs l where l.invoice_id=i.id and l.active) lrs from invoices i join clients c on c.id=i.client_id where ${w.join(' and ')} order by i.invoice_no`, p)).rows;
   return rows.map((x) => ({ id: x.id, kind: 'invoice' as const, ref: x.invoice_no, sub: null, client_id: x.client_id, client_name: x.client_name, route: null, age: daysBetween(q === 'clientdate' ? x.sent : x.prepared, asOf), baseDate: q === 'clientdate' ? x.sent : x.prepared, basis: q === 'clientdate' ? 'send date' : 'preparation date',
-    revenue: money ? x.base : null, lrCount: x.lrs, overdue: null, note: q === 'clientdate' ? 'No due date until the client date is entered' : null, href: `/invoices/${x.id}` }));
+    revenue: money ? x.base : null, lrCount: x.lrs, overdue: null, note: q === 'clientdate' ? 'No due date until the client date is entered' : null, href: can(actor, 'invoice.view') ? `/invoices/${x.id}` : '' })); // empty: counted for this role, not openable
 }
 
 export interface BandSummary { key: string; label: string; records: number; invoices: number; lrs: number; revenue: string | null }
@@ -86,9 +86,9 @@ export async function receivables(db: Db, actor: Actor, asOf: string, o: { dueTo
   const rows = (await db.query(`select i.*, c.name client_name,
       (select comment from collection_followups f where f.invoice_id=i.id order by f.created_at desc limit 1) last_follow_up, (select next_action from collection_followups f where f.invoice_id=i.id order by f.created_at desc limit 1) next_action
     from invoices i join clients c on c.id=i.client_id where ${w.join(' and ')} order by c.name, i.due_date nulls last, i.invoice_no`, p)).rows;
-  const out: RecRow[] = [];
+  const out: RecRow[] = []; const balances = await invoiceBalances(db, rows.map((r) => r.id));
   for (const i of rows) {
-    const b = await invoiceBalance(db, i.id); if (b.outstanding <= 0n) continue;
+    const b = balances.get(i.id)!; if (b.outstanding <= 0n) continue;
     out.push({ invoice_id: i.id, invoice_no: i.invoice_no, client_id: i.client_id, client_name: i.client_name, invoice_date: i.invoice_date, submitted_on: i.submitted_on, due_date: i.due_date, days_past_due: i.due_date ? daysBetween(i.due_date, asOf) : null,
       bucket: ageBucket(i.due_date, asOf, o.dueTodayInFirstBand, !!i.submitted_on), gross: b.gross.toString(), outstanding: b.outstanding.toString(), tds: b.tds.toString(), bank: b.bank.toString(), credits: b.credits.toString(), short_payment: b.bank + b.tds > 0n, last_follow_up: i.last_follow_up, next_action: i.next_action });
   }
@@ -137,12 +137,20 @@ export async function salesReport(db: Db, actor: Actor, month: string, asOf: str
   const byClient = (await db.query(`select c.id, c.name label, count(*)::int n from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id where t.status='issued' and t.trip_date between $1 and $2 ${wt.length ? 'and ' + wt.join(' and ') : ''} group by c.id, c.name order by c.name`, pt)).rows;
   const pv: unknown[] = [from, to]; const wv = tripScope(actor, pv);
   const byVendor = (await db.query(`select v.id, v.name label, count(*)::int n from trips t join routes r on r.id=t.route_id join vendors v on v.id=t.billing_vendor_id where t.status='issued' and t.trip_date between $1 and $2 ${wv.length ? 'and ' + wv.join(' and ') : ''} group by v.id, v.name order by v.name`, pv)).rows;
+  // April to March: each month's sales beside the same month a year earlier (whole months, except the current one which stops at `to`).
+  const trend: { month: string; sales: bigint; prior: bigint }[] = [];
+  const m0 = Number(fyStart(to).slice(0, 4)) * 12 + 3;
+  for (let i = 0; i < 12; i++) {
+    const n = m0 + i; const y = Math.floor(n / 12); const m = (n % 12) + 1; const key = `${y}-${String(m).padStart(2, '0')}`; const f = `${key}-01`; const last = `${key}-${dim(y, m)}`;
+    const t = f > asOf ? null : last > asOf ? asOf : last;
+    trend.push({ month: key, sales: t ? (await one(f, t)).sales : 0n, prior: (await one(shiftYear(f, -1), shiftYear(last, -1))).sales });
+  }
   const rec = await receivables(db, actor, asOf);
   const overdue = rec.filter((r) => r.days_past_due !== null && r.days_past_due > 0).reduce((s, r) => s + BigInt(r.outstanding), 0n);
   const showMargin = can(actor, 'report.margin');
   const gm = !showMargin ? { status: 'restricted' as const } : cur.finalisedLrs === 0 ? { status: 'pending' as const, finalisedLrs: 0, invoicedLrs: cur.invoicedLrs }
     : { status: cur.finalisedLrs === cur.invoicedLrs ? 'available' as const : 'partial' as const, finalisedLrs: cur.finalisedLrs, invoicedLrs: cur.invoicedLrs, revenue: cur.finalisedRevenue, vendorCost: cur.finalisedVendorCost, margin: cur.finalisedRevenue - cur.finalisedVendorCost, marginPct: pct(cur.finalisedRevenue - cur.finalisedVendorCost, cur.finalisedRevenue) };
-  return { month, from, to, fy: fyOf(to), cur, prior, ytd, priorYtd, growthPct: growth, grossMargin: gm, byClient, byVendor, overdueReceivables: overdue,
+  return { month, from, to, trend, fy: fyOf(to), cur, prior, ytd, priorYtd, growthPct: growth, grossMargin: gm, byClient, byVendor, overdueReceivables: overdue,
     notes: ['Sales exclude GST. Periods run April to March. The month is compared with the same elapsed days last year.', 'Gross margin includes a trip only after its vendor settlement is finalised (Phase 4). Until then it is pending, not estimated.'] };
 }
 

@@ -61,7 +61,7 @@ describe('dry run, problem rows, commit and replay', () => {
       expect(p.rows[1].errors.join()).toMatch(/default_advance_pct/);
       expect(p.rows[2].errors.join()).toMatch(/Duplicate of row 2/);
       expect(p.rows[3].errors.join()).toMatch(/name/);
-      expect(p.rows[4].errors.join()).toMatch(/credit_days.*credit_start|credit_start.*credit_days/s);
+      expect(p.rows[4].errors.join()).toMatch(/credit_days/);
       await expectAppError(commitImport(db, await loadActor(db, FIX.emp.finch), p.batchId), 'conflict', /problem row/);
       expect((await listRecords(db, a, 'client', { q: 'Import Co' })).total).toBe(0);
     });

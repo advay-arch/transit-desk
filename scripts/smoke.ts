@@ -18,7 +18,7 @@ const get = (path: string, cookie?: string, init: RequestInit = {}) => fetch(BAS
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF smoke');
 const PAGES = ['/', '/masters/client', '/masters/client/new', `/masters/client/${FIX.client.buildco}`, `/clients/${FIX.client.buildco}/rates`, '/masters/rate_line', '/masters/place', '/masters/vendor', `/masters/vendor/${FIX.vendor.roadFleet}`,
-  '/masters/driver', '/masters/truck_type', '/masters/business_type', '/masters/business_sub_type', '/masters/vehicle', `/masters/vehicle/${FIX.vehicle.v1}`, '/masters/petrol_pump', '/fuel', '/admin/work-allocation', '/imports', '/masters', '/search?q=Road', '/masters/vendor?filter=placement_pending', '/masters/vehicle?filter=docs_expiring'];
+  '/masters/driver', '/masters/truck_type', '/masters/business_type', '/masters/business_sub_type', '/masters/vehicle', `/masters/vehicle/${FIX.vehicle.v1}`, '/masters/petrol_pump', '/fuel', '/admin/work-allocation', '/imports', '/search?q=Road', '/masters/vendor?filter=placement_pending', '/masters/vehicle?filter=docs_expiring'];
 
 async function main() {
   check('health', (await get('/api/health')).status === 200);
@@ -60,11 +60,27 @@ async function main() {
     check('Operations Executive invoice export denied', (await get(`/api/reports/invoice?id=${invId}`, cookies.omar)).status === 403);
     check('anonymous report export is 401', (await get(`/api/reports/invoice?id=${invId}`)).status === 401);
   }
+  { const opens = async (path: string, cookie: string) => { const r = await get(path, cookie); const h = await r.text(); return r.status === 200 && !/Something went wrong/.test(h) ? h : (console.log(`      ${path} -> ${r.status}`), null); };
+    const bad: string[] = [];
+    for (const e of ['client', 'place', 'truck_type', 'business_type', 'business_sub_type', 'vendor', 'vehicle', 'driver', 'petrol_pump', 'rate_line']) {
+      const list = await opens(`/masters/${e}`, cookies.asha); if (!list) { bad.push(e); continue; }
+      if (!(await opens(`/masters/${e}/new`, cookies.asha))) bad.push(`${e}/new`);
+      const id = new RegExp(`/masters/${e}/([0-9a-f]{8}-[0-9a-f-]{27})`).exec(list)?.[1];
+      if (id && !(await opens(`/masters/${e}/${id}`, cookies.asha))) bad.push(`${e}/edit`);
+    }
+    check('every master list, add form and edit form opens', bad.length === 0, bad.join(', '));
+    const broken: string[] = [];
+    for (const r of ['asha', 'finch', 'ines', 'omar', 'hari']) for (const home of ['/time', '/approvals']) {
+      const h = await opens(home, cookies[r]); if (!h) { broken.push(`${r} ${home}`); continue; }
+      const links = new Set([...h.matchAll(/href="(\/[^"#]*)"/g)].map((m) => m[1].replace(/&amp;/g, '&')).filter((p) => !p.startsWith('/_next') && !p.startsWith('/api/') && !/\.(ico|svg|png|css|js)/.test(p)));
+      for (const p of links) if (!(await opens(p, cookies[r]))) broken.push(`${r}: ${p}`);
+    }
+    check('every link on Dashboard and Approvals opens for each role', broken.length === 0, broken.slice(0, 5).join(', ')); }
   const rx = await get('/api/reports/receivables', cookies.finch);
   check('Finance receivables export', rx.status === 200);
   { const cl = await (await get(`/masters/client/${FIX.client.buildco}`, cookies.ines)).text();
     check('client record carries its Rates, with Edit links', cl.includes('id="rates"') && cl.includes('R1-A') && /data-label="Origin">Delhi<\/td><td data-label="Destination">Jaipur</.test(cl));
-    check('Routes has no screen', (await (await get('/masters/route', cookies.asha)).text()).includes('could not be found') && !(await (await get('/masters', cookies.asha)).text()).includes('>Route<')); }
+    check('Routes has no screen', (await (await get('/masters/route', cookies.asha)).text()).includes('could not be found') ); }
   check('Invoicing receivables export allowed by ability', [200, 403].includes((await get('/api/reports/receivables', cookies.ines)).status));
   check('Operations Executive receivables export denied', (await get('/api/reports/receivables', cookies.omar)).status === 403);
   check('Manager sales export denied', (await get('/api/reports/sales', cookies.north)).status === 403);
@@ -76,7 +92,6 @@ async function main() {
   check('Operations Head vendor-payment export 403', (await get('/api/reports/vendorpay', cookies.hari)).status === 403);
   check('Manager vendor-payment export 403', (await get('/api/reports/vendorpay', cookies.north)).status === 403);
   check('anonymous vendor-payment export 401', (await get('/api/reports/vendorpay')).status === 401);
-  check('vendor settlement overdue feed: Finance and Admin 200, Billing and Operations Head 403, anonymous 401', (await get('/api/settlements/overdue', cookies.finch)).status === 200 && (await get('/api/settlements/overdue', cookies.asha)).status === 200 && (await get('/api/settlements/overdue', cookies.ines)).status === 403 && (await get('/api/settlements/overdue', cookies.hari)).status === 403 && (await get('/api/settlements/overdue')).status === 401);
   check('bank and Tally downloads: anonymous 401, Billing 403, unknown id 404 for Finance and Admin', (await get('/api/bank/00000000-0000-0000-0000-000000000000/download')).status === 401 && (await get('/api/bank/00000000-0000-0000-0000-000000000000/download', cookies.ines)).status === 403 && (await get('/api/bank/00000000-0000-0000-0000-000000000000/download', cookies.asha)).status === 404 && (await get('/api/tally/00000000-0000-0000-0000-000000000000/download', cookies.finch)).status === 404);
   check('overdue export: Finance, Admin, Invoicing 200; Operations Head (no export grant) and Executive 403; anonymous 401', (await get('/api/reports/overdue', cookies.finch)).status === 200 && (await get('/api/reports/overdue', cookies.asha)).status === 200 && (await get('/api/reports/overdue', cookies.ines)).status === 200 && (await get('/api/reports/overdue', cookies.hari)).status === 403 && (await get('/api/reports/overdue', cookies.omar)).status === 403 && (await get('/api/reports/overdue')).status === 401);
   check('unknown export kind refused', (await get('/api/reports/nope', cookies.finch)).status === 403);
@@ -103,7 +118,7 @@ async function main() {
   check('anonymous export is 401', (await get('/api/masters/vendor/export')).status === 401);
   const srch = await (await get('/search?q=000011110001', cookies.finch)).text();
   check('search does not match account numbers', /Nothing matches/.test(srch));
-  const dash = await (await get('/', cookies.ines)).text();
+  const dash = await (await get('/settlements', cookies.ines)).text(); // an area's pages are listed on its own pages
   check('nav shows the shipped Phase 4 pages and no disabled placeholders', !/aria-disabled="true"/.test(dash) && />Vendor F&amp;F</i.test(dash));
 
   // upload proof -> download -> unauthorised download

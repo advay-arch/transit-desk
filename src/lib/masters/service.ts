@@ -4,6 +4,7 @@ import type { Db } from '../db';
 import { type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
+import { consumeEditAuthorisation, liveAuthorisation } from '../work';
 import { MASTERS, addAbility, deleteAbility, masterDef, parseInput, type MasterDef } from './registry';
 import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
@@ -183,7 +184,9 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
 
 export async function updateRecord(db: Db, actor: Actor, entity: string, id: string, raw: Row, opts: { expectedRevision?: number; reason?: string; requestId?: string; approvedImport?: boolean } = {}): Promise<Row> {
   const def = masterDef(entity);
-  if (!opts.approvedImport) requireAbility(actor, def.writeAbility);
+  // an approved edit request stands in for the write ability for exactly one saved change
+  const unlock = opts.approvedImport ? null : await liveAuthorisation(db, actor, def.entity, id);
+  if (!opts.approvedImport && !unlock) requireAbility(actor, def.writeAbility);
   return idempotent(db, actor, opts.requestId, `${entity}.update`, async () => {
     const existing = await loadRow(db, def, id, true);
     if (!existing) throw notFound();
@@ -216,7 +219,10 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const k of Object.keys(values)) if (changed(existing[k], values[k])) changes[k] = { from: existing[k] ?? null, to: values[k] };
     if (!Object.keys(changes).length) return existing;
-    await adminGuard(db, actor, def.entity, id, Object.keys(changes));
+    const held = !isAdmin(actor) && !!(await db.query('select 1 from admin_locks where entity_type=$1 and entity_id=$2 and field = any($3) limit 1', [def.entity, id, Object.keys(changes)])).rowCount;
+    const spend = !!unlock && (!can(actor, def.writeAbility) || held);
+    if (!(held && unlock?.byAdmin)) await adminGuard(db, actor, def.entity, id, Object.keys(changes));
+    if (spend && !(await consumeEditAuthorisation(db, actor, { targetType: def.entity, targetId: id }))) throw conflict('That edit approval has already been used or has lapsed');
     const cols = Object.keys(changes);
     const params: any[] = [id, ...cols.map((c) => (typeof values[c] === 'object' && !(values[c] instanceof Date) && !Array.isArray(values[c]) && values[c] !== null ? JSON.stringify(values[c]) : values[c])), actor.employeeId];
     let row: Row;
@@ -306,7 +312,7 @@ export const WORK_FILTERS: Record<string, { entity: string; sql: string; label: 
   rate_pending: { entity: 'rate_line', sql: "approval_status = 'pending'", label: 'Rate lines awaiting approval' },
   docs_expiring: { entity: 'vehicle', sql: "least(insurance_valid_to, permit_valid_to, fitness_valid_to) <= (now() at time zone 'Asia/Kolkata')::date + 30", label: 'Vehicles with a document expired or expiring within 30 days' },
 };
-export interface ListOpts { filter?: string; q?: string; status?: 'active' | 'archived' | 'all'; limit?: number; offset?: number; clientId?: string }
+export interface ListOpts { byName?: boolean; filter?: string; q?: string; status?: 'active' | 'archived' | 'all'; limit?: number; offset?: number; clientId?: string }
 export async function listRecords(db: Db, actor: Actor, entity: string, o: ListOpts = {}): Promise<{ rows: Row[]; total: number }> {
   const def = masterDef(entity);
   requireAbility(actor, 'master.read');
@@ -324,7 +330,7 @@ export async function listRecords(db: Db, actor: Actor, entity: string, o: ListO
   const w = where.length ? `where ${where.join(' and ')}` : '';
   const total = Number((await db.query(`select count(*)::int n from ${def.table} ${w}`, p)).rows[0].n);
   const limit = Math.min(o.limit ?? 50, 200);
-  const rows = (await db.query(`select * from ${def.table} ${w} order by created_at desc, id limit ${limit} offset ${o.offset ?? 0}`, p)).rows;
+  const rows = (await db.query(`select * from ${def.table} ${w} order by ${o.byName && nameCol ? `lower(${nameCol}::text),` : ''} created_at desc, id limit ${limit} offset ${o.offset ?? 0}`, p)).rows;
   return { rows, total };
 }
 

@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createHash, createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import type { Db } from './db';
-import { type Actor, can, requireAbility } from './access';
+import { type Actor, can, requireAbility, isLimited } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { getObject } from './objectstore';
@@ -241,7 +241,7 @@ export async function retrieveLr(db: Db, actor: Actor, archiveId: string, lrNo: 
 export async function retrieveLedger(db: Db, actor: Actor, archiveId: string, party: 'client' | 'vendor', partyId: string, which: 'archive' | 'backup' = 'archive') {
   requireAbility(actor, 'archive.prepare');
   if (party === 'client') { requireAbility(actor, 'report.money'); if (actor.assignedClientIds.length && !actor.assignedClientIds.includes(partyId)) throw forbidden('This client is outside your assigned scope'); }
-  else { requireAbility(actor, 'report.vendor_payments'); if (actor.assignedClientIds.length || actor.role === 'operations_manager') throw forbidden('Vendor ledgers cover all clients; they are not available to a scoped role'); }
+  else { requireAbility(actor, 'report.vendor_payments'); if (isLimited(actor)) throw forbidden('Vendor ledgers cover all clients; they are not available to a scoped role'); }
   const { a, json } = await openArchive(db, archiveId, which); const tx = await json('transactions.json');
   const entries = (await json('ledger.json') as any[]).filter((e) => e.party_type === party && e.party_id === partyId);
   let payments: any[]; let adjustments: any[];

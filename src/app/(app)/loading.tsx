@@ -1,1 +1,2 @@
-export default function Loading() { return <div aria-busy="true" aria-label="Loading"><div className="skeleton" style={{ width: '40%' }} /><div className="skeleton" /><div className="skeleton" /><div className="skeleton" style={{ width: '70%' }} /></div>; }
+import { Icon } from '@/components/Icons';
+export default function Loading() { return <div className="loader" role="status" aria-busy="true" aria-label="Loading"><div className="road"><Icon name="truck" /></div></div>; }

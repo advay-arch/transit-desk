@@ -49,7 +49,7 @@ describe('daily trip import', () => {
   it('a good file commits as requisition DRAFTS: no LR is issued, the uploader owns them, replays and re-uploads add nothing', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
-      const rows = [GOOD('a'), GOOD('b', { vehicle_no: 'DL01FX0002', charge_loading: '500', eway_bill: '123456789012', goods_description: 'Bags', goods_gross_kg: '500', goods_net_kg: '450' })];
+      const rows = [GOOD('a'), GOOD('b', { vehicle_no: 'DL01FX0002', charge_loading: '500', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00', goods_description: 'Bags', goods_gross_kg: '500', goods_net_kg: '450' })];
       const buf = file(rows);
       const p = await previewAny(db, a.omar, { master: 'daily_trips', filename: 'day.csv', bytes: buf });
       expect(p).toMatchObject({ total: 2, valid: 2, errors: 0 });

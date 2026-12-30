@@ -44,7 +44,7 @@ export async function reviewDiesel(db: Db, actor: Actor, id: string, decision: '
 
 export async function listDiesel(db: Db, actor: Actor) {
   requireAbility(actor, 'master.read');
-  return (await db.query('select * from diesel_rates order by rate_date desc, submitted_at desc limit 200')).rows;
+  return (await db.query('select * from diesel_rates order by rate_date desc, submitted_at desc')).rows;
 }
 
 /** Trip-time lookup (Phase 2): approved same-day rate, else latest earlier approved for the same location/state; exact-date pending needs Finance approval. */

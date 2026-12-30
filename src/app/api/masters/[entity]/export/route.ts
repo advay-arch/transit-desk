@@ -19,7 +19,12 @@ export async function GET(req: Request, ctx: { params: Promise<{ entity: string 
   const u = new URL(req.url); const st = u.searchParams.get('status');
   try {
     const csv = await withActor(s, async (db, actor) => {
-      const { rows } = await listRecords(db, actor, entity, { filter: u.searchParams.get('filter') ?? undefined, q: u.searchParams.get('q') ?? undefined, status: st === 'archived' || st === 'all' ? st : 'active', limit: 200 });
+      const rows: Record<string, any>[] = []; // every matching row: listRecords returns at most 200 at a time
+      for (let total = 1; rows.length < total;) {
+        const page = await listRecords(db, actor, entity, { filter: u.searchParams.get('filter') ?? undefined, q: u.searchParams.get('q') ?? undefined, status: st === 'archived' || st === 'all' ? st : 'active', limit: 200, offset: rows.length });
+        if (!page.rows.length) break;
+        rows.push(...page.rows); total = page.total;
+      }
       const names = await refNames(db, def, rows);
       const cols = def.fields.filter((f) => f.list && !f.sensitive);
       await audit(db, actor, { entityType: def.entity, entityId: actor.employeeId, action: 'export', detail: { rows: rows.length } });

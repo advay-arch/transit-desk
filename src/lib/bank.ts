@@ -194,7 +194,7 @@ export async function cancelBankBatch(db: Db, actor: Actor, id: string, reason: 
   await audit(db, actor, { entityType: 'bank_batch', entityId: id, action: 'cancel', from: b.status, reason: reason.trim(), detail: { batch_no: b.batch_no, was_released: b.status === 'released' } });
 }
 
-/** What a batch can carry today. Shown on the Bank page so nobody expects a payment type that is not there. */
+/** What a batch can carry today. The tests hold the unsupported ones to account. */
 export const BANK_PAYMENT_TYPES = [
   { type: 'Vendor settlement, freight (net of TDS and recoveries)', supported: true, note: 'Approved settlement with no hold and an unpaid base amount.' },
   { type: 'Vendor settlement, GST leg', supported: true, note: 'Only after the vendor invoice is verified in GSTR-2B.' },

@@ -14,6 +14,14 @@ const P = {
   in: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   out: 'M12 15V3M7 8l5-5 5 5M4 20h16',
   search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l4 4',
+  bell: 'M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4',
+  sound: 'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 010 6M18.5 6.5a8 8 0 010 11',
+  mute: 'M4 9v6h4l5 4V5L8 9zM16 9l5 6M21 9l-5 6',
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  chart: 'M4 4v16h16M8 16v-5M12 16V7M16 16v-8',
+  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 100 4 2 2 0 000-4zM9 15a2 2 0 100 4 2 2 0 000-4z',
+  left: 'M15 6l-6 6 6 6',
+  right: 'M9 6l6 6-6 6',
 } as const;
 export type IconName = keyof typeof P;
 export function Icon({ name }: { name: IconName }) {

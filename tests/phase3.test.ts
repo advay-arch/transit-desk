@@ -31,7 +31,7 @@ const proof = (db: Db, who: Actor, tripId: string, n = 'pod.pdf') => saveAttachm
 const acceptHard = async (db: Db, a: A, id: string, on: string) => { await recordPod(db, a.ines, id, { reference: `POD-${id.slice(-2)}`, physical_received_date: on }, D_(on)); return reviewPod(db, a.ines, id, 'accept', '', { acceptedDate: on }, D_(on)); };
 const adjProof = (k: string) => ({ request_key: k });
 let seq = 0;
-const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012' };
+const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 /** A fresh issued BuildCo LR through the real approval path. */
 async function freshIssued(db: Db, a: A, tripDate = '2027-01-20') {
   const t = await saveRequisition(db, a.omar, { hard_lr_ref: `P3-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', extra: EXTRA });
@@ -121,7 +121,8 @@ describe('delivery and POD', () => {
   it('restricted corrections: requested by one person, decided by another; blocked once invoiced', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const lr = FIX.trip.lrB;
-      const c = await requestCorrection(db, a.ines, lr, 'delivery', { delivered_at: '2027-02-01T18:00' }, 'Driver confirmed the earlier day');
+      const c = await requestCorrection(db, a.ines, lr, 'delivery', { delivered_at: '2027-02-01T18:00' }, 'Driver confirmed the earlier day', D_('2027-02-10'));
+      await expectAppError(requestCorrection(db, a.ines, lr, 'delivery', { delivered_at: '' }, 'x', D_('2027-02-10')), 'validation'); // never a time nobody could approve
       await expectAppError(decideCorrection(db, a.ines, c.id, 'approve', '', D_('2027-02-10')), 'forbidden');
       await decideCorrection(db, a.finch, c.id, 'approve', '', D_('2027-02-10'));
       expect((await getDelivery(db, a.hari, lr)).delivery!).toMatchObject({ delivery_date: '2027-02-01', revision: 2 });
@@ -301,7 +302,7 @@ describe('queues, bands, ageing and reporting', () => {
       const ready = await queueRows(db, a.ines, 'ready', asOf); expect(ready.map((r) => r.ref).sort()).toEqual(['TD-000001', 'TD-000002']);
       expect(ready.find((r) => r.ref === 'TD-000001')!.age).toBe(12); // from the qualifying POD receipt date
       const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-10', trip_ids: [FIX.trip.lrA, FIX.trip.lrB] }, D_('2027-02-10'));
-      const appr = await queueRows(db, a.casey, 'approval', asOf); expect(appr).toHaveLength(1); expect(appr[0]).toMatchObject({ lrCount: 2, revenue: '2050000', age: 10 });
+      const appr = await queueRows(db, a.casey, 'approval', asOf); expect((await queueRows(db, a.north, 'approval', asOf)).every((r) => r.href === '')).toBe(true); expect(appr).toHaveLength(1); expect(appr[0]).toMatchObject({ lrCount: 2, revenue: '2050000', age: 10 });
       expect(summarize(appr, true).reduce((n, b) => n + b.invoices, 0)).toBe(1);
       expect((await queueRows(db, a.casey, 'ready', asOf))).toHaveLength(0); // reserved LRs leave the invoicing queue
       await approveInvoice(db, a.casey, inv.id, D_('2027-02-10'));

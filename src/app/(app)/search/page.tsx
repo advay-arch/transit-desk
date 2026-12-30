@@ -13,7 +13,8 @@ export default async function Search({ searchParams }: { searchParams: Promise<R
     return out;
   });
   return (<><h2>Search</h2>
-    {q.length < 2 ? <p className="muted">Type at least two characters of a name or number. Search covers master names only; account numbers and documents are not searchable.</p>
-      : hits.length === 0 ? <div className="card muted">Nothing matches “{q}” within your access.</div>
-        : <table><thead><tr><th>Master</th><th>Name</th></tr></thead><tbody>{hits.map((h) => <tr key={h.entity + h.id}><td>{MASTERS[h.entity].label}</td><td><Link href={`/masters/${h.entity}/${h.id}`}>{h.name}</Link></td></tr>)}</tbody></table>}</>);
+    <form className="toolbar" role="search" action="/search"><input name="q" defaultValue={q} placeholder="Client, vendor, place, driver or vehicle" aria-label="Search master records" autoFocus /><button>Search</button></form>
+    {q.length < 2 ? <p className="allclear">Type at least two characters of a name or number. Account numbers and documents are not searched.</p>
+      : hits.length === 0 ? <p className="allclear">Nothing matches “{q}” within your access.</p>
+        : <table className="stacked cardrows"><thead><tr><th>Type</th><th>Name</th></tr></thead><tbody>{hits.map((h) => <tr key={h.entity + h.id}><td data-label="Type">{MASTERS[h.entity].label}</td><td data-label="Name"><Link href={`/masters/${h.entity}/${h.id}`}>{h.name}</Link></td></tr>)}</tbody></table>}</>);
 }
