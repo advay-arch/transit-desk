@@ -51,7 +51,7 @@ export async function selectRate(db: Db, actor: Actor, q: RateQuery): Promise<Ra
   }
   if (!rows.length) {
     const any = await db.query(`select count(*)::int n from rate_lines where client_id=$1 and status='active'`, [q.clientId]);
-    return { status: 'none', rate: null, candidates: [], reason: any.rows[0].n ? `No eligible rate for trip date ${q.tripDate} at ${istDate(at)} (check applicability dates and IST activation)` : 'This client has no configured rate' };
+    return { status: 'none', rate: null, candidates: [], reason: any.rows[0].n ? `No eligible rate: no approved rate for this client covers this route on ${q.tripDate}. Add one under Rates (or check its From date and approval), then try again.` : 'This client has no configured rate' };
   }
   const top = rows[0];
   const tied = rows.filter((r) => score(r) === score(top) && r.applicable_from === top.applicable_from && +new Date(r.activation_at) === +new Date(top.activation_at));

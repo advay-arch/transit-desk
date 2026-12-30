@@ -63,9 +63,9 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
   const { trip_date = '2027-01-29', ...sel } = over;
   const v = { client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, ...sel };
   for (const [k, val] of Object.entries(v)) await omar.locator(`select[name=${k}]`).selectOption(val);
-  await omar.locator('[name=extra\\.consignee_address]').waitFor(); // client-driven fields appear after the client is chosen
+  await omar.locator('[name=extra\\.goods_invoice_number]').waitFor(); // client-driven fields appear after the client is chosen
   const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', transit_days: '2', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
-    'extra.consignee_address': '9 Synthetic Site Rd', 'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500' };
+    'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500' };
   for (const [k, val] of Object.entries(f)) await omar.locator(`[name="${k}"]`).fill(val);
   await omar.getByRole('button', { name: submit ? 'Save and submit requisition' : 'Save draft', exact: true }).click();
   await omar.waitForURL(/\/trips\/[0-9a-f-]{36}/); await omar.locator('main h2').first().waitFor();
@@ -139,12 +139,13 @@ journey('Work queue: every total opens the list it counts (same scope, count, fi
     for (const r of rows) {
       await p.locator('details.later').evaluateAll((els) => els.forEach((el) => ((el as HTMLDetailsElement).open = true))); // collapsed again after Back
       await p.locator(`main a[href="${r.href}"]`).first().click();
-      await p.waitForURL((u) => u.pathname + u.search === r.href); await p.locator('main h2').first().waitFor();
+      await p.waitForURL((u) => u.pathname + u.search + u.hash === r.href); await p.locator('main h2').first().waitFor();
       const t = await body(p); let m: RegExpMatchArray | null = null;
       if (r.href.startsWith('/trips?')) { m = t.match(/(\d+) trip\(s\)/); const q = new URL(BASE + r.href).searchParams; if (q.get('status')) assert(await p.locator('select[name=status]').inputValue() === q.get('status'), `${code}/${r.label}: status filter not applied`); if (q.get('mine')) assert(await p.locator('input[name=mine]').isChecked(), `${code}/${r.label}: Mine not applied`); }
       else if (r.href.startsWith('/advances?status=')) m = t.match(/Advances \((\d+)\)/);
       else if (r.href.startsWith('/advances?sheet=')) m = t.match(/Date-wise sheets[^(]*\((\d+)\)/);
       else if (r.href.startsWith('/masters/')) m = t.match(/(\d+) record\(s\)/);
+      else if (r.href.startsWith('/approvals?queue=')) assert(await p.locator('main table tbody tr').count() === r.n, `${code}/${r.label}: the queue page does not list ${r.n} rows`);
       if (m) assert(Number(m[1]) === r.n, `${code}/${r.label}: Work says ${r.n}, ${r.href} shows ${m[1]}`);
       assert(!/Not permitted/.test(t), `${code}/${r.label}: destination refused`);
       if (r.n === 0 && r.href.startsWith('/trips?')) assert(/No trips match/.test(t), `${code}/${r.label}: empty total must show the empty state`);
@@ -848,10 +849,8 @@ journey('Already-settled LR opens its own settlement; a role without settlement 
 journey('Rates: sub types sit on their business type, a new client starts with every trip field required, one rate form saves several origin and destination rows', async () => {
   const asha = await as('asha'); const tag = String(Date.now() % 100000);
   const one = async (sql: string, params: unknown[]) => withOrg(FIX.orgA, async (db) => (await db.query(sql, params)).rows);
-  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Journey Cement ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
-  await asha.getByRole('link', { name: 'Add sub type' }).click(); await asha.waitForURL(/business_sub_type\/new/);
-  await asha.locator('[name=name]').fill(`Bags ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
-  await asha.getByRole('link', { name: `Bags ${tag}` }).waitFor();
+  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Journey Cement ${tag}`); await asha.locator('[name=sub_type]').fill(`Bags ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
+  await asha.getByText('Saved.').waitFor(); assert(await asha.locator('[name=sub_type]').inputValue() === `Bags ${tag}`, 'the sub type was not saved with its business type');
   await go(asha, '/masters/business_sub_type'); assert(new URL(asha.url()).pathname === '/masters/business_type', 'there is still a separate sub type tab');
   await go(asha, '/masters/client/new');
   const boxes = asha.locator('input[type=checkbox][name^="mandatory_fields."]');
@@ -860,7 +859,7 @@ journey('Rates: sub types sit on their business type, a new client starts with e
   assert(await asha.locator('[name=transit_days], [name=pod_days], [name=approval_region]').count() === 0, 'the Delivery and approval fields are still on the rate form');
   await asha.locator('[name=client_id]').selectOption(FIX.client.buildco);
   assert(await asha.locator('[name=business_sub_type] option').count() === 1, 'sub types are offered before a business type is chosen');
-  await asha.locator('[name=business_type]').selectOption(`Journey Cement ${tag}`); await asha.locator('[name=business_sub_type]').selectOption(`Bags ${tag}`);
+  await asha.locator('[name=business_type]').selectOption(`Journey Cement ${tag}`); assert(await asha.locator('[name=business_sub_type]').inputValue() === `Bags ${tag}`, 'choosing the type did not fill its sub type');
   await asha.locator('[name=business_model]').selectOption('fixed_term'); await asha.locator('[name=billing_basis]').selectOption('per_trip');
   await asha.locator('[name=applicable_from]').fill('2027-01-01'); await asha.locator('[name=activation_at]').fill('2027-01-01T00:00'); await asha.locator('[name=vendor_payable_paise]').fill('40');
   const lane = async (i: number, from: string, to: string, price: string) => {
@@ -932,11 +931,11 @@ journey('Access Control Levels: one grid, people across and permissions down, no
   assert(!(await sees()), 'Invoicing saw Bank Payment before it was granted');
   const setBoth = async (want: boolean) => {
     await go(asha, '/admin/access-control');
-    for (const name of ['Ines', 'Omar']) { const b = sw('View, Bank payment batches', name); if ((await b.getAttribute('aria-pressed')) !== String(want)) await b.click(); }
-    for (const name of ['Ines', 'Omar']) assert(await sw('View, Bank payment batches', name).getAttribute('aria-pressed') === String(want), `${name}'s switch did not change`);
+    for (const name of ['Ines', 'Omar']) { const b = sw('See bank batches and Tally exports', name); if ((await b.getAttribute('aria-pressed')) !== String(want)) await b.click(); }
+    for (const name of ['Ines', 'Omar']) assert(await sw('See bank batches and Tally exports', name).getAttribute('aria-pressed') === String(want), `${name}'s switch did not change`);
     await asha.getByRole('button', { name: 'Save changes' }).click(); await asha.locator('.acl-save .ok-inline').waitFor();
     await go(asha, '/admin/access-control');
-    for (const name of ['Ines', 'Omar']) assert(await sw('View, Bank payment batches', name).getAttribute('aria-pressed') === String(want), `${name}'s saved switch is not there after reload`);
+    for (const name of ['Ines', 'Omar']) assert(await sw('See bank batches and Tally exports', name).getAttribute('aria-pressed') === String(want), `${name}'s saved switch is not there after reload`);
   };
   try {
     await setBoth(true); assert(await sees(), 'the granted permission did not reach the person\u2019s menu');
@@ -947,9 +946,9 @@ journey('Access Control Levels: one grid, people across and permissions down, no
 
   // a row button sets the permission for everyone shown, and Discard puts it back
   await go(asha, '/admin/access-control');
-  await asha.getByRole('button', { name: /^Allow View, Bank payment batches, for everyone shown/ }).click();
-  const total = await asha.locator('button.acl-sw[title^="View, Bank payment batches"][aria-pressed=true]').count();
-  assert(total === await asha.locator('button.acl-sw[title^="View, Bank payment batches"]').count(), 'the row button did not switch everyone on');
+  await asha.getByRole('button', { name: /^Allow “See bank batches and Tally exports” for everyone shown/ }).click();
+  const total = await asha.locator('button.acl-sw[title^="See bank batches and Tally exports"][aria-pressed=true]').count();
+  assert(total === await asha.locator('button.acl-sw[title^="See bank batches and Tally exports"]').count(), 'the row button did not switch everyone on');
   await asha.getByRole('button', { name: 'Discard' }).click();
   assert(/No unsaved changes/.test(await asha.locator('.acl-save').innerText()), 'Discard did not clear the changes');
 

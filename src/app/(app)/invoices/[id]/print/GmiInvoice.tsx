@@ -1,31 +1,38 @@
-import { gmiCells, gmiColumns, GMI_SUBJECT, type GmiDoc } from '@/lib/gmi';
-import { formatInr } from '@/lib/money';
+import { gmiSheet, type Cell, type GmiDoc } from '@/lib/gmi';
+import { GMI_LOGO, GMI_STAMP } from '@/lib/gmi-logo';
 
-/** The printed General Mills invoice, in the order of the client's sheet. Landscape A4. */
+const inr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const PT = 1.05; // sheet points to screen pixels once the sheet is scaled to A4 landscape
+
+/** The printed General Mills invoice: the client's sheet, cell for cell. */
 export function GmiInvoice({ b }: { b: GmiDoc }) {
-  const h = b.letterhead, t = b.totals, half = b.pct / 2;
-  const tax: [string, bigint][] = [[`CGST @${half}%`, t.cgst], [`SGST @${half}%`, t.sgst], [`IGST @${b.pct}%`, t.igst]];
-  const cols = gmiColumns(b);
-  return (<div className="print-sheet freight-bill">
-    <style>{'@page { size: A4 landscape; margin: 8mm; } .freight-bill { font-size: 10px; color: #000; background: #fff; } .freight-bill table { border-collapse: collapse; width: 100%; } .freight-bill table.lines th, .freight-bill table.lines td { border: 1px solid #000; padding: 3px 4px; } .gmi-head { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; } .gmi-head img { width: 190px; height: auto; } .gmi-head div { text-align: right; white-space: pre-line; } .gmi-meta { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin: 12px 0; } .gmi-meta dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 10px; margin: 0; } .gmi-meta dd { margin: 0; }'}</style>
-    <div className="gmi-head"><img src="/lr-logo.png" alt={h.company_name} />
-      <div><strong>{h.company_name.toUpperCase()}</strong>{`\n${h.address ?? ''}\n${[h.phone && `Mob No: ${h.phone}`, h.email && `e-mail - ${h.email}`].filter(Boolean).join('. ')}`}</div></div>
-    <div className="gmi-meta">
-      <dl><dt>Invoice No</dt><dd>: {b.invoiceNo}</dd><dt>Invoice Date</dt><dd>: {b.date}</dd><dt>E-Way Bill No</dt><dd>: {b.eway}</dd><dt>GSTN No</dt><dd>: {h.gstin}</dd><dt>SAC Code</dt><dd>: {h.sac}</dd><dt>Place of Supply</dt><dd>: {b.place} &nbsp; Code: {b.placeCode}</dd></dl>
-      <div><strong>Bill To:</strong><br />{b.client.name}<br />{(b.client.address ?? '').split('\n').map((x, n) => <span key={n}>{x}<br /></span>)}GSTN No: {b.client.gstin}<br />Site Code: {b.client.site_code || '-'}</div>
-    </div>
-    <p><strong>Particulars &amp; Description</strong> : {GMI_SUBJECT}</p>
-    <table className="lines" data-nopage><thead><tr>{cols.map((c) => <th key={c}>{c}</th>)}</tr></thead><tbody>
-      {b.lines.map((l) => <tr key={l.lr_no}>{gmiCells(b, l).map((v, n) => <td key={n} style={{ textAlign: typeof v === 'bigint' ? 'right' : undefined }}>{typeof v === 'bigint' ? formatInr(v) : v}</td>)}</tr>)}
-      <tr><td colSpan={cols.length - 1} /><td style={{ textAlign: 'right' }}><strong>{formatInr(t.base)}</strong></td></tr>
-      {tax.map(([k, v]) => <tr key={k}><td colSpan={cols.length - 1} style={{ textAlign: 'right' }}>{k} :</td><td style={{ textAlign: 'right' }}>{v ? formatInr(v) : '-'}</td></tr>)}
-      <tr><td colSpan={cols.length - 1} style={{ textAlign: 'right' }}><strong>Total Amount :</strong></td><td style={{ textAlign: 'right' }}><strong>{formatInr(t.gross)}</strong></td></tr>
+  const s = gmiSheet(b); const n = s.widths.length; const total = s.widths.reduce((a, w) => a + w, 0);
+  const at = new Map(s.cells.map((c) => [`${c.row}.${c.col}`, c]));
+  const signRow = s.cells.find((c) => c.value === `For ${b.letterhead.company_name.toUpperCase()}`)!.row;
+  const covered = new Set(s.cells.flatMap((c) => Array.from({ length: (c.rows ?? 1) * (c.cols ?? 1) }, (_, i) => `${c.row + Math.floor(i / (c.cols ?? 1))}.${c.col + (i % (c.cols ?? 1))}`).slice(1)));
+  const border = (row: number, col: number, c?: Cell) => {
+    if (c?.grid) return { border: '1px solid #000' };
+    const rows = c?.rows ?? 1; const span = c?.cols ?? 1;
+    return {
+      borderTop: s.heavy.includes(row) ? '2px solid #000' : s.thin.includes(row) ? '1px solid #000' : undefined,
+      borderBottom: row + rows - 1 === s.last ? '2px solid #000' : undefined,
+      borderLeft: col === 0 && row >= s.heavy[0] ? '2px solid #000' : undefined,
+      borderRight: col + span === n && row >= s.heavy[0] ? '2px solid #000' : undefined,
+    };
+  };
+  return (<div className="print-sheet gmi-sheet">
+    <style>{'@page { size: A4 landscape; margin: 8mm; } .gmi-sheet { color: #000; background: #fff; overflow-x: auto; } .gmi-sheet table { border-collapse: collapse; table-layout: fixed; width: 100%; min-width: 1000px; font-family: Calibri, Carlito, Arial, sans-serif; line-height: 1.2; } .gmi-sheet td { padding: 0 3px; white-space: pre-wrap; vertical-align: middle; overflow-wrap: anywhere; border: 0; } .gmi-sheet img { position: absolute; top: 2px; left: 6px; width: 140px; } .gmi-sheet img.gmi-sign { top: 0; left: 40%; width: 110px; } @media print { .gmi-sheet table { min-width: 0; } }'}</style>
+    <table data-nopage><colgroup>{s.widths.map((w, i) => <col key={i} style={{ width: `${(w / total) * 100}%` }} />)}</colgroup><tbody>
+      {Array.from({ length: s.last }, (_, r) => r + 1).map((row) => <tr key={row} style={{ height: (s.heights[row] ?? 15) * PT }}>
+        {s.widths.map((_, col) => {
+          if (covered.has(`${row}.${col}`)) return null;
+          const c = at.get(`${row}.${col}`);
+          return <td key={col} colSpan={c?.cols} rowSpan={c?.rows} style={{ ...border(row, col, c), fontWeight: c?.bold ? 700 : 400, fontSize: c?.grid && row === 17 ? 10 : (c?.size ?? 11) * PT, overflowWrap: c?.grid && row === 17 ? 'normal' : undefined, textAlign: c?.align, position: (row === 2 && col === 0) || (row === signRow + 1 && col === 11) ? 'relative' : undefined }}>
+            {row === 2 && col === 0 ? <img src={GMI_LOGO} alt={b.letterhead.company_name} /> : null}
+            {b.approved && row === signRow + 1 && col === 11 ? <img className="gmi-sign" src={GMI_STAMP} alt="Company stamp and authorised signature" /> : null}
+            {c ? (c.money && typeof c.value === 'number' ? inr.format(c.value) : c.value) : null}</td>;
+        })}
+      </tr>)}
     </tbody></table>
-    <p><strong>Amount (in words)</strong> : {b.words}</p>
-    <div className="gmi-head">
-      <dl className="gmi-bank" style={{ display: 'grid', gridTemplateColumns: 'max-content 1fr', gap: '2px 10px' }}>{[['A/C NAME', h.bank_account_name], ['BANK', h.bank_name], ['ACCOUNT NO', h.bank_account_no], ['IFSC CODE', h.bank_ifsc], ['BRANCH', h.bank_branch], ['PAN NO', h.pan]].map(([k, v]) => <span key={k} style={{ display: 'contents' }}><dt><strong>{k}</strong></dt><dd style={{ margin: 0 }}>: {v}</dd></span>)}</dl>
-      <div><strong>For {h.company_name.toUpperCase()}</strong><br /><br /><br /><br />Authorised Signatory</div>
-    </div>
-    <p><strong>T&amp;C:</strong><br />{(h.terms ?? '').split('\n').map((x, n) => <span key={n}>{x}<br /></span>)}</p>
   </div>);
 }

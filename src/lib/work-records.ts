@@ -14,7 +14,7 @@ export async function workRecords(db: Db, actor: Actor) {
   return {
     vehicle: await master('vehicle', 'number'), driver: await master('driver', 'name'), vendor: await master('vendor', 'name'),
     client: await master('client', 'name', cw.join(' and '), cp),
-    trip: await list('trip', (id) => `/trips/${id}`, `select t.id, coalesce(t.lr_no, 'Draft ' || t.hard_lr_ref) || ' · ' || c.name label from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id where ${tw.join(' and ')} order by t.created_at desc limit 300`, tp),
+    trip: await list('trip', (id) => `/trips/${id}`, `select t.id, coalesce(t.lr_no, 'Draft ' || coalesce(t.hard_lr_ref, to_char(t.trip_date, 'DD Mon'))) || ' · ' || c.name label from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id where ${tw.join(' and ')} order by t.created_at desc limit 300`, tp),
     invoice: can(actor, 'invoice.view') ? await list('invoice', (id) => `/invoices/${id}`, `select i.id, i.invoice_no || ' · ' || c.name label from invoices i join clients c on c.id=i.client_id where ${iw.join(' and ')} order by i.created_at desc limit 300`, ip) : [],
   };
 }

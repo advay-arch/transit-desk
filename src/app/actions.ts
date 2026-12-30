@@ -10,8 +10,9 @@ import { getNeonAuth, isNeonAuthEnabled } from '@/lib/neon-auth';
 import { setReportingManager } from '@/lib/trips';
 import { mailConfig, mailMode, sendCode, showCodeOnScreen } from '@/lib/mailer';
 import { run, toState, type FormState } from '@/lib/server';
-import { MASTERS, masterDef } from '@/lib/masters/registry';
-import { titledColumns } from '@/lib/imports';
+import { MASTERS, masterDef, type MasterDef } from '@/lib/masters/registry';
+import { saveAttachment } from '@/lib/files';
+import { rejectImport, titledColumns } from '@/lib/imports';
 import { formToRaw } from '@/lib/form';
 import { createRecord, deleteRecord, loadStandardList, setArchived, updateRecord } from '@/lib/masters/service';
 import { saveBank, setKyc, setPlacement } from '@/lib/masters/vendor';
@@ -24,7 +25,7 @@ import { cancelScheduledAccess, createEmployee, updateEmployee, deleteEmployee }
 import { saveSettings, type SettingGroup } from '@/lib/workflow';
 import { reviewDiesel, submitDiesel } from '@/lib/fuel';
 import { correctTrip } from '@/lib/trips';
-import { allocateWork, decideEdit, requestEdit } from '@/lib/work';
+import { allocateWork, closeAllocation, decideEdit, requestEdit } from '@/lib/work';
 import { commitAny, previewAny } from '@/lib/history-import';
 
 
@@ -63,13 +64,38 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
       const raw = formToRaw(def, fd);
       const lanes = !id && entity === 'rate_line' ? lanesOf(fd) : [];
       if (lanes.length) return createLanes(db, actor, raw, lanes, requestId, String(fd.get('supersedes') ?? '') || undefined);
-      if (id) return updateRecord(db, actor, entity, id, raw, { expectedRevision: Number(fd.get('expected_revision')) || undefined, reason: String(fd.get('reason') ?? '') || undefined, requestId });
-      return createRecord(db, actor, entity, raw, { requestId, supersedes: String(fd.get('supersedes') ?? '') || undefined });
+      const row = id ? await updateRecord(db, actor, entity, id, raw, { expectedRevision: Number(fd.get('expected_revision')) || undefined, reason: String(fd.get('reason') ?? '') || undefined, requestId })
+        : await createRecord(db, actor, entity, raw, { requestId, supersedes: String(fd.get('supersedes') ?? '') || undefined });
+      if (!(row as { replayed?: boolean }).replayed) {
+        await saveFormFiles(db, actor, def, String(row.id), fd);
+        if (entity === 'business_type' && fd.has('sub_type')) await setSubType(db, actor, String(row.id), String(fd.get('sub_type') ?? '').trim(), requestId);
+      }
+      return row;
     });
     revalidatePath(`/masters/${entity}`);
     target = entity === 'business_sub_type' ? `/masters/business_type/${row.business_type_id}?saved=1` : entity === 'rate_line' && (row as { rows?: number }).rows! > 1 ? `/masters/client/${row.client_id}?saved=1#rates` : entity === 'client' && fd.get('then') === 'rates' ? `/clients/${row.id}/rates?new=1` : `/masters/${entity}/${row.id}?saved=1`;
-  } catch (e) { return toState(e, { ...formToRaw(def, fd), ...(entity === 'rate_line' ? { lanes: lanesOf(fd) } : {}) }); } // echo input so a validation error never wipes what the user typed
+  } catch (e) { return toState(e, { ...formToRaw(def, fd), sub_type: String(fd.get('sub_type') ?? ''), ...(entity === 'rate_line' ? { lanes: lanesOf(fd) } : {}) }); } // echo input so a validation error never wipes what the user typed
   redirect(target);
+}
+
+/** A business type has one sub type, typed on its own form: add it, rename it, or block it when the box is emptied. */
+async function setSubType(db: Db, actor: Actor, typeId: string, name: string, requestId?: string) {
+  const have = (await db.query(`select id, name from business_sub_types where business_type_id=$1 and status='active' order by created_at limit 1`, [typeId])).rows[0];
+  try {
+    if (have && !name) await setArchived(db, actor, 'business_sub_type', have.id, true, 'Removed on the business type');
+    else if (have && have.name !== name) await updateRecord(db, actor, 'business_sub_type', have.id, { business_type_id: typeId, name }, {});
+    else if (!have && name) await createRecord(db, actor, 'business_sub_type', { business_type_id: typeId, name }, { requestId: requestId && `${requestId}-sub` });
+  } catch (e) { if (!(e instanceof AppError)) throw e; throw invalid({ sub_type: Object.values(e.fields)[0] ?? e.message }, 'The sub type could not be saved, so nothing was saved.'); }
+}
+
+/** Documents chosen beside a field are saved with the record: a refused file saves neither. */
+async function saveFormFiles(db: Db, actor: Actor, def: MasterDef, ownerId: string, fd: FormData) {
+  for (const { attach } of def.fields) {
+    const file = attach && fd.get(`file.${attach.kind}`);
+    if (!attach || !(file instanceof File) || !file.size) continue;
+    try { await saveAttachment(db, actor, { ownerType: def.entity, ownerId, kind: attach.kind, filename: file.name, bytes: Buffer.from(await file.arrayBuffer()) }); }
+    catch (e) { if (!(e instanceof AppError)) throw e; throw invalid({ [`file.${attach.kind}`]: `${attach.label}: ${Object.values(e.fields)[0] ?? e.message}` }, `${attach.label} could not be saved, so nothing was saved.`); }
+  }
 }
 
 /** The repeated origin / destination / price rows of a new rate line, in screen order. */
@@ -106,13 +132,18 @@ export async function archiveAction(entity: string, id: string, archive: boolean
   try { await run((db, a) => setArchived(db, a, entity, id, archive, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/${entity}`); return { ok: true, message: archive ? 'Blocked' : 'Unblocked' }; }
   catch (e) { return toState(e); }
 }
+// Both redirect so the confirmation survives the form disappearing once the vendor leaves the queue.
 export async function placementAction(vendorId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => setPlacement(db, a, vendorId, String(fd.get('status')) as any, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/vendor/${vendorId}`); return { ok: true, message: 'Placement updated' }; }
+  const status = String(fd.get('status'));
+  try { await run((db, a) => setPlacement(db, a, vendorId, status as any, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/vendor/${vendorId}`); }
   catch (e) { return toState(e); }
+  redirect(`/masters/vendor/${vendorId}?done=${status}#top`); // #top: show the confirmation even if the button was far down
 }
 export async function kycAction(vendorId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => setKyc(db, a, vendorId, String(fd.get('status')) as any, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/vendor/${vendorId}`); return { ok: true, message: 'KYC updated' }; }
+  const status = String(fd.get('status'));
+  try { await run((db, a) => setKyc(db, a, vendorId, status as any, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/vendor/${vendorId}`); }
   catch (e) { return toState(e); }
+  redirect(`/masters/vendor/${vendorId}?done=kyc_${status}#top`);
 }
 export async function pumpDiscountAction(pumpId: string, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => addPumpDiscount(db, a, pumpId, { effective_from: String(fd.get('effective_from') ?? ''), discount: String(fd.get('discount') ?? ''), reason: String(fd.get('reason') ?? '') })); revalidatePath(`/masters/petrol_pump/${pumpId}`); return { ok: true, message: 'Dated discount added' }; }
@@ -179,6 +210,14 @@ export async function allocateAction(_p: FormState, fd: FormData): Promise<FormS
 }
 export async function correctTripAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => correctTrip(db, a, id, { driver_id: String(fd.get('driver_id') ?? ''), consignee: String(fd.get('consignee') ?? ''), hard_lr_ref: String(fd.get('hard_lr_ref') ?? '') })); revalidatePath(`/trips/${id}`); return { ok: true, message: 'Saved. The approval is now used up.' }; }
+  catch (e) { return toState(e); }
+}
+export async function closeTaskAction(id: string, to: 'done' | 'cancelled', _p: FormState): Promise<FormState> {
+  try { await run((db, a) => closeAllocation(db, a, id, to)); revalidatePath('/admin/work-allocation'); return { ok: true, message: to === 'done' ? 'Marked done' : 'Cancelled' }; }
+  catch (e) { return toState(e); }
+}
+export async function importReject(batchId: string, _p: FormState, fd: FormData): Promise<FormState> {
+  try { await run((db, a) => rejectImport(db, a, batchId, String(fd.get('reason') ?? ''))); revalidatePath('/imports', 'layout'); return { ok: true, message: 'Rejected. Nothing was written.' }; }
   catch (e) { return toState(e); }
 }
 export async function editRequestAction(_p: FormState, fd: FormData): Promise<FormState> {

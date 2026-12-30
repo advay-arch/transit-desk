@@ -5,8 +5,9 @@ import { createRecord } from '../src/lib/masters/service';
 import { saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, confirmZeroAdvance } from '../src/lib/trips';
 import { recordDelivery, recordPod, reviewPod } from '../src/lib/delivery';
 import { createInvoice, approveInvoice, updateBill, getInvoice } from '../src/lib/invoices';
+import { fillGmiBlanks } from '../src/lib/invoices';
 import { gmiDoc, gmiWorkbook, gmiWords } from '../src/lib/gmi';
-import { billTotals } from '../src/lib/bill';
+import { billTotals, gmiBlanks } from '../src/lib/bill';
 import { isNonCement } from '../src/lib/business';
 import { saveSettings } from '../src/lib/workflow';
 import type { Db } from '../src/lib/db';
@@ -62,7 +63,7 @@ describe('General Mills invoice', () => {
   it('adds CGST and SGST to the paisa and writes the amount as the client does', () => {
     const t = billTotals(41789800n, '18', 'gmi');
     expect([t.cgst, t.sgst, t.gross]).toEqual([3761082n, 3761082n, 49311964n]);
-    expect(gmiWords(t.gross)).toBe('Rupees Four Lac Ninety Three Thousand One Hundred Nineteen And Sixty Four Paise Only.');
+    expect(gmiWords(t.gross)).toBe('Rupees Four Lac Ninety Three Thousand One Hundred And Nineteen Rupees And Sixty Four Paise Only.');
   });
   it('fills the sheet from the trip, waits for bank details and exports it', async () => {
     await inOrg(FIX.orgA, async (db) => {
@@ -84,7 +85,19 @@ describe('General Mills invoice', () => {
       await updateBill(db, a.ines, inv.id, { [line.id]: { arriving_date: day(1), goods: 'Chocolate' } });
       await saveSettings(db, a.asha, 'letterhead', { company_name: 'Synthetic Carriers', address: '1 Test Street', gstin: '27AAFHV3053B1ZD', sac: '996519' });
       await expectAppError(approveInvoice(db, a.casey, inv.id, D_(day(3))), 'conflict'); // no bank details yet
-      await saveSettings(db, a.asha, 'letterhead', { company_name: 'Synthetic Carriers', address: '1 Test Street', gstin: '27AAFHV3053B1ZD', sac: '996519', bank_account_name: 'Synthetic Carriers', bank_name: 'Test Bank', bank_account_no: '000111222333', bank_ifsc: 'TEST0000001', bank_branch: 'Test Road' });
+      await saveSettings(db, a.asha, 'letterhead', { company_name: 'Synthetic Carriers', address: '1 Test Street', gstin: '27AAFHV3053B1ZD', pan: 'AAFHV3053B', sac: '996519', bank_account_name: 'Synthetic Carriers', bank_name: 'Test Bank', bank_account_no: '000111222333', bank_ifsc: 'TEST0000001', bank_branch: 'Test Road' });
+      await db.query(`update workflow_setting_revisions set effective_from = now() - interval '1 minute' where setting_group='letterhead'`);
+      await expectAppError(approveInvoice(db, a.casey, inv.id, D_(day(3))), 'conflict'); // boxes on the sheet are still empty
+      await db.query(`update clients set site_code=null where id=$1`, [FIX.client.buildco]);
+      const blanksNow = async () => { const d = await gmiDoc(db, await getInvoice(db, a.asha, inv.id)); return gmiBlanks(d.letterhead, d.client, d.lines.map((l) => ({ id: l.id, lr_no: l.lr_no, bill: l }))); };
+      const missing = await blanksNow();
+      expect(missing.map((x) => x.name)).toContain('client.site_code');
+      await expectAppError(fillGmiBlanks(db, a.casey, inv.id, { 'company.phone': '9000000000' }), 'forbidden'); // company details are the Administrator's
+      const sample: Record<string, string> = { 'company.phone': '9000000000', 'company.email': 'bills@example.test', 'client.gstin': '07AAAAB0001C1Z5', 'client.address': '2 Test Road', 'client.site_code': 'SITE-9' };
+      await fillGmiBlanks(db, a.asha, inv.id, Object.fromEntries(missing.map((x) => [x.name, sample[x.name] ?? (x.date ? day(1) : '1')])));
+      expect(await blanksNow()).toEqual([]);
+      await updateBill(db, a.ines, inv.id, { [line.id]: { party_invoice_no: '' } }); // may not apply: prints a dash and does not block approval
+      expect(await blanksNow()).toEqual([{ name: `line.${line.id}.party_invoice_no`, label: expect.any(String), optional: true }]);
       await db.query(`update workflow_setting_revisions set effective_from = now() - interval '1 minute' where setting_group='letterhead'`);
       await approveInvoice(db, a.casey, inv.id, D_(day(3)));
       const doc = await gmiDoc(db, await getInvoice(db, a.casey, inv.id));

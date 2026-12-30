@@ -12,31 +12,26 @@ export function effectiveBillingVendorId(v: { primary_vendor_id: string; allocat
   return v.allocated_by_other && v.allocating_vendor_id ? v.allocating_vendor_id : v.primary_vendor_id;
 }
 
-export async function checkVendor(db: Db, vendorId: string, at: Date = new Date(), asBilling = true): Promise<Issue[]> {
+/** GST is not a trip matter (owner decision): it is checked when the vendor is settled, so a vendor without it can still be placed. */
+export async function checkVendor(db: Db, vendorId: string): Promise<Issue[]> {
   const v = (await db.query('select * from vendors where id=$1', [vendorId])).rows[0];
-  if (!v) return [{ code: 'vendor_missing', message: 'Vendor not found' }];
+  if (!v) return [{ code: 'vendor_missing', message: 'This vehicle\u2019s vendor no longer exists. Choose another vehicle' }];
   const out: Issue[] = [];
-  if (v.status === 'archived') out.push({ code: 'vendor_archived', message: `${v.name} is archived` });
-  if (v.placement_status !== 'approved') out.push({ code: `vendor_${v.placement_status}`, message: `${v.name} placement is ${v.placement_status}` });
-  if (asBilling) {
-    if (!v.gst_registered || !v.gstin) out.push({ code: 'vendor_not_gst_registered', message: `${v.name} must be GST registered with a GSTIN to be the billing vendor` });
-    else if (!v.gst_billing) out.push({ code: 'vendor_gst_billing_off', message: `${v.name} is not set to issue GST bills` });
-    else if (v.gst_effective_from && new Date(v.gst_effective_from) > at) out.push({ code: 'vendor_gst_not_effective', message: `${v.name} GST details apply only from ${new Date(v.gst_effective_from).toISOString()}` });
-  }
+  if (v.status === 'archived') out.push({ code: 'vendor_archived', message: `${v.name} is blocked. Unblock them under Vendors, or choose another vehicle` });
+  if (v.placement_status !== 'approved') out.push({ code: `vendor_${v.placement_status}`, message: `${v.name} is not approved for trips yet. An Operations Head, Finance Head or the Administrator approves them on the vendor\u2019s page (Vendors \u2192 ${v.name})` });
   return out;
 }
 
-/** Document validity is inclusive: a document valid through 31 Jan is valid on 31 Jan and expired on 1 Feb. */
-export async function checkVehicle(db: Db, vehicleId: string, tripDate: string, at: Date = new Date()): Promise<{ issues: Issue[]; billingVendorId: string | null }> {
+export async function checkVehicle(db: Db, vehicleId: string, tripDate: string): Promise<{ issues: Issue[]; billingVendorId: string | null }> {
   const v = (await db.query('select * from vehicles where id=$1', [vehicleId])).rows[0];
   if (!v) return { issues: [{ code: 'vehicle_missing', message: 'Vehicle not found' }], billingVendorId: null };
   const issues: Issue[] = [];
-  if (v.status === 'archived') issues.push({ code: 'vehicle_archived', message: `${v.number} is archived` });
+  if (v.status === 'archived') issues.push({ code: 'vehicle_archived', message: `${v.number} is blocked. Choose another vehicle` });
   for (const [col, label] of [['insurance_valid_to', 'Insurance'], ['permit_valid_to', 'Permit'], ['fitness_valid_to', 'Fitness']] as const)
-    if (v[col] < tripDate) issues.push({ code: `${col.split('_')[0]}_expired`, message: `${label} expired on ${v[col]} (trip date ${tripDate})` });
+    if (v[col] < tripDate) issues.push({ code: `${col.split('_')[0]}_expired`, message: `${v.number}: ${label.toLowerCase()} expired on ${v[col]}, before the trip date ${tripDate}. Enter the renewed date under Vehicles, or choose another vehicle` });
   const billing = effectiveBillingVendorId(v);
-  issues.push(...(await checkVendor(db, billing, at, true)));
-  if (billing !== v.primary_vendor_id) issues.push(...(await checkVendor(db, v.primary_vendor_id, at, false)).filter((i) => i.code !== 'vendor_pending'));
+  issues.push(...(await checkVendor(db, billing)));
+  if (billing !== v.primary_vendor_id) issues.push(...(await checkVendor(db, v.primary_vendor_id)).filter((i) => i.code !== 'vendor_pending'));
   return { issues, billingVendorId: billing };
 }
 
@@ -50,16 +45,16 @@ export async function preLoadingCheck(db: Db, actor: Actor, p: PreLoadingInput) 
   const client = (await db.query('select * from clients where id=$1', [p.clientId])).rows[0];
   if (!client) throw notFound('Client not found');
   const issues: Issue[] = [];
-  if (client.status === 'archived') issues.push({ code: 'client_archived', message: 'Client is archived' });
-  const veh = await checkVehicle(db, p.vehicleId, p.tripDate, at);
+  if (client.status === 'archived') issues.push({ code: 'client_archived', message: 'This client is blocked. Unblock it under Clients before raising a trip' });
+  const veh = await checkVehicle(db, p.vehicleId, p.tripDate);
   issues.push(...veh.issues);
   const vehicle = (await db.query('select * from vehicles where id=$1', [p.vehicleId])).rows[0];
   const route = p.routeId ? (await db.query('select * from routes where id=$1', [p.routeId])).rows[0] : undefined;
-  if (p.routeId && (!route || route.status === 'archived')) issues.push({ code: 'route_inactive', message: 'The From and To places on this trip are no longer active' });
+  if (p.routeId && (!route || route.status === 'archived')) issues.push({ code: 'route_inactive', message: 'The From or To place on this trip is blocked. Choose another place, or unblock it under Places' });
   if (p.driverId) {
     const d = (await db.query('select * from drivers where id=$1', [p.driverId])).rows[0];
-    if (!d || d.status === 'archived') issues.push({ code: 'driver_inactive', message: 'Driver is missing or archived' });
-    else if (d.vendor_id && vehicle && d.vendor_id !== vehicle.primary_vendor_id && d.vendor_id !== veh.billingVendorId) issues.push({ code: 'driver_vendor_mismatch', message: 'Driver belongs to a different vendor' });
+    if (!d || d.status === 'archived') issues.push({ code: 'driver_inactive', message: 'This driver is blocked. Choose another driver' });
+    else if (d.vendor_id && vehicle && d.vendor_id !== vehicle.primary_vendor_id && d.vendor_id !== veh.billingVendorId) issues.push({ code: 'driver_vendor_mismatch', message: 'This driver works for a different vendor. Choose a driver of this vehicle\u2019s vendor, or change the driver under Drivers' });
   }
   const rate: RateSelection = await selectRate(db, actor, { ...p, at, vendorId: p.vendorId ?? vehicle?.primary_vendor_id ?? null });
   if (rate.status === 'none') issues.push({ code: 'no_eligible_rate', message: rate.reason });

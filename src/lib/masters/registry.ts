@@ -13,6 +13,8 @@ export interface Field {
   label: string;
   type: FieldType;
   required?: boolean;
+  /** A document that can be attached beside this field; `kind` is the stored attachment kind. */
+  attach?: { kind: string; label: string };
   options?: { value: string; label: string }[]; // enum
   refEntity?: string;         // ref
   lookupEntity?: string;      // lookup: stored as the list entry's name (spelled as in the list), picked from a managed list
@@ -68,7 +70,9 @@ export const MANDATORY = [
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
 /** Printed on the LR and compulsory on every requisition, whatever the client's switches say. */
-export const LR_REQUIRED = ['container_number', 'seal_number', 'gate_in', 'gate_out'];
+export const LR_REQUIRED = ['gate_in', 'gate_out'];
+/** Shown together in the requisition's container and gate box. */
+export const LR_GATE_BOX = ['container_number', 'seal_number', 'gate_in', 'gate_out'];
 
 const rateMoney = (key: string, label: string, list?: boolean): Field => ({ key, label, type: 'money', ...(list ? { list } : {}) });
 
@@ -153,32 +157,30 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'supplier_code', label: 'Supplier code', type: 'text', maxLen: 40, list: true },
       { key: 'state', label: 'Vendor state', type: 'enum', options: STATES.map((s) => ({ value: s, label: s })) },
       { key: 'address', label: 'Address', type: 'longtext' },
+      { key: 'supply_type', label: 'Vehicles this vendor supplies', type: 'enum', options: [{ value: 'fixed', label: 'Fixed vehicles only' }, { value: 'adhoc', label: 'Ad hoc vehicles only' }, { value: 'both', label: 'Both' }], list: true, help: 'A fixed vehicle is on a contract rate with this vendor; an ad hoc vehicle is hired trip by trip with the cost typed on the requisition.' },
       { ...phone('mobile', 'Mobile number'), section: 'Contacts' },
       { key: 'email', label: 'Email address', type: 'text', pattern: EMAIL_RE, patternMsg: 'Enter a valid email address' },
       { key: 'contact_person', label: 'Contact person name', type: 'text', maxLen: 120 },
       { key: 'secondary_contact_name', label: 'Secondary contact name', type: 'text', maxLen: 120 },
       phone('secondary_contact_mobile', 'Secondary contact mobile'),
-      { key: 'pan', section: 'Tax', label: 'PAN', type: 'text', pattern: /^[A-Z]{5}\d{4}[A-Z]$/, patternMsg: 'Enter a valid PAN (e.g. ABCDE1234F)' },
+      { key: 'pan', section: 'Tax', label: 'PAN', type: 'text', attach: { kind: 'kyc_pan', label: 'PAN card copy' }, pattern: /^[A-Z]{5}\d{4}[A-Z]$/, patternMsg: 'Enter a valid PAN (e.g. ABCDE1234F)' },
       { key: 'gst_registered', label: 'GST registered', type: 'bool', required: true, list: true },
-      gstin('gstin', 'GST registration number'),
+      { ...gstin('gstin', 'GST registration number'), attach: { kind: 'kyc_gst', label: 'GST certificate' } },
       { key: 'gst_registration_date', label: 'GST registration date', type: 'date' },
       { key: 'trade_name', label: 'Trade name', type: 'text', maxLen: 200 },
-      { key: 'gst_billing', label: 'Vendor issues GST bills', type: 'bool' },
+      { key: 'gst_billing', label: 'Vendor issues GST bills', type: 'bool', help: 'Tick this alone for a vendor used only for billing: it owns no vehicles.' },
       { key: 'gst_effective_from', label: 'GST applicable from (IST)', type: 'datetime' },
-      { key: 'supply_type', section: 'Supply and placement', label: 'Vehicles this vendor supplies', type: 'enum', options: [{ value: 'fixed', label: 'Fixed vehicles only' }, { value: 'adhoc', label: 'Ad hoc vehicles only' }, { value: 'both', label: 'Both' }], list: true, help: 'A fixed vehicle is on a contract rate with this vendor; an ad hoc vehicle is hired trip by trip with the cost typed on the requisition.' },
-      { key: 'tds_pct', label: 'TDS rate in your records (%)', type: 'pct' },
-      { key: 'placement_status', label: 'Placement approval', type: 'enum', options: o('pending', 'approved', 'suspended'), list: true, hidden: true, import: false },
+      { key: 'tds_pct', label: 'TDS rate (%)', type: 'pct' },
+      { key: 'placement_status', label: 'Vendor approval', type: 'enum', options: o('pending', 'approved', 'suspended'), list: true, hidden: true, import: false },
       { key: 'kyc_status', label: 'KYC status', type: 'enum', options: o('pending', 'verified', 'rejected'), hidden: true, import: false },
     ],
     validate: (v) => {
       const e: FieldErrors = {};
+      // "Issues GST bills" without "GST registered" marks a billing-only vendor: its GSTIN is asked for when it is settled.
       if (v.gst_registered) {
-        if (!v.gstin) e.gstin = 'Required when GST registered';
-        if (!v.gst_registration_date) e.gst_registration_date = 'Required when GST registered';
-      } else {
-        if (v.gstin) e.gstin = 'Only for GST registered vendors';
-        if (v.gst_billing) e.gst_billing = 'A vendor that is not GST registered cannot issue GST bills';
-      }
+        if (!v.gstin) e.gstin = 'Enter the GSTIN, or untick \u201cGST registered\u201d';
+        if (!v.gst_registration_date) e.gst_registration_date = 'Enter the registration date, or untick \u201cGST registered\u201d';
+      } else if (v.gstin && !v.gst_billing) e.gstin = 'Tick \u201cGST registered\u201d to save a GSTIN, or clear this box';
       return e;
     },
   },
@@ -204,13 +206,13 @@ export const MASTERS: Record<string, MasterDef> = {
   vehicle: {
     entity: 'vehicle', table: 'vehicles', label: 'Vehicle', plural: 'Vehicles', writeAbility: 'vehicle.write', nameField: 'number', importable: true,
     fields: [
-      { key: 'number', section: 'Vehicle', label: 'Vehicle number', type: 'text', required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
+      { key: 'number', section: 'Vehicle', label: 'Vehicle number', type: 'text', attach: { kind: 'vehicle_rc', label: 'RC copy' }, required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
       { key: 'primary_vendor_id', label: 'Primary vendor', type: 'ref', refEntity: 'vendor', required: true, list: true },
       { key: 'vehicle_type', label: 'Truck type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Masters, Truck types.' },
       { key: 'rated_tonnes', label: 'Rated capacity (tonnes)', type: 'decimal' },
-      { key: 'insurance_valid_to', section: 'Documents', label: 'Insurance valid up to', type: 'date', required: true, list: true },
-      { key: 'permit_valid_to', label: 'Permit valid up to', type: 'date', required: true },
-      { key: 'fitness_valid_to', label: 'Fitness valid up to', type: 'date', required: true },
+      { key: 'insurance_valid_to', attach: { kind: 'vehicle_insurance', label: 'Insurance copy' }, section: 'Documents', label: 'Insurance valid up to', type: 'date', required: true, list: true },
+      { key: 'permit_valid_to', attach: { kind: 'vehicle_permit', label: 'Permit copy' }, label: 'Permit valid up to', type: 'date', required: true },
+      { key: 'fitness_valid_to', attach: { kind: 'vehicle_fitness', label: 'Fitness certificate' }, label: 'Fitness valid up to', type: 'date', required: true },
       { key: 'allocated_by_other', section: 'Allocation', label: 'Vehicle allocated by other vendor', type: 'bool' },
       { key: 'allocating_vendor_id', label: 'Allocating vendor', type: 'ref', refEntity: 'vendor' },
       { key: 'default_driver_id', label: 'Default driver', type: 'ref', refEntity: 'driver' },
@@ -244,6 +246,8 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', na: true, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any origin.' },
       { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any destination.' },
+      { key: 'origin_address', label: 'Pickup (origin) address', type: 'text', maxLen: 200, help: 'Offered as the Consignor on a requisition.' },
+      { key: 'destination_address', label: 'Delivery (destination) address', type: 'text', maxLen: 200, help: 'Offered as the Consignee on a requisition.' },
       { ...rateMoney('customer_rate_per_tonne_paise', 'Revenue per tonne (₹)', true), section: 'Revenue' },
       rateMoney('revenue_paise', 'Revenue per trip (₹)', true),
       { key: 'route_id', label: 'Kept automatically', type: 'ref', refEntity: 'route', hidden: true, import: false },

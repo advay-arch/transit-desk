@@ -33,6 +33,17 @@ export async function listAllocations(db: Db, actor: Actor) {
   return (await db.query(`select w.*, a.full_name assignee_name, b.full_name approver_name from work_allocations w join employees a on a.id=w.assignee_id join employees b on b.id=w.approver_id order by w.created_at desc`)).rows;
 }
 
+/** A task ends when its approver (or the Administrator) marks it done; whoever may allocate work can cancel it. */
+export async function closeAllocation(db: Db, actor: Actor, id: string, to: 'done' | 'cancelled') {
+  const w = (await db.query('select * from work_allocations where id=$1 for update', [id])).rows[0];
+  if (!w) throw notFound('Task not found');
+  if (w.status !== 'open') throw conflict(`This task is already ${w.status}`);
+  if (to === 'cancelled') requireAbility(actor, 'work.assign');
+  else if (w.approver_id !== actor.employeeId && !isAdmin(actor)) throw forbidden('Only the named approver or the Administrator can mark this task done');
+  await db.query('update work_allocations set status=$2 where id=$1', [id, to]);
+  await audit(db, actor, { entityType: 'work_allocation', entityId: id, action: to === 'done' ? 'complete' : 'cancel', from: 'open', to });
+}
+
 export async function requestEdit(db: Db, actor: Actor, p: { targetType: string; targetId: string; reason: string; allocationId?: string }) {
   requireAbility(actor, 'editrequest.create');
   if (p.targetType === 'invoice') throw invalid({ target: 'Invoices are corrected with a credit or debit note, not an edit' });

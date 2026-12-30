@@ -106,11 +106,14 @@ describe('requisition validation and pre-loading checks', () => {
     const ok = cleanTripInput({ ...BASE(), goods: [g(1), { description: '', gross_kg: '', net_kg: '' }] });
     expect(ok.e).toEqual({}); expect(ok.v.goods).toHaveLength(1);
   });
-  it('a requisition cannot be submitted without container, seal and gate times', async () => {
+  it('a requisition needs gate times; container, seal and hard-copy LR are optional', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
-      const t = await saveRequisition(db, a.omar, BASE({ transit_days: '2', extra: { ...EXTRA, seal_number: '' } })); // the draft still saves
-      await expectAppError(submitRequisition(db, a.omar, t.id), 'validation', 'extra.seal_number');
+      const t = await saveRequisition(db, a.omar, BASE({ transit_days: '2', extra: { ...EXTRA, gate_out: '' } })); // the draft still saves
+      await expectAppError(submitRequisition(db, a.omar, t.id), 'validation', 'extra.gate_out');
+      const bare = await saveRequisition(db, a.omar, BASE({ hard_lr_ref: '', transit_days: '2', extra: { ...EXTRA, container_number: '', seal_number: '' } }));
+      expect(bare.hard_lr_ref).toBeNull();
+      await submitRequisition(db, a.omar, bare.id);
     });
   });
   it('client mandatory-field switches apply on submit and name the field', async () => {
@@ -118,22 +121,23 @@ describe('requisition validation and pre-loading checks', () => {
       const a = await actors(db);
       const t = await saveRequisition(db, a.omar, BASE({ driver_id: '', extra: {} })); // draft saves with missing client fields
       const e = await expectAppError(submitRequisition(db, a.omar, t.id), 'validation');
-      expect(Object.keys(e.fields)).toEqual(expect.arrayContaining(['driver_id', 'extra.consignee_address', 'extra.goods_invoice_number', 'extra.eway_bill']));
+      expect(Object.keys(e.fields)).toEqual(expect.arrayContaining(['driver_id', 'extra.goods_invoice_number', 'extra.eway_bill']));
     });
   });
-  it('inclusive document validity, placement and GST-billing vendor each block with a reason beside the vehicle field', async () => {
+  it('inclusive document validity, and vendor approval block beside the vehicle field; GST does not block a trip', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       await db.query(`update vehicles set insurance_valid_to='2027-01-19' where id=$1`, [FIX.vehicle.v1]);
       const exp = await saveRequisition(db, a.omar, BASE());
-      expect((await expectAppError(submitRequisition(db, a.omar, exp.id), 'validation')).fields.vehicle_id).toMatch(/Insurance expired on 2027-01-19/);
+      expect((await expectAppError(submitRequisition(db, a.omar, exp.id), 'validation')).fields.vehicle_id).toMatch(/insurance expired on 2027-01-19/);
       await db.query(`update vehicles set insurance_valid_to='2027-01-20' where id=$1`, [FIX.vehicle.v1]); // valid through the trip date, inclusive
       await submitRequisition(db, a.omar, exp.id);
       const susp = await saveRequisition(db, a.omar, BASE({ vehicle_id: FIX.vehicle.vSuspended }));
-      expect((await expectAppError(submitRequisition(db, a.omar, susp.id), 'validation')).fields.vehicle_id).toMatch(/suspended/);
+      expect((await expectAppError(submitRequisition(db, a.omar, susp.id), 'validation')).fields.vehicle_id).toMatch(/not approved/);
       const noGst = await createRecord(db, a.hari, 'vehicle', { number: 'DL01NG0009', primary_vendor_id: FIX.vendor.unregFleet, vehicle_type: 'Truck', rated_tonnes: '10', insurance_valid_to: '2027-12-31', permit_valid_to: '2027-12-31', fitness_valid_to: '2027-12-31' });
-      const ng = await saveRequisition(db, a.omar, BASE({ vehicle_id: noGst.id }));
-      expect((await expectAppError(submitRequisition(db, a.omar, ng.id), 'validation')).fields.vehicle_id).toMatch(/GST/);
+      const dr = await createRecord(db, a.hari, 'driver', { name: 'NG Driver', phone: '9000000099', vendor_id: FIX.vendor.unregFleet });
+      const ng = await saveRequisition(db, a.omar, BASE({ vehicle_id: noGst.id, driver_id: dr.id }));
+      await submitRequisition(db, a.omar, ng.id); // GST is checked at billing, not at trip creation
       const alloc = await saveRequisition(db, a.omar, BASE({ vehicle_id: FIX.vehicle.vAllocated })); // allocator RoadFleet is GST-billing, so it passes
       await submitRequisition(db, a.omar, alloc.id);
       const row = (await db.query('select primary_vendor_id, allocating_vendor_id, billing_vendor_id from trips where id=$1', [alloc.id])).rows[0];
@@ -267,6 +271,12 @@ describe('approvals, separation, return and issue', () => {
       await db.query('update vehicles set fixed_vehicle = true where id=$1', [BASE().vehicle_id]);
       const fx = await mkClient('FixedHi Co', {}, '12100'); // 12,500 revenue vs 12,100 cost = 3.2%
       expect((await q(fx.id, {})).blockers.map((b) => b.code)).toContain('fixed_min_margin');
+      expect((await q(fx.id, {})).needsAdmin).toBe(true);
+      const low5 = await saveRequisition(db, a.omar, BASE({ client_id: fx.id }));
+      await expectAppError(approveCapException(db, a.finch, low5.id, 'x'), 'forbidden');
+      await approveCapException(db, a.asha, low5.id, 'Agreed rate for this lane');
+      const after = await buildQuote(db, a.finch, (await db.query('select * from trips where id=$1', [low5.id])).rows[0]);
+      expect(after.blockers.map((b) => b.code)).not.toContain('fixed_min_margin'); expect((after.warnings ?? []).map((b) => b.code)).toContain('margin_excepted');
       const fxOk = await mkClient('FixedLo Co', {}, '10000'); expect((await q(fxOk.id, {})).blockers.map((b) => b.code)).not.toContain('fixed_min_margin');
       const setMin = (pct: string) => saveSettings(db, a.asha, 'advance_policy', { cement_pct: '70', non_cement_pct: '90', pump_rate_gate: 'off', min_margin_fixed_pct: pct });
       await expectAppError(saveSettings(db, a.finch, 'advance_policy', { cement_pct: '70', non_cement_pct: '90', min_margin_fixed_pct: '2' }), 'forbidden'); // Administrator only

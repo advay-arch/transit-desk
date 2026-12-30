@@ -14,7 +14,7 @@ export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 // history imports (old trips, opening balances) are gated by one ability; masters by their own write ability
 const importAbility = (master: string) => (master === 'daily_trips' ? 'trip.create' as const : ['historic_trips', 'opening_balances'].includes(master) ? 'import.history' as const : masterDef(master).writeAbility);
 const OWNERS = ['client', 'vendor', 'vehicle', 'rate_line', 'import_batch', 'trip', 'fixed_reading'] as const;
-const KINDS = ['vehicle_document', 'bank_proof', 'contract', 'kyc', 'import_source', 'odometer', 'pod', 'other'] as const;
+const KINDS = ['vehicle_document', 'bank_proof', 'contract', 'kyc', 'import_source', 'odometer', 'pod', 'other', 'kyc_pan', 'kyc_gst', 'vehicle_rc', 'vehicle_insurance', 'vehicle_permit', 'vehicle_fitness'] as const;
 
 export function storageRoot(): string { return resolve(process.env.STORAGE_DIR ?? '.storage', 'private'); }
 
@@ -68,7 +68,7 @@ export async function saveAttachment(db: Db, actor: Actor, p: { ownerType: strin
   if (p.kind === 'bank_proof') {
     if (p.ownerType !== 'vendor') throw invalid({ ownerType: 'Bank proofs attach to a vendor' });
     requireAbility(actor, 'vendor.bank.write'); // Finance channel only
-  } else if (p.kind === 'kyc') {
+  } else if (p.kind.startsWith('kyc')) {
     if (p.ownerType !== 'vendor') throw invalid({ ownerType: 'KYC documents attach to a vendor' });
     requireAbility(actor, 'vendor.write');
   } else if (p.ownerType === 'trip') {
@@ -93,6 +93,10 @@ export async function saveAttachment(db: Db, actor: Actor, p: { ownerType: strin
   const r = await db.query(
     `insert into attachments (id, org_id, owner_type, owner_id, kind, original_name, stored_name, mime, size_bytes, sha256, uploaded_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
     [id, actor.orgId, p.ownerType, p.ownerId, p.kind, sanitizeName(p.filename), stored, det.mime, p.bytes.length, sha256(p.bytes), actor.employeeId]);
+  if (p.ownerType === 'vendor' && p.kind !== 'bank_proof' && row.kyc_status === 'rejected') { // a corrected document puts the vendor back in the KYC queue
+    await db.query(`update vendors set kyc_status='pending', updated_by=$2, updated_at=now() where id=$1`, [p.ownerId, actor.employeeId]);
+    await audit(db, actor, { entityType: 'vendor', entityId: p.ownerId, action: 'kyc', from: 'rejected', to: 'pending', reason: 'New document uploaded' });
+  }
   await audit(db, actor, { entityType: 'attachment', entityId: id, action: 'upload', scope: cid ? { clientId: cid } : {}, detail: { ownerType: p.ownerType, ownerId: p.ownerId, kind: p.kind, sha256: r.rows[0].sha256, size: p.bytes.length } });
   return r.rows[0];
 }
@@ -100,7 +104,7 @@ export async function saveAttachment(db: Db, actor: Actor, p: { ownerType: strin
 async function authoriseRead(db: Db, actor: Actor, att: any) {
   requireAbility(actor, 'master.read');
   if (att.kind === 'bank_proof' && !can(actor, 'vendor.bank.reveal')) throw forbidden('Bank proofs are restricted to authorised Finance staff');
-  if (att.kind === 'kyc' && !can(actor, 'vendor.write') && !can(actor, 'vendor.kyc.set')) throw forbidden('KYC documents are restricted to vendor maintenance and Finance');
+  if (att.kind.startsWith('kyc') && !can(actor, 'vendor.write') && !can(actor, 'vendor.kyc.set')) throw forbidden('KYC documents are restricted to vendor maintenance and Finance');
   if (att.owner_type === 'import_batch') { // source files can hold any master's data: only that master's writers may read them
     const b = (await db.query('select master, requires_approval, created_by from import_batches where id=$1', [att.owner_id])).rows[0];
     if (!b) throw notFound();

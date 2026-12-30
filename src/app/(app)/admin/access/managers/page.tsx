@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import { notFound } from 'next/navigation';
 import { runOrDenied } from '@/lib/server';
 import { reportingTree } from '@/lib/access-admin';
@@ -25,6 +26,6 @@ export default async function Managers({ searchParams }: { searchParams: Promise
     <Panel title={`Add or remove a link (${d.rm.length})`} sub="A reporting manager reviews requisitions, so they need the permission to review trips; the screen tells you if they do not. With no manager, a requisition starts at the Operations Head. A change applies to requisitions created after it.">
       <table className="stacked cardrows"><thead><tr><th>Person</th><th>Reports to</th><th></th></tr></thead><tbody>{pg.rows.map((r) => <tr key={`${r.employee_id}${r.manager_id}`}><td data-label="Person">{r.employee}</td><td data-label="Reports to">{r.manager}</td><td data-label="Action"><ActionForm action={reportingManagerAction.bind(null, false)} label="Remove" danger><input type="hidden" name="employee_id" value={r.employee_id} /><input type="hidden" name="manager_id" value={r.manager_id} /></ActionForm></td></tr>)}
         {!d.rm.length && <tr><td colSpan={3} className="muted">No one has a reporting manager yet.</td></tr>}</tbody></table><Pager of={pg} path="/admin/access/managers" sp={sp} />
-      <ActionForm action={reportingManagerAction.bind(null, true)} label="Add"><label className="f">Person<select name="employee_id" required defaultValue=""><option value="" disabled>Select…</option>{d.tree.people.map(opt)}</select></label><label className="f">Reports to<select name="manager_id" required defaultValue=""><option value="" disabled>Select…</option>{d.tree.people.map(opt)}</select></label></ActionForm>
+      <ActionForm action={reportingManagerAction.bind(null, true)} label="Add"><label className="f"><Must>Person</Must><select name="employee_id" required defaultValue=""><option value="" disabled>Select…</option>{d.tree.people.map(opt)}</select></label><label className="f"><Must>Reports to</Must><select name="manager_id" required defaultValue=""><option value="" disabled>Select…</option>{d.tree.people.map(opt)}</select></label></ActionForm>
     </Panel></>);
 }

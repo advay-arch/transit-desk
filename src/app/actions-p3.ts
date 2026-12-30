@@ -5,7 +5,7 @@ import { run, toState, type FormState } from '@/lib/server';
 import { recordDelivery, recordPod, reviewPod, clearException, requestCorrection, decideCorrection } from '@/lib/delivery';
 import { proposeAdjustment, reviewAdjustment, resubmitAdjustment, reconcileAdjustment, approveExtra, payExtra } from '@/lib/adjustments';
 import { billEdits } from '@/lib/bill';
-import { closeFinancialYear, createIncentiveInvoice, createInvoice, updateBill, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
+import { closeFinancialYear, createIncentiveInvoice, createInvoice, updateBill, fillGmiBlanks, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
 import { recordReceipt, requestReceiptReversal, decideReceiptReversal, proposeNote, reviewNote, postAdjustmentCredit, addFollowUp } from '@/lib/collections';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
@@ -85,6 +85,10 @@ export async function incentiveInvoiceAction(clientId: string, month: string, _p
 export async function invoiceBillAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
   const edits = billEdits(fd);
   try { await run((db, a) => updateBill(db, a, id, edits)); return done([`/invoices/${id}`, '/invoices', '/billing', '/approvals'], 'Bill saved'); }
+  catch (e) { return toState(e, plain(fd)); }
+}
+export async function invoiceFillAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
+  try { await run((db, a) => fillGmiBlanks(db, a, id, Object.fromEntries([...fd].map(([k, v]) => [k, String(v)])))); return done([`/invoices/${id}`, `/invoices/${id}/print`, '/invoices', '/approvals'], 'Details saved'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function invoiceStepAction(id: string, step: 'approve' | 'reject', _p: FormState, fd: FormData): Promise<FormState> {

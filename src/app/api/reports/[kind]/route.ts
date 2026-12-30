@@ -23,6 +23,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ kind: string }>
   const { kind } = await ctx.params; const q = new URL(req.url).searchParams;
   const asOf = q.get('asof') && isValidDate(q.get('asof')!) ? q.get('asof')! : istDate(new Date());
   try {
+    let fileName = `${kind}-${asOf}`;
     const bytes = await withActor(s, async (db, a): Promise<Buffer> => {
       requireAbility(a, 'report.export'); // viewing a report and exporting it are separate grants
       if (kind === 'queue') {
@@ -40,6 +41,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ kind: string }>
       }
       if (kind === 'invoice') {
         const g = await getInvoice(db, a, q.get('id') ?? '');
+        fileName = `Invoice ${String(g.invoice.invoice_no).replace(/[^A-Za-z0-9-]+/g, '-')}`;
         if (g.invoice.bill_format === 'jsw_cement') return billWorkbook(await billDoc(db, g));
         if (g.invoice.bill_format === 'gmi') return gmiWorkbook(await gmiDoc(db, g));
         return buildWorkbook(`Invoice ${g.invoice.invoice_no}`, asOf, [
@@ -82,7 +84,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ kind: string }>
       }
       throw forbidden('Unknown export');
     });
-    return new NextResponse(new Uint8Array(bytes), { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="${kind}-${asOf}.xlsx"`, 'cache-control': 'no-store' } });
+    return new NextResponse(new Uint8Array(bytes), { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="${fileName}.xlsx"`, 'cache-control': 'no-store' } });
   } catch (e) {
     if (e instanceof AppError) return NextResponse.json({ error: e.message }, { status: status[e.code] });
     throw e;

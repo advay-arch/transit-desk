@@ -1,4 +1,5 @@
 'use client';
+import { Must } from '@/components/Must';
 import { useActionState, useState } from 'react';
 import { createAuthClient } from '@neon/auth/next';
 import { signIn, verifySignIn, helpRequestAction } from '../actions';
@@ -31,12 +32,12 @@ function Steps({ startEmail, startDev, googleEnabled = false, emailEnabled = tru
   }
 
   return <>
-    {emailEnabled && (!s?.ok ? <form action={ask} className="form">{s?.message && <div className="err" role="alert">{s.message}</div>}<div className="field"><label htmlFor="email">Work email</label><input id="email" name="email" type="email" autoComplete="username" required autoFocus placeholder="name@company.com" /></div>
+    {emailEnabled && (!s?.ok ? <form action={ask} className="form">{s?.message && <div className="err" role="alert">{s.message}</div>}<div className="field"><label htmlFor="email">Work email</label><Must><input id="email" name="email" type="email" autoComplete="username" required autoFocus placeholder="name@company.com" /></Must></div>
       <button disabled={asking} className="wide">{asking ? 'Sending…' : 'Email me a code'}</button></form>
       : <form action={check} className="form"><input type="hidden" name="email" value={email} />
         <div className="ok" role="status">{s.message}</div>
         {s.devLink && <div className="devlink">Staging only (no email is sent): your code is <b>{s.devLink}</b></div>}
-        <div className="field"><label htmlFor="code">6-digit code sent to {email}</label><input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus className="otp" /></div>
+        <div className="field"><label htmlFor="code">6-digit code sent to {email}</label><Must><input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9 ]{6,7}" maxLength={7} required autoFocus className="otp" /></Must></div>
         {v?.message && <div className="err" role="alert">{v.message}</div>}
         <div className="actions"><button disabled={checking}>{checking ? 'Checking…' : 'Sign in'}</button><button type="button" className="secondary" onClick={again}>Use a different email</button></div></form>)}
     {googleEnabled && !s?.ok && <div className="or"><span>or</span></div>}
@@ -46,7 +47,7 @@ function Steps({ startEmail, startDev, googleEnabled = false, emailEnabled = tru
     </div>}
     {!s?.ok && <details className="help-req"><summary>I cannot sign in</summary>
       <form action={doHelp} className="form" aria-label="Ask an Administrator for help">{hp?.message && <div className="ok" role="status">{hp.message}</div>}
-        <div className="field"><label htmlFor="who">Your email address</label><input id="who" name="who" required /></div>
+        <div className="field"><label htmlFor="who">Your email address</label><Must><input id="who" name="who" required /></Must></div>
         <div className="field"><label htmlFor="note">What happened (optional)</label><input id="note" name="note" maxLength={300} /></div>
         <button disabled={hpPending} className="secondary">{hpPending ? 'Sending…' : 'Ask an Administrator for help'}</button></form></details>}
   </>;

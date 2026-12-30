@@ -6,14 +6,15 @@ import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { inWindow } from './retention';
 import { isValidDate, istDate, fyOf } from './time';
-import { effectiveSettings } from './workflow';
+import { effectiveSettings, saveSettings } from './workflow';
+import { updateRecord } from './masters/service';
 import { ev, events, addDays } from './delivery';
 import { nextSeq, type Row } from './trips';
 import { clientScope, tripScope } from './scope';
 import { pctToBp, taxOn } from './tax';
 import { advanceBlocker, podTypeBlocker } from './clearance';
 import { postLedger } from './ledger';
-import { BILL_FORMATS, GMI_EDIT, billTotals, freightFor, validQty, type BillLine, type GmiLine } from './bill';
+import { BILL_FORMATS, GMI_EDIT, billEdits, billTotals, gmiBlanks, freightFor, validQty, type BillLine, type GmiLine } from './bill';
 
 /** Same GST state (first two digits) means SGST + CGST; unknown is treated as same state. */
 export const intraState = (ours: string | null | undefined, theirs: string | null | undefined) => !ours || !theirs || ours.slice(0, 2) === theirs.slice(0, 2);
@@ -116,7 +117,7 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   // P3-08: the client's Finance-approved treatment, else the default (18%); the basis is stored with the invoice
   const gstSource = client.gst_pct !== null ? 'client' : 'default';
   const gst: string | null = client.gst_pct !== null ? String(client.gst_pct) : (await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct;
-  if (gst === null) throw conflict('GST policy is missing. Finance must set the GST percentage before any invoice can be created.');
+  if (gst === null) throw conflict('The GST percentage for client invoices is not set. An Administrator fills it in under Settings, Billing, \u201cDefault client invoice GST\u201d; then try again.');
   // lock every LR in a fixed order so simultaneous invoices serialise instead of interleaving
   const trips = (await db.query('select * from trips where id = any($1) order by id for update', [ids])).rows;
   if (trips.length !== ids.length) throw notFound('One or more LRs were not found');
@@ -178,7 +179,7 @@ export async function createIncentiveInvoice(db: Db, actor: Actor, clientId: str
   if (!got || got.amount <= 0n) throw conflict(`No incentive is due for ${month}`);
   const gstSource = client.gst_pct !== null ? 'client' : 'default';
   const gst: string | null = client.gst_pct !== null ? String(client.gst_pct) : (await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct;
-  if (gst === null) throw conflict('GST policy is missing. Finance must set the GST percentage before any invoice can be created.');
+  if (gst === null) throw conflict('The GST percentage for client invoices is not set. An Administrator fills it in under Settings, Billing, \u201cDefault client invoice GST\u201d; then try again.');
   const { tax, gross } = billTotals(got.amount, gst, 'standard', true);
   const no = `DRAFT-${String(await nextSeq(db, actor.orgId, 'invoice_draft', 1)).padStart(6, '0')}`;
   const detail = { basis: client.incentive_basis, amount_paise: String(client.incentive_amount_paise), min_tonnes: client.incentive_min_tonnes, tonnes: got.tonnes, trips: got.trips };
@@ -194,20 +195,41 @@ async function loadInvoice(db: Db, actor: Actor, id: string, lock = false): Prom
   return i;
 }
 
+/** Saves what was typed into the blank boxes on a General Mills invoice, each to where it belongs; each save checks its own permission. */
+export async function fillGmiBlanks(db: Db, actor: Actor, id: string, fields: Record<string, string>, now = new Date()): Promise<void> {
+  const inv = await loadInvoice(db, actor, id, true);
+  if (inv.status !== 'pending_approval' || inv.bill_format !== 'gmi') throw conflict('Details can be filled only on a General Mills invoice awaiting approval');
+  const typed = (prefix: string) => Object.entries(fields).filter(([k, v]) => k.startsWith(prefix) && v.trim()).map(([k, v]) => [k.slice(prefix.length), v.trim()] as [string, string]);
+  const lines = billEdits(typed('line.'));
+  if (Object.keys(lines).length) await updateBill(db, actor, id, lines, now);
+  const client = Object.fromEntries(typed('client.').filter(([k]) => ['address', 'gstin', 'site_code'].includes(k)));
+  if (client.gstin) client.gstin = client.gstin.toUpperCase();
+  if (Object.keys(client).length) await updateRecord(db, actor, 'client', inv.client_id, client);
+  if (client.gstin && !inv.billing_gstin) { // the client's GSTIN decides CGST+SGST or IGST
+    const { tax, gross } = billTotals(big(inv.base_paise), String(inv.tax_pct), 'gmi', intraState((await effectiveSettings(db, now)).letterhead.gstin, client.gstin));
+    await db.query('update invoices set billing_gstin=$2, tax_paise=$3, gross_paise=$4, version=version+1, updated_at=now() where id=$1', [id, client.gstin, tax, gross]);
+  }
+  const company = Object.fromEntries(typed('company.'));
+  if (Object.keys(company).length) await saveSettings(db, actor, 'letterhead', { ...(await effectiveSettings(db, now)).letterhead, ...company });
+}
+
 /** Approve: independent of the maker, every row rechecked now, financial snapshot frozen. Any failure leaves the invoice pending and writes nothing. */
 export async function approveInvoice(db: Db, actor: Actor, id: string, now = new Date()): Promise<Row> {
   requireAbility(actor, 'invoice.approve');
   const inv = await loadInvoice(db, actor, id, true);
   if (inv.status !== 'pending_approval') throw conflict(`This invoice is already ${INVOICE_LABEL[inv.status].toLowerCase()}`);
   if (isSelf(actor, inv.created_by)) throw forbidden('A different person must approve an invoice you prepared');
-  const rows = (await db.query('select * from invoice_lrs where invoice_id=$1 and active order by created_at, id', [id])).rows;
+  const rows = (await db.query('select il.*, t.lr_no from invoice_lrs il join trips t on t.id=il.trip_id where il.invoice_id=$1 and il.active order by il.created_at, il.id', [id])).rows;
   if (!rows.length && !inv.incentive_month) throw conflict('This invoice has no active LRs');
-  if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('GST policy is missing; the invoice cannot be approved');
+  if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('The GST percentage for client invoices is not set. Fill it in under Settings, Billing, then approve again.');
   const snap: Row[] = []; let base = 0n; const problems: string[] = [];
   const clientRow = (await db.query('select name, gstin, address, vendor_code, site_code, bill_prefix, bill_start from clients where id=$1', [inv.client_id])).rows[0];
   const settings = await effectiveSettings(db, now);
   const freightBill = inv.bill_format !== 'standard'; // a client's own layout: our details are printed on it and frozen with it
-  if (inv.bill_format === 'gmi' && !(settings.letterhead.bank_account_no && settings.letterhead.bank_ifsc)) throw conflict('Bank details are not set. An Administrator fills them in Settings, under Billing, before this invoice can be approved.');
+  if (inv.bill_format === 'gmi') { // nothing on the client's sheet may print empty
+    const blanks = gmiBlanks(settings.letterhead, { ...clientRow, gstin: inv.billing_gstin }, rows.map((r: Row) => ({ id: r.id, lr_no: r.lr_no, bill: r.bill }))).filter((x) => !x.optional);
+    if (blanks.length) throw conflict(`Fill these on the invoice before approving: ${blanks.map((x) => x.label).join(', ')}.`);
+  }
   if (freightBill && !settings.letterhead.company_name) throw conflict('Company details are not set. An Administrator fills them in Settings, under Billing, before this bill can be approved.');
   for (const r of rows) {
     const t = await withPriceKind(db, (await db.query('select * from trips where id=$1 for update', [r.trip_id])).rows[0]);

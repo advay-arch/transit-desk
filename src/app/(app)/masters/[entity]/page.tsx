@@ -6,7 +6,7 @@ import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
 import { canAdd, canImport, canWrite } from '@/lib/masters/service';
 import { cell, refNames } from '@/lib/display';
 import { clientsWithoutCurrentRate } from '@/lib/rates';
-import { clientInScope, isAdmin } from '@/lib/access';
+import { can, clientInScope, isAdmin } from '@/lib/access';
 import { listBanksMasked } from '@/lib/masters/vendor';
 import { PageHead } from '@/components/ui';
 import { loadStandardAction } from '@/app/actions';
@@ -17,7 +17,7 @@ const MASTER_HELP: Record<string, string> = {
   place: 'Towns and cities used as trip start and end points. Load the standard list once, then add any missing town with New place.',
   truck_type: 'The truck types a vehicle can be. Vehicles pick from this list, so a type is spelled one way everywhere.',
   petrol_pump: 'Fuel stations vendors are paid at, with the discount agreed at each.',
-  vendor: 'Transporters who supply the trucks. Approve a vendor for placement before giving them a trip.',
+  vendor: 'Transporters who supply the trucks. A new vendor must be approved before their trucks can take a trip.',
   vehicle: 'Trucks you can put on a trip. Keep insurance, permit and fitness dates current; expiring ones show on the Dashboard.',
   driver: 'Drivers who can be put on a trip, with their phone number.',
 };
@@ -37,7 +37,11 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     void listBanksMasked;
     const clients = entity === 'rate_line' ? (await db.query(`select id, name from clients where status='active' order by name`)).rows.filter((c: any) => clientInScope(actor, c.id)) : [];
     const loose = entity === 'business_type' ? (await db.query('select id, name from business_sub_types where business_type_id is null order by lower(name)')).rows : [];
-    return { loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
+    const queue = entity === 'vendor' && ['placement_pending', 'kyc_open', 'kyc_rejected'].includes(sp.filter);
+    const docs = queue && (canWrite(actor, 'vendor') || can(actor, 'vendor.kyc.set'))
+      ? (await db.query(`select id, owner_id, original_name from attachments where owner_type='vendor' and owner_id = any($1::uuid[]) and (kind <> 'bank_proof' or $2) order by captured_at`, [rows.map((r) => r.id), can(actor, 'vendor.bank.reveal')])).rows : [];
+    const canAct = can(actor, sp.filter === 'placement_pending' ? 'vendor.placement.set' : 'vendor.kyc.set');
+    return { queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
   });
   const back = encodeURIComponent(`/masters/${entity}?${new URLSearchParams(Object.entries(sp).filter(([k]) => ['q', 'status', 'offset', 'filter'].includes(k))).toString()}`);
   const listed = def.fields.filter((f) => f.list);
@@ -53,7 +57,7 @@ export default async function MasterList({ params, searchParams }: { params: Pro
   return (<>
     <PageHead title={def.plural} desc={MASTER_HELP[entity] ?? `The list of ${def.plural.toLowerCase()}. Search, open one to edit, or add a new one.`} />
     {sp.loaded && <div className="card" role="status">Added {Number(sp.loaded)} new, {Number(sp.already) || 0} already on the list.</div>}
-    {sp.filter && WORK_FILTERS[sp.filter]?.entity === entity && <div className="card">Showing: {WORK_FILTERS[sp.filter].label}. <Link href={`/masters/${entity}`}>Clear</Link></div>}
+    {sp.filter && WORK_FILTERS[sp.filter]?.entity === entity && <div className="card">Showing: {WORK_FILTERS[sp.filter].label}. <Link href={`/masters/${entity}`}>Clear</Link> · <Link href="/approvals">← Back to Approvals</Link></div>}
     {data.canAdd && (entity === 'place' || entity === 'truck_type') && <form action={loadStandardAction.bind(null, entity)} className="toolbar"><button className="secondary">Load standard {def.plural.toLowerCase()}</button></form>}
     <form className="toolbar" action="">
       {sp.filter && <input type="hidden" name="filter" value={sp.filter} />}<input name="q" defaultValue={sp.q ?? ''} placeholder="Search by name" aria-label="Search" />
@@ -65,11 +69,16 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     </form>
     {data.loose.length > 0 && <div className="card">Sub types with no business type yet (open one to choose it):<p className="rowbtns">{data.loose.map((t: any) => <Link key={t.id} className="btn secondary sm" href={`/masters/business_sub_type/${t.id}`}>{t.name}</Link>)}</p></div>}
     {data.rows.length === 0 ? <div className="card muted">No {def.plural.toLowerCase()} found.</div> :
-      <div className="scrollx"><table data-nopage className="stacked cardrows"><thead><tr>{cols.map((c) => <th key={c.label}>{c.label}</th>)}<th>Status</th>{data.canWrite && <th>Change</th>}</tr></thead><tbody>
+      <div className="scrollx"><table data-nopage className="stacked cardrows"><thead><tr>{cols.map((c) => <th key={c.label}>{c.label}</th>)}<th>Status</th>{data.queue && <th>What to do</th>}{data.canWrite && <th>Change</th>}</tr></thead><tbody>
         {data.rows.map((r) => { const href = `/masters/${entity}/${r.id}`; return (<tr key={r.id}>
           {cols.map((c, i) => <td key={c.label} data-label={c.label}>{i === 0 ? <Link href={`${href}?back=${back}`}>{c.show(r)}</Link> : c.show(r)}
             {i === 0 && entity === 'client' && data.noRate.has(r.id) && <> <span className="badge warn">No current rate</span></>}</td>)}
           <td data-label="Status"><span className={`badge ${r.status === 'archived' ? 'bad' : 'good'}`}>{r.status}</span></td>
+          {data.queue && <td data-label="What to do">{sp.filter === 'placement_pending'
+            ? (data.canAct ? <Link className="btn sm" href={href}>Review and approve</Link> : 'Ask an Operations Head, Finance Head or the Administrator to approve')
+            : sp.filter === 'kyc_rejected' ? <Link className="btn sm" href={`${href}#kyc`}>Upload a corrected document</Link>
+              : <Link className="btn sm" href={`${href}#kyc`}>{!data.canAct ? 'Open (Finance verifies)' : data.docs.some((d: any) => d.owner_id === r.id) ? 'Check and verify KYC' : 'Upload document, then verify'}</Link>}
+            <div className="muted">{data.docs.filter((d: any) => d.owner_id === r.id).map((d: any) => <span key={d.id}><a href={`/api/attachments/${d.id}`}>{d.original_name}</a> </span>)}</div></td>}
           {data.canWrite && <td data-label="Change"><span className="rowbtns"><Link className="btn secondary sm" href={href}>Edit</Link>{data.admin && <Link className="btn danger sm" href={`${href}#remove`}>Delete</Link>}</span></td>}</tr>); })}
       </tbody></table></div>}
     <nav className="pager" aria-label="Pages"><span>{data.total > PAGE ? `${offset + 1}–${Math.min(offset + PAGE, data.total)} of ${data.total} records` : `${data.total} record(s)`}</span>

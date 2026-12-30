@@ -1,4 +1,5 @@
 'use client';
+import { Must } from '@/components/Must';
 import { useState } from 'react';
 
 /** Upload with visible progress and an inline result. The server still does every check (ability, scope, content sniffing, size). */
@@ -23,7 +24,7 @@ export function UploadForm({ ownerType, ownerId, kinds }: { ownerType: string; o
     <form onSubmit={submit} className="inline-form" aria-busy={pct !== null}>
       <input type="hidden" name="ownerType" value={ownerType} /><input type="hidden" name="ownerId" value={ownerId} />
       <select name="kind" aria-label="File kind">{kinds.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}</select>
-      <input type="file" name="file" required aria-label="File" accept=".pdf,.png,.jpg,.jpeg,.xlsx,.csv" />
+      <Must><input type="file" name="file" required aria-label="File" accept=".pdf,.png,.jpg,.jpeg,.xlsx,.csv" /></Must>
       <button className="secondary" disabled={pct !== null}>{pct === null ? 'Upload' : `Uploading ${pct}%`}</button>
       {pct !== null && <progress value={pct} max={100} aria-label="Upload progress" />}
       <span className="muted">PDF, PNG, JPEG, XLSX, CSV · max 10 MB</span>

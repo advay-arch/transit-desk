@@ -20,7 +20,7 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
   const d = await run(async (db, a) => ({
     // same client, search and "mine" as the list, over the full history, so each arrow's count is what clicking it shows
     counts: await (async () => { const out: number[] = []; for (const [stage] of FLOW) out.push((await listTrips(db, a, { stage, q: sp.q, clientId: sp.client || undefined, mine: sp.mine === '1', limit: 1, window: { asOf: istDate(new Date()), history: true } })).total); return out; })(),
-    res: await listTrips(db, a, { q: sp.q, status: sp.status || undefined, stage: sp.stage || undefined, clientId: sp.client || undefined, sort: sp.sort, mine: sp.mine === '1', page, limit: 20, vendorId: sp.vendor || undefined, from: dateOk(sp.from), to: dateOk(sp.to), window: { asOf: istDate(new Date()), history: sp.history === '1' || !!(sp.q || sp.status || sp.stage || sp.client || sp.vendor) } }),
+    res: await listTrips(db, a, { q: sp.q, status: sp.status || undefined, stage: sp.stage || undefined, clientId: sp.client || undefined, sort: sp.sort, mine: sp.mine === '1', forMe: sp.forme === '1', page, limit: 20, vendorId: sp.vendor || undefined, from: dateOk(sp.from), to: dateOk(sp.to), window: { asOf: istDate(new Date()), history: sp.history === '1' || !!(sp.q || sp.status || sp.stage || sp.client || sp.vendor) } }),
     clients: (await db.query(`select id, name from clients where status='active' ${a.assignedClientIds.length ? 'and id = any($1)' : ''} order by name`, a.assignedClientIds.length ? [a.assignedClientIds] : [])).rows,
     create: can(a, 'trip.create'), fin: can(a, 'trip.financials.view'), actor: a, hold: can(a, 'trip.create') ? await podRevenueHold(db, a.orgId) : null,
     podQueue: can(a, 'report.counts'),
@@ -47,7 +47,7 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
     <p className="meta">{d.res.total} trip(s)</p>
     <table className="stacked cardrows" data-nopage><thead><tr><th>LR / ref</th><th>Client</th><th>Vehicle</th><th>Trip date</th><th>Stage</th><th>Next action (owner)</th>{d.fin && <th>Revenue</th>}</tr></thead><tbody>
       {d.res.rows.map((t) => { const n = t.next ?? nextAction(t.status, !!t.lr_no); return (<tr key={t.id}>
-        <td data-label="LR"><Link href={`/trips/${t.id}?back=${back}`}>{t.lr_no ?? t.hard_lr_ref}</Link>{t.lr_no && <div className="muted">{t.hard_lr_ref}</div>}</td>
+        <td data-label="LR"><Link href={`/trips/${t.id}?back=${back}`}>{t.lr_no ?? t.hard_lr_ref ?? 'Draft'}</Link>{t.lr_no && <div className="muted">{t.hard_lr_ref}</div>}</td>
         <td data-label="Client">{t.client_name}</td><td data-label="Vehicle">{t.vehicle_number}</td><td data-label="Trip date">{t.trip_date}</td>
         <td data-label="Stage"><span className={`badge ${t.status === 'issued' ? 'good' : t.status.includes('returned') ? 'bad' : 'warn'}`}>{STATUS_LABEL[t.status]}</span></td>
         <td data-label="Next">{n.label}{n.role && <div className="muted">{n.role}</div>}</td>

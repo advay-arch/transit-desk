@@ -1,4 +1,5 @@
 'use client';
+import { Must } from '@/components/Must';
 import { useEffect, useState } from 'react';
 import type { FormState } from '@/lib/server';
 import { billTotals, BILL_FORMATS } from '@/lib/bill';
@@ -23,9 +24,9 @@ export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, tod
     <form ref={ref} action={formAction} aria-busy={pending}>
       <input type="hidden" name="client_id" value={clientId} />
       {state?.message && !state.ok && <div className="err" role="alert">{state.message}</div>}
-      {gstPct === null && <div className="blocker" role="alert">GST policy is missing. An invoice cannot be created until Finance sets the GST percentage.</div>}
+      {gstPct === null && <div className="blocker" role="alert">The GST percentage for client invoices is not set. An Administrator fills it in under <a href="/admin/settings?tab=billing">Settings, Billing</a>, then you can create the invoice.</div>}
       <div className="grid2">
-        <label className="f">Invoice date<input type="date" name="invoice_date" defaultValue={kept?.invoice_date ?? today} max={today} required />{err('invoice_date')}</label>
+        <label className="f"><Must>Invoice date</Must><input type="date" name="invoice_date" defaultValue={kept?.invoice_date ?? today} max={today} required />{err('invoice_date')}</label>
         <label className="f">Invoice format<select name="format" value={layout} onChange={(e) => setLayout(e.target.value)}>{BILL_FORMATS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}</select>{err('format')}</label>
       </div>
       <p className="muted"><button type="button" className="secondary sm" onClick={() => setSel(new Set(sel.size ? [] : lrs.slice(0, max).map((l) => l.id)))}>{sel.size ? 'Clear selection' : `Select first ${Math.min(max, lrs.length)}`}</button> {lrs.length} LR{lrs.length === 1 ? '' : 's'} ready for this client.</p>

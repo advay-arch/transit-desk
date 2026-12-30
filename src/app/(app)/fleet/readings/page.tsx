@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import Link from 'next/link';
 import { PageHead } from '@/components/ui';
 import { runOrDenied } from '@/lib/server';
@@ -25,17 +26,17 @@ export default async function Readings({ searchParams }: { searchParams: Promise
       <label><input type="checkbox" name="history" value="1" defaultChecked={sp.history === '1'} /> Show corrected history</label><button>Apply</button></form>
     {d.record && <div className="card"><h3 style={{ marginTop: 0 }}>Record a reading</h3>
       <ActionForm action={readingAction} label="Save reading">
-        <select name="vehicle_id" aria-label="Vehicle" required><option value="">Vehicle…</option>{d.vehicles.map((v) => <option key={v.id} value={v.id}>{v.number}</option>)}</select>
-        <input type="date" name="date" aria-label="Date" required /><input name="opening_km" placeholder="Opening km" inputMode="decimal" aria-label="Opening km" size={10} required /><input name="closing_km" placeholder="Closing km" inputMode="decimal" aria-label="Closing km" size={10} required />
-        <label>Opening photo <input type="file" name="opening_proof" accept=".pdf,.png,.jpg,.jpeg" required /></label><label>Closing photo <input type="file" name="closing_proof" accept=".pdf,.png,.jpg,.jpeg" required /></label>
+        <Must><select name="vehicle_id" aria-label="Vehicle" required><option value="">Vehicle…</option>{d.vehicles.map((v) => <option key={v.id} value={v.id}>{v.number}</option>)}</select></Must>
+        <Must><input type="date" name="date" aria-label="Date" required /></Must><Must><input name="opening_km" placeholder="Opening km" inputMode="decimal" aria-label="Opening km" size={10} required /></Must><Must><input name="closing_km" placeholder="Closing km" inputMode="decimal" aria-label="Closing km" size={10} required /></Must>
+        <label><Must>Opening photo </Must><input type="file" name="opening_proof" accept=".pdf,.png,.jpg,.jpeg" required /></label><label><Must>Closing photo </Must><input type="file" name="closing_proof" accept=".pdf,.png,.jpg,.jpeg" required /></label>
       </ActionForm></div>}
     <div className="scrollx"><table className="cardrows"><thead><tr><th>Date</th><th>Vehicle</th><th>Opening</th><th>Closing</th><th>Km</th><th>Proofs</th><th>Recorded by</th><th>State</th><th></th></tr></thead><tbody>
       {pg.rows.map((r) => <tr key={r.id}><td>{r.reading_date}</td><td>{r.vehicle_number}</td><td>{String(r.opening_km)}</td><td>{String(r.closing_km)}</td><td><strong>{String(r.derived_km)}</strong></td>
         <td><a href={`/api/attachments/${r.opening_proof_id}`}>Opening</a> · <a href={`/api/attachments/${r.closing_proof_id}`}>Closing</a></td><td>{r.recorded_by} <span className="muted">{formatIst(r.created_at)}</span></td>
         <td>{r.status === 'active' ? <span className="badge good">active</span> : <span className="badge">superseded</span>}{r.correction_reason && <div className="muted">Correction: {r.correction_reason}</div>}</td>
         <td>{r.status === 'active' && d.record && <details><summary>Correct</summary><ActionForm action={readingCorrectAction.bind(null, r.id)} label="Save correction">
-          <input name="opening_km" defaultValue={String(r.opening_km)} aria-label="Opening km" size={8} /><input name="closing_km" defaultValue={String(r.closing_km)} aria-label="Closing km" size={8} /><input name="reason" placeholder="Reason" aria-label="Reason" />
-          <input type="file" name="opening_proof" aria-label="Opening photo" required /><input type="file" name="closing_proof" aria-label="Closing photo" required /></ActionForm></details>}</td></tr>)}
+          <Must><input name="opening_km" defaultValue={String(r.opening_km)} aria-label="Opening km" size={8} /></Must><Must><input name="closing_km" defaultValue={String(r.closing_km)} aria-label="Closing km" size={8} /></Must><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must>
+          <Must><input type="file" name="opening_proof" aria-label="Opening photo" required /></Must><Must><input type="file" name="closing_proof" aria-label="Closing photo" required /></Must></ActionForm></details>}</td></tr>)}
       {!d.rows.length && <tr><td colSpan={9} className="muted">No readings yet.</td></tr>}</tbody></table></div><Pager of={pg} path="/fleet/readings" sp={sp} />
     <p><Link href="/masters/vehicle">Vehicles →</Link></p></>);
 }

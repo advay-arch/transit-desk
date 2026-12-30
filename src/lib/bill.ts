@@ -10,6 +10,22 @@ export interface GmiLine {
 /** Columns the preparer may correct before approval: none of them changes the money. */
 export const GMI_EDIT: [keyof GmiLine, string][] = [['goods', 'Goods'], ['party_invoice_no', 'Party invoice no.'], ['arriving_date', 'Arriving date'], ['unloading_date', 'Unloading date'], ['eway_bill', 'E-way bill no.'], ['packages', 'Packages'], ['weight', 'Weight MT']];
 
+/** An empty field on a General Mills invoice. `name` says where it is saved: company.*, client.* or line.<id>.*.
+ * `optional` ones may simply not apply: left empty they print as a dash and do not hold up approval. */
+export interface Blank { name: string; label: string; date?: boolean; optional?: boolean }
+const OPTIONAL = new Set(['client.gstin', 'client.site_code', 'line.eway_bill', 'line.packages', 'line.party_invoice_no']);
+const COMPANY_FIELDS = [['company_name', 'Company name'], ['address', 'Company address'], ['phone', 'Mobile'], ['email', 'E-mail'], ['gstin', 'Company GSTIN'], ['pan', 'PAN'], ['sac', 'SAC code'], ['bank_account_name', 'Bank account name'], ['bank_name', 'Bank'], ['bank_account_no', 'Bank account number'], ['bank_ifsc', 'IFSC'], ['bank_branch', 'Branch'], ['terms', 'Invoice terms']];
+const CLIENT_FIELDS = [['address', 'Client address'], ['gstin', 'Client GSTIN'], ['site_code', 'Site code']];
+export function gmiBlanks(company: object, client: object, lines: { id: string; lr_no: string; bill: object }[]): Blank[] {
+  const empty = (o: object, k: string) => !String((o as Record<string, unknown>)[k] ?? '').trim();
+  const blank = (kind: string, field: string, name: string, label: string): Blank => ({ name, label, ...(field.endsWith('_date') ? { date: true } : {}), ...(OPTIONAL.has(`${kind}.${field}`) ? { optional: true } : {}) });
+  return [
+    ...COMPANY_FIELDS.filter(([k]) => empty(company, k)).map(([k, l]) => blank('company', k, `company.${k}`, l)),
+    ...CLIENT_FIELDS.filter(([k]) => empty(client, k)).map(([k, l]) => blank('client', k, `client.${k}`, l)),
+    ...lines.flatMap((x) => GMI_EDIT.filter(([k]) => empty(x.bill, k)).map(([k, l]) => blank('line', k, `line.${x.id}.${k}`, `${x.lr_no}: ${l}`))),
+  ];
+}
+
 /** One LR row of a freight bill, as stored on invoice_lrs.bill. Money is paise as text. */
 export interface BillLine {
   consignor_invoice_no: string; consignor_invoice_date: string; sales_document: string; shipment_no: string;

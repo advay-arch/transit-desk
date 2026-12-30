@@ -57,9 +57,9 @@ export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, stri
 
   'advance.request': ['Advances', 'Request an advance for an LR'],
   'advance.view': ['Advances', 'See advances'],
-  'advance.finance': ['Advances', 'Decide an advance (Finance step)'],
-  'advance.manager': ['Advances', 'Decide an advance (Operations Manager step)'],
-  'advance.admin': ['Advances', 'Decide an advance (Administrator step)'],
+  'advance.finance': ['Advances', 'Approve or send back an advance for Finance'],
+  'advance.manager': ['Advances', 'Sign off an advance that is above the per-trip limit'],
+  'advance.admin': ['Advances', 'Give the second sign-off on an advance above the per-trip limit'],
   'advance.payee': ['Advances', 'Choose who an advance is paid to'],
   'advance.prepare': ['Advances', 'Put approved advances on a payment sheet'],
   'advance.verify': ['Advances', 'Check a payment sheet prepared by someone else'],

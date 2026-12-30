@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import { notFound } from 'next/navigation';
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
@@ -16,7 +17,7 @@ export default async function SettlementPage({ params, searchParams }: { params:
   if (d === null) return <Denied />; if (!d) notFound();
   const tab = ['overview', 'calculation', 'lrs', 'payments', 'all'].includes(wantTab ?? '') ? wantTab! : 'overview'; const on = (k: string) => tab === 'all' || tab === k;
   const { s } = d; const step = (k: string) => settlementStep.bind(null, id, k); const iso = (x: unknown) => (x ? String(x).slice(0, 10) : '—');
-  const pay = (k: string, label: string, amt: string) => <ActionForm action={step(k)} label={label}><label className="f">UTR<input name="utr" /></label><label className="f">Paid on<input name="paid_on" type="date" /></label><label className="f">Amount ₹ (full: {(Number(amt) / 100).toFixed(2)})<input name="amount" /></label></ActionForm>;
+  const pay = (k: string, label: string, amt: string) => <ActionForm action={step(k)} label={label}><label className="f"><Must>UTR</Must><input name="utr" /></label><label className="f"><Must>Paid on</Must><input name="paid_on" type="date" /></label><label className="f"><Must>Amount ₹ (full: {(Number(amt) / 100).toFixed(2)})</Must><input name="amount" /></label></ActionForm>;
   const baseDue = big(s.base_outstanding_paise); const gstTotal = big(s.gst_paise); const gstDue = big(s.gst_outstanding_paise);
   const steps: [string, boolean, string][] = [
     ['Prepared (Billing)', true, `${s.lines.length} LR(s) frozen`],
@@ -36,13 +37,13 @@ export default async function SettlementPage({ params, searchParams }: { params:
     <ol className="steps" aria-label="Settlement trail">{steps.map(([label, done, note], n) => <li key={label} className={done ? 'done' : n === current ? 'current' : ''} aria-current={n === current ? 'step' : undefined}><strong>{label}</strong><span className="state">{done ? 'Done' : n === current ? 'Next' : 'Later'}</span><span className="muted">{note}</span></li>)}</ol>
     <nav className="tabs" aria-label="Settlement sections">{[['overview', 'Actions'], ['calculation', 'Calculation'], ['lrs', 'Source LRs'], ['payments', 'Payments and UTRs']].map(([k, l]) => <Link key={k} href={`/settlements/${s.id}?tab=${k}`} scroll={false} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
     {on('overview') && <>
-    {s.status === 'prepared' && d.approve && <ActionForm action={step('approve')} label="Approve and freeze"><label className="f">Beneficiary (only if different)<select name="beneficiary_id"><option value="">Keep {s.beneficiary_name}</option>{d.vendors.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f">Reason for a different beneficiary<input name="reason" /></label></ActionForm>}
-    {s.status === 'prepared' && (d.prepare || d.approve) && <ActionForm action={step('cancel')} label="Cancel draft" danger><label className="f">Reason<input name="reason" /></label></ActionForm>}
+    {s.status === 'prepared' && d.approve && <ActionForm action={step('approve')} label="Approve and freeze"><label className="f"><Must>Beneficiary (only if different)</Must><select name="beneficiary_id"><option value="">Keep {s.beneficiary_name}</option>{d.vendors.map((v: any) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f"><Must>Reason for a different beneficiary</Must><input name="reason" /></label></ActionForm>}
+    {s.status === 'prepared' && (d.prepare || d.approve) && <ActionForm action={step('cancel')} label="Cancel draft" danger><label className="f"><Must>Reason</Must><input name="reason" /></label></ActionForm>}
     {s.status === 'approved' && d.pay && (baseDue > 0n || gstTotal > 0n && gstDue > 0n || (gstTotal > 0n && !s.gst_verification)) && <div className="card">
       {big(s.base_outstanding_paise) > 0n && pay('pay_base', 'Record non-GST payment', s.base_outstanding_paise)}
-      {big(s.gst_paise) > 0n && !s.gst_verification && <ActionForm action={step('verify_gst')} label="Verify vendor invoice in GSTR-2B"><label className="f">Vendor invoice no.<input name="vendor_invoice_no" /></label><label className="f">Invoice date<input name="vendor_invoice_date" type="date" /></label><label className="f">Vendor GSTIN<input name="vendor_gstin" /></label><label className="f">GSTR-2B period<input name="gstr2b_period" type="month" /></label><label className="f">GST on invoice ₹<input name="gst_amount" /></label></ActionForm>}
+      {big(s.gst_paise) > 0n && !s.gst_verification && <ActionForm action={step('verify_gst')} label="Verify vendor invoice in GSTR-2B"><label className="f"><Must>Vendor invoice no.</Must><input name="vendor_invoice_no" /></label><label className="f"><Must>Invoice date</Must><input name="vendor_invoice_date" type="date" /></label><label className="f"><Must>Vendor GSTIN</Must><input name="vendor_gstin" /></label><label className="f"><Must>GSTR-2B period</Must><input name="gstr2b_period" type="month" /></label><label className="f"><Must>GST on invoice ₹</Must><input name="gst_amount" /></label></ActionForm>}
       {s.gst_verification && big(s.gst_outstanding_paise) > 0n && pay('pay_gst', 'Record GST payment', s.gst_outstanding_paise)}</div>}
-    {s.status === 'approved' && d.hold && s.payment_status !== 'paid' && (s.hold_reason ? <ActionForm action={step('release')} label="Release hold" /> : <ActionForm action={step('hold')} label="Place hold"><label className="f">Reason<input name="reason" /></label></ActionForm>)}
+    {s.status === 'approved' && d.hold && s.payment_status !== 'paid' && (s.hold_reason ? <ActionForm action={step('release')} label="Release hold" /> : <ActionForm action={step('hold')} label="Place hold"><label className="f"><Must>Reason</Must><input name="reason" /></label></ActionForm>)}
     {s.status === 'approved' && s.payment_status === 'paid' && <p className="ok">Fully paid. Nothing is left to do here; see Payments and UTRs for the record.</p>}
     {(s.status === 'cancelled' || (s.status === 'approved' && !d.pay && !d.hold) || (s.status === 'prepared' && !d.approve && !d.prepare)) && <p className="muted">No action is available to your role on this settlement.</p>}
     </>}

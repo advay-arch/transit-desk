@@ -35,7 +35,7 @@ export async function previewBankBatch(db: Db, actor: Actor, opts: { ignoreBatch
       try { acct = decryptText(bk.account_number_enc); } catch { problems.push('Account number could not be read'); }
       if (acct && !ACCT.test(acct)) problems.push('Account number must be 9 to 18 digits');
     }
-    if (ben.status !== 'active') problems.push('Beneficiary is archived'); if (ben.placement_status !== 'approved') problems.push(`Beneficiary placement is ${ben.placement_status}`);
+    if (ben.status !== 'active') problems.push('Beneficiary is archived'); if (ben.placement_status !== 'approved') problems.push('Vendor is not approved: approve them on their page under Vendors');
     return sha([bk?.ifsc, acct, bk?.account_holder, ben.id].join('|'));
   };
   const lines: PreviewLine[] = [];

@@ -36,7 +36,7 @@ export default async function AdminOverview() {
       overrides: await n(`select count(*) n from edit_requests where decision='pending'`),
     };
     const ex = [
-      { label: 'Imports waiting for a Finance Head to approve', n: await n(`select count(*) n from import_batches where requires_approval and status='previewed' and (master <> 'daily_trips' or created_by = $1 or $2)`, [a.employeeId, true]), href: '/imports?filter=approval' },
+      { label: 'Imports waiting for a Finance Head to approve', n: await n(`select count(*) n from import_batches where requires_approval and status='previewed' and valid_rows > 0 and (master <> 'daily_trips' or created_by = $1 or $2)`, [a.employeeId, true]), href: '/imports?filter=approval' },
       { label: 'Imports with problem rows, nothing applied', n: await n(`select count(*) n from import_batches where error_rows>0 and status='previewed' and (master <> 'daily_trips' or created_by = $1 or $2)`, [a.employeeId, true]), href: '/imports?filter=problems' },
       { label: 'Rates waiting for approval', n: await list('rate_line', 'rate_pending'), href: '/masters/rate_line?filter=rate_pending' },
       { label: 'Vendors waiting for placement approval', n: await list('vendor', 'placement_pending'), href: '/masters/vendor?filter=placement_pending' },

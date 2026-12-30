@@ -96,7 +96,7 @@ async function compute(db: Db, vendorId: string, month: string, onboardingRaw: s
   const cost = sum('vendor_cost_paise'), extras = sum('extras_paise'), recoveries = sum('recoveries_paise'), bank = sum('advance_bank_paise'), diesel = sum('advance_diesel_paise'), extrasPaid = sum('extras_paid_paise');
   const gross = cost + extras - recoveries; const before = gross - bank - diesel - extrasPaid;
   const warnings: string[] = []; const errors: string[] = [];
-  if (v.placement_status !== 'approved') errors.push(`Vendor placement is "${v.placement_status}": only an approved vendor can be settled`);
+  if (v.placement_status !== 'approved') errors.push('This vendor is not approved. An Operations Head, Finance Head or the Administrator approves them on the vendor\u2019s page; then try again');
   let tdsPaise = 0n; const tdsPct: string | null = v.tds_pct === null ? null : String(v.tds_pct);
   if (lines.length) {
     if (tdsPct === null) errors.push('The Vendor Master has no TDS rate. Set it (0 if none applies) before preparing');
@@ -109,8 +109,9 @@ async function compute(db: Db, vendorId: string, month: string, onboardingRaw: s
   }
   const basePayable = before - tdsPaise - onb;
   if (lines.length && basePayable < 0n) errors.push('Deductions exceed what is payable: reduce the onboarding recovery or settle later');
-  let gstPaise = 0n; const gstPct: string | null = v.gst_registered && v.gst_billing ? (set.vendor_gst_pct || null) : null;
-  if (lines.length && v.gst_registered && v.gst_billing) { if (!gstPct) errors.push('Set the vendor GST % in Settings before preparing a GST-billing vendor'); else gstPaise = taxOn(gross > 0n ? gross : 0n, gstPct); }
+  let gstPaise = 0n; // GST is validated here, at billing, and nowhere earlier. A billing-only vendor issues GST bills without the "GST registered" tick.
+  const billsGst = !!v.gst_billing; const gstPct: string | null = billsGst ? (set.vendor_gst_pct || null) : null;
+  if (lines.length && billsGst) { if (!v.gstin) errors.push(`${v.name} issues GST bills but has no GSTIN. Add it on the vendor\u2019s page under Tax`); if (!gstPct) errors.push('The vendor GST % is not set. The Administrator sets it in Settings'); else gstPaise = taxOn(gross > 0n ? gross : 0n, gstPct); }
   const payees = [...new Set(lines.map((l) => l.beneficiary_id).filter((x): x is string => !!x))];
   if (payees.length > 1) warnings.push('LRs have different advance beneficiaries: Finance chooses the settlement beneficiary at approval');
   const beneficiary = payees.length === 1 ? payees[0] : vendorId;
@@ -118,7 +119,7 @@ async function compute(db: Db, vendorId: string, month: string, onboardingRaw: s
   const totals = { lr_count: lines.length, cost_paise: cost, extras_paise: extras, recoveries_paise: recoveries, advance_bank_paise: bank, advance_diesel_paise: diesel, extras_paid_paise: extrasPaid,
     gross_base_paise: gross, balance_before_deductions_paise: before, tds_pct: tdsPct, tds_paise: tdsPaise, onboarding_recovery_paise: onb, base_payable_paise: basePayable, gst_pct: gstPct, gst_paise: gstPaise };
   const hash = createHash('sha256').update(JSON.stringify({ vendorId, month, beneficiary, lines: lines.map((l) => [l.trip_id, ...[l.vendor_cost_paise, l.extras_paise, l.recoveries_paise, l.advance_bank_paise, l.advance_diesel_paise, l.extras_paid_paise].map(s)]), t: [tdsPct, s(tdsPaise), s(onb), gstPct, s(gstPaise)] })).digest('hex');
-  return { vendor: { id: vendorId, name: v.name as string, gstin: v.gstin as string | null, gst_billing: !!(v.gst_registered && v.gst_billing) }, month, lines, excluded, totals, beneficiary: { id: beneficiary, name: await nameOf(beneficiary), mixed: payees.length > 1, payee_ids: payees },
+  return { vendor: { id: vendorId, name: v.name as string, gstin: v.gstin as string | null, gst_billing: billsGst }, month, lines, excluded, totals, beneficiary: { id: beneficiary, name: await nameOf(beneficiary), mixed: payees.length > 1, payee_ids: payees },
     onboarding: { advanced_paise: s(ob.advanced), outstanding_paise: s(ob.outstanding) }, warnings, errors, hash,
     deferred: ['Maintenance and performance bonuses are deferred to a later phase and are not part of this settlement.'] };
 }

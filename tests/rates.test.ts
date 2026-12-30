@@ -180,12 +180,10 @@ describe('pre-loading eligibility and obligations', () => {
       void a;
     });
   });
-  it('scheduled GST applicability: before the effective IST time the vendor cannot be the GST billing vendor', async () => {
+  it('GST does not block a vehicle at trip time: it is checked at billing', async () => {
     await as(FIX.emp.omar, async (db) => {
-      await db.query(`update vendors set gst_effective_from=$2 where id=$1`, [FIX.vendor.roadFleet, T('2027-03-01T09:00')]);
-      const before = await checkVehicle(db, FIX.vehicle.v1, '2027-01-15', T('2027-03-01T08:59'));
-      expect(before.issues.map((i) => i.code)).toContain('vendor_gst_not_effective');
-      expect((await checkVehicle(db, FIX.vehicle.v1, '2027-01-15', T('2027-03-01T09:00'))).issues).toEqual([]);
+      await db.query(`update vendors set gst_billing=false, gst_registered=false where id=$1`, [FIX.vendor.roadFleet]);
+      expect((await checkVehicle(db, FIX.vehicle.v1, '2027-01-15')).issues).toEqual([]);
     });
   });
   it('V-FIX fixed contract exists for 1–14 Feb 2027 with ₹28,000 rent and ₹5/km', async () => {

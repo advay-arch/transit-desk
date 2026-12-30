@@ -10,7 +10,7 @@ export default async function AccessControl() {
   const d = await runOrDenied((db, a) => accessSnapshot(db, a));
   if (!d) notFound();
   const roles = SELECTABLE_ROLES.map((role) => ({ role, label: ROLE_LABEL[role], on: d.roles.find((r) => r.role === role)!.on }));
-  return (<><PageHead title="Access Control Levels" desc="One column per person, one row per thing they can do. Click a switch to change it; nothing is saved until you press Save. The Administrator always has everything and is not listed." />
+  return (<><PageHead title="Access Control Levels" />
     <AccessGrid people={d.people} roles={roles} action={saveAccessAction} />
   </>);
 }

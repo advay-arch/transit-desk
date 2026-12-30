@@ -5,7 +5,7 @@ import { AppError, conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
 import { saveAttachment, scanWorkbookZip, sniff } from './files';
-import { CHARGES, IMPORT_ORDER, LR_REQUIRED, MANDATORY, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
+import { CHARGES, IMPORT_ORDER, MANDATORY, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
 import { createRecord, updateRecord, type Row, canImport } from './masters/service';
 import { paiseToRupees } from './money';
 
@@ -209,7 +209,7 @@ export async function previewImport(db: Db, actor: Actor, p: { master: string; f
     const known = legacy ? (await db.query(`select id, revision from ${def.table} where legacy_id=$1 limit 1`, [legacy])).rows[0] : undefined;
     let action: 'create' | 'update' | 'unchanged' | null = null;
     // A new client with no "require_" column filled starts with every trip field required, the same as the form.
-    if (!known && p.master === 'client') raw.mandatory_fields ??= Object.fromEntries(MANDATORY.filter((m) => !LR_REQUIRED.includes(m.key)).map((m) => [m.key, true]));
+    if (!known && p.master === 'client') raw.mandatory_fields ??= Object.fromEntries(MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out'].includes(m.key)).map((m) => [m.key, true]));
     if (!errs.length && !known && p.master === 'rate_line') {
       const lane = JSON.stringify(['client_id', 'business_type', 'business_sub_type', 'vehicle_type', 'origin_place_id', 'destination_place_id', 'vehicle_id', 'vendor_id', 'applicable_from'].map((k) => String(raw[k] ?? '').toLowerCase()));
       if (lanes.has(lane)) errs.push(`Same origin, destination and terms as row ${lanes.get(lane)}`); else lanes.set(lane, n);
@@ -257,6 +257,7 @@ export async function commitImport(db: Db, actor: Actor, batchId: string, opts: 
     if (isSelf(actor, b.created_by)) throw forbidden('The uploader cannot approve their own import');
   } else if (!canImport(actor, def.entity)) requireAbility(actor, def.writeAbility);
   if (b.status === 'committed') return summarise(db, b, true);
+  if (b.status === 'rejected') throw conflict(`This upload was rejected: ${b.reject_reason}. Correct the file and upload it again.`);
   if (opts.skipBad && !b.valid_rows) throw conflict('Every row has a problem; there is nothing to import.');
   if (b.error_rows > 0 && !opts.skipBad) throw conflict(`${b.error_rows} problem row(s). Fix the file and upload a corrected version; nothing was imported.`);
   const rows = (await db.query('select * from import_rows where batch_id=$1 and ok order by row_no', [batchId])).rows;
@@ -278,6 +279,18 @@ export async function commitImport(db: Db, actor: Actor, batchId: string, opts: 
   await db.query(`update import_batches set status='committed', committed_by=$2::uuid, committed_at=now(), approved_by = case when requires_approval then $2::uuid end, approved_at = case when requires_approval then now() end where id=$1`, [batchId, actor.employeeId]);
   await audit(db, actor, { entityType: 'import_batch', entityId: batchId, action: 'commit', from: 'previewed', to: 'committed', detail: { master: b.master, created: rows.filter((r) => r.action === 'create').length, updated: rows.filter((r) => r.action === 'update').length } });
   return summarise(db, { ...b, status: 'committed' }, false);
+}
+
+/** The approver's "no": the same people who may approve, never the uploader (the Administrator aside). */
+export async function rejectImport(db: Db, actor: Actor, batchId: string, reason: string): Promise<void> {
+  requireAbility(actor, 'import.approve');
+  const b = (await db.query('select * from import_batches where id=$1 for update', [batchId])).rows[0];
+  if (!b) throw notFound('Batch not found');
+  if (!b.requires_approval || b.status !== 'previewed') throw conflict('This upload is not waiting for approval');
+  if (isSelf(actor, b.created_by)) throw forbidden('The uploader cannot reject their own import');
+  if (!reason.trim()) throw invalid({ reason: 'Give the reason' });
+  await db.query(`update import_batches set status='rejected', reject_reason=$2 where id=$1`, [batchId, reason.trim()]);
+  await audit(db, actor, { entityType: 'import_batch', entityId: batchId, action: 'reject', from: 'previewed', to: 'rejected', reason: reason.trim() });
 }
 
 export async function listBatches(db: Db, actor: Actor) {

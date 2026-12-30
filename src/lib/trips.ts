@@ -1,11 +1,12 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import type { Db } from './db';
-import { type Actor, can, loadActor, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner, isLimited } from './access';
+import { type Actor, can, loadActor, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner, isLimited, isAdmin } from './access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from './errors';
 import { audit } from './audit';
 import { consumeEditAuthorisation } from './work';
 import { windowSql, TRIP_UNRESOLVED, type HistoryWindow } from './retention';
 import { CHARGES, LR_REQUIRED, MANDATORY } from './masters/registry';
+import { categoryOf } from './business';
 import { preLoadingCheck, effectiveBillingVendorId, type Issue } from './eligibility';
 import { ensureLane, checkPlaceClient } from './lanes';
 import { buildQuote, type Quote } from './pricing';
@@ -68,7 +69,7 @@ export function cleanTripInput(raw: TripInput): { v: Row; e: Record<string, stri
   const e: Record<string, string> = {}; const v: Row = {};
   const str = (k: string) => String(raw[k] ?? '').trim();
   const hard = str('hard_lr_ref');
-  if (!hard) e.hard_lr_ref = 'Enter the hard-copy LR reference'; else if (hard.length > 40 || /[\r\n]/.test(hard)) e.hard_lr_ref = 'Use up to 40 characters on one line'; else v.hard_lr_ref = hard;
+  if (!hard) v.hard_lr_ref = null; else if (hard.length > 40 || /[\r\n]/.test(hard)) e.hard_lr_ref = 'Use up to 40 characters on one line'; else v.hard_lr_ref = hard;
   for (const k of ['client_id', 'vehicle_id', 'origin_place_id', 'destination_place_id']) { if (!str(k)) e[k] = 'Select a value'; else v[k] = str(k); }
   v.driver_id = str('driver_id') || null;
   const d = str('trip_date'); if (!isValidDate(d)) e.trip_date = 'Enter a valid trip date'; else v.trip_date = d;
@@ -147,7 +148,7 @@ async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date, requisi
   for (const k of ['origin_place_id', 'destination_place_id']) { const p = (await db.query('select status from places where id=$1', [t[k]])).rows[0]; if (!p || p.status !== 'active') e[k] = 'Select an active place'; }
   const veh = (await db.query('select status from vehicles where id=$1', [t.vehicle_id])).rows[0]; if (!veh) e.vehicle_id = 'Select a vehicle';
   if (client) for (const m of MANDATORY) {
-    if (client.mandatory_fields?.[m.key] !== true) continue;
+    if (client.mandatory_fields?.[m.key] !== true || m.key === 'consignee_address') continue; // the consignee picked on the requisition is the delivery address
     if (m.key === 'driver' ? !t.driver_id : !String(t.extra?.[m.key] ?? '').trim()) e[m.key === 'driver' ? 'driver_id' : `extra.${m.key}`] = `${m.label} is required for this client`;
   }
   if (requisition) for (const m of MANDATORY) if (LR_REQUIRED.includes(m.key) && !String(t.extra?.[m.key] ?? '').trim()) e[`extra.${m.key}`] = `${m.label} is required`;
@@ -157,6 +158,12 @@ async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date, requisi
   const issues = await eligibilityIssues(db, actor, t, at);
   if (issues.length) failIssues(issues);
   return { client, route };
+}
+
+/** Cement or non-cement, from the client's rate rows; blank when the client has both or none. */
+async function clientCategory(db: Db, clientId: string): Promise<string | null> {
+  const types = (await db.query(`select business_type from rate_lines where client_id=$1 and status='active' and approval_status='approved'`, [clientId])).rows.map((r) => r.business_type);
+  return categoryOf(types);
 }
 
 export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts: { id?: string; fixedId?: string } = {}): Promise<Row> {
@@ -170,6 +177,7 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
   const sup = (await db.query('select name, supply_type from vendors where id=$1', [vehicle.primary_vendor_id])).rows[0];
   if (sup && sup.supply_type && sup.supply_type !== 'both' && (sup.supply_type === 'fixed') !== !!vehicle.fixed_vehicle) throw invalid({ vehicle_id: `${sup.name} supplies ${sup.supply_type === 'fixed' ? 'fixed' : 'ad hoc'} vehicles only, but this vehicle is ${vehicle.fixed_vehicle ? 'fixed' : 'ad hoc'}` });
   const billing = effectiveBillingVendorId(vehicle);
+  if (!v.category) v.category = await clientCategory(db, v.client_id);
   { const pe = await checkPlaceClient(db, v.client_id, { origin_place_id: v.origin_place_id, destination_place_id: v.destination_place_id }); if (Object.keys(pe).length) throw invalid(pe); }
   v.route_id = (await ensureLane(db, actor, v.origin_place_id, v.destination_place_id)).id; // the lane behind origin → destination; no Route to pick
   const cols: Row = { ...v, primary_vendor_id: vehicle.primary_vendor_id, allocating_vendor_id: vehicle.allocated_by_other ? vehicle.allocating_vendor_id : null, billing_vendor_id: billing };
@@ -211,7 +219,7 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
   if (notOwner(actor, t.created_by)) throw forbidden('Only the executive who created this requisition can submit it');
   await validateForSubmit(db, actor, t, now, true);
   if (t.missing_reason) return transition(db, actor, t, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, t.missing_reason); // a returned missing trip stays on its own path
-  // Form-level money check: a fixed vehicle below the minimum margin cannot go forward; an ad hoc trip whose revenue is not above its cost goes straight to the Administrator.
+  // Form-level money check: a fixed vehicle below the minimum margin, or an ad hoc trip whose revenue is not above its cost, goes straight to the Administrator.
   const q = await buildQuote(db, actor, t);
   // Non-cement: cost and charges are the Operations Manager's to key in, so an executive's figures are not carried forward and nothing is judged yet.
   if (q.nonCement) {
@@ -220,7 +228,7 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
     const route = await reviewRoute(db, actor, managerId);
     return transition(db, actor, clean, 'requisition_submitted', 'requisition_submitted', { requisition_submitted_by: actor.employeeId, ...route }, null, route);
   }
-  const hard = q.blockers.filter((b) => ['fixed_min_margin', 'revenue_missing', 'vendor_cost_missing'].includes(b.code));
+  const hard = q.blockers.filter((b) => ['revenue_missing', 'vendor_cost_missing'].includes(b.code));
   if (hard.length) throw invalid({ manual_revenue: hard.map((b) => b.message).join(' ') });
   const route = q.needsAdmin ? { review_manager_id: null, review_level: 'administrator' } : await reviewRoute(db, actor, managerId);
   return transition(db, actor, t, 'requisition_submitted', 'requisition_submitted', { requisition_submitted_by: actor.employeeId, ...route }, null, route);
@@ -244,6 +252,14 @@ function assignedReviewer(actor: Actor, t: Row) {
   if (actor.role === 'operations_head' && t.review_level !== 'administrator') return;
   if (can(actor, 'trip.review') && t.review_level === 'manager' && t.review_manager_id === actor.employeeId) return;
   throw forbidden(`This trip is routed to ${t.review_level === 'manager' ? 'its reporting manager' : t.review_level === 'operations_head' ? 'the Operations Head' : 'the Administrator'}, not to your role`);
+}
+/** Why this person cannot decide the trip at its current step, in words for the screen. Null when they can (the Administrator always can). Same guards as the actions. */
+export function decisionBlock(actor: Actor, t: Row): string | null {
+  try {
+    if (['requisition_submitted', 'trip_submitted'].includes(t.status)) { assignedReviewer(actor, t); separate(actor, t); }
+    if (['missing_head_review', 'missing_finance_review'].includes(t.status)) { separate(actor, t); if (t.status === 'missing_finance_review' && isSelf(actor, t.requisition_reviewed_by)) return 'You gave the Operations Head approval, so a different person must give the Finance approval'; }
+    return null;
+  } catch (e) { if (e instanceof AppError) return e.message; throw e; }
 }
 /** Escalation: manager -> Operations Head -> Administrator. The creator or the current reviewer can escalate a stuck review. */
 export async function escalateReview(db: Db, actor: Actor, id: string, reason: string): Promise<Row> {
@@ -360,7 +376,7 @@ async function issue(db: Db, actor: Actor, t: Row, kind: string, reason: string 
   const lr = yearly ? `${s.lr_prefix}/${period}/${pad(seq, s.digits)}` : `${s.lr_prefix}-${pad(seq, s.digits)}`;
   const no = yearly ? `TRIP/${period}/${pad(tseq, 6)}` : `TRIP-${pad(tseq, 6)}`;
   const out = await transition(db, actor, t, 'issued', kind, { trip_no: no, lr_no: lr, lr_seq: seq, issued_at: now, issued_by: actor.employeeId, quote: q, rate_line_id: q.rate!.id }, reason, { tripNo: no, lrNo: lr, quoteHash: q.hash, rate: q.rate });
-  await notify(db, actor.orgId, { key: `trip.created:${t.id}`, kind: 'trip_created', title: `LR ${lr} issued`, body: `LR ${lr} (${no}) was issued for hard-copy LR ${t.hard_lr_ref}.`, link: `/trips/${t.id}`, roles: RECIPIENT_ROLES.trip_created, also: [t.created_by] });
+  await notify(db, actor.orgId, { key: `trip.created:${t.id}`, kind: 'trip_created', title: `LR ${lr} issued`, body: `LR ${lr} (${no}) was issued for hard-copy LR ${t.hard_lr_ref ?? '(none)'}.`, link: `/trips/${t.id}`, roles: RECIPIENT_ROLES.trip_created, also: [t.created_by] });
   return out;
 }
 function quoteGate(q: Quote, seen?: string | null) {
@@ -447,7 +463,7 @@ export async function reviewMissingTrip(db: Db, actor: Actor, id: string, decisi
 
 // ---------- reads ----------
 const SORTS: Record<string, string> = { newest: 't.created_at desc', trip_date: 't.trip_date desc, t.created_at desc', status: 't.status, t.trip_date desc', client: 'c.name, t.trip_date desc', lr: 't.lr_no desc nulls last' };
-export interface TripFilter { q?: string; status?: string; clientId?: string; stage?: string; sort?: string; page?: number; limit?: number; mine?: boolean; vendorId?: string; from?: string; to?: string; window?: HistoryWindow }
+export interface TripFilter { q?: string; status?: string; clientId?: string; stage?: string; sort?: string; page?: number; limit?: number; mine?: boolean; forMe?: boolean; vendorId?: string; from?: string; to?: string; window?: HistoryWindow }
 const STAGES: Record<string, string[]> = {
   requisition: ['draft', 'requisition_submitted', 'requisition_returned'], trip: ['trip_draft', 'trip_submitted'],
   missing: ['missing_head_review', 'missing_finance_review'], issued: ['issued'],
@@ -471,6 +487,13 @@ export async function listTrips(db: Db, actor: Actor, f: TripFilter = {}) {
   if (f.stage && STAGES[f.stage]) add('t.status = any(?)', STAGES[f.stage]);
   if (f.clientId) add('t.client_id = ?', f.clientId);
   if (f.mine) add('t.created_by = ?', actor.employeeId);
+  if (f.forMe && !isAdmin(actor)) { // only what decisionBlock would let this person decide
+    p.push(actor.employeeId); const me = `$${p.length}`;
+    w.push(`not coalesce(${me}::uuid in (t.created_by, t.requisition_submitted_by, t.trip_submitted_by), false)`);
+    if (actor.role === 'operations_head') w.push(`(t.status not in ('requisition_submitted','trip_submitted') or t.review_level is distinct from 'administrator')`);
+    else w.push(`(t.status not in ('requisition_submitted','trip_submitted') or (t.review_level = 'manager' and t.review_manager_id = ${me}))`);
+    w.push(`(t.status <> 'missing_finance_review' or t.requisition_reviewed_by is distinct from ${me})`);
+  }
   if (f.vendorId) add('t.billing_vendor_id = ?', f.vendorId);
   if (f.from) add('t.trip_date >= ?', f.from); if (f.to) add('t.trip_date <= ?', f.to);
   if (f.window && !f.from && !f.to) w.push(windowSql('t.trip_date', TRIP_UNRESOLVED('t'), f.window, p));
@@ -524,7 +547,7 @@ export async function setReportingManager(db: Db, actor: Actor, employeeId: stri
     // A reporting manager reviews requisitions, so they must be an active person who may review trips (give the permission first if not).
     const m = await loadActor(db, managerId).catch(() => null);
     if (!m || m.status !== 'active') throw invalid({ manager_id: 'Choose an active person' });
-    if (!can(m, 'trip.review')) throw invalid({ manager_id: 'This person cannot review trips yet. Give them "Review a requisition and approve a trip" under their access first' });
+    if (!can(m, 'trip.review')) throw invalid({ manager_id: 'This person cannot review trips yet. Tick "Approve requisitions and issue LRs" for them under their access first' });
     // No loops: the new manager must not already report (directly or further up) to this person.
     const loop = (await db.query(`with recursive up as (select manager_id from reporting_managers where employee_id=$1 union select r.manager_id from reporting_managers r join up on r.employee_id=up.manager_id) select 1 from up where manager_id=$2`, [managerId, employeeId])).rowCount;
     if (loop) throw invalid({ manager_id: 'That would make a loop: this person already sits above them' });
@@ -540,10 +563,9 @@ export async function listReportingManagers(db: Db) {
 export async function correctTrip(db: Db, actor: Actor, id: string, raw: { driver_id: string; consignee: string; hard_lr_ref: string }) {
   const t = await load(db, actor, id, true);
   if (t.status === 'cancelled') throw conflict('A cancelled trip cannot be edited');
-  const next = { driver_id: raw.driver_id || null, consignee: raw.consignee.trim(), hard_lr_ref: raw.hard_lr_ref.trim() };
+  const next = { driver_id: raw.driver_id || null, consignee: raw.consignee.trim(), hard_lr_ref: raw.hard_lr_ref.trim() || null };
   const e: FieldErrors = {};
   if (!next.consignee) e.consignee = 'Consignee is required';
-  if (!next.hard_lr_ref) e.hard_lr_ref = 'Hard-copy LR number is required';
   if (t.driver_id && !next.driver_id) e.driver_id = 'Choose a driver';
   if (next.driver_id && next.driver_id !== t.driver_id) {
     const d = (await db.query('select status, vendor_id from drivers where id=$1', [next.driver_id])).rows[0];

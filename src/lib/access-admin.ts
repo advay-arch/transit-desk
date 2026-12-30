@@ -79,7 +79,7 @@ export async function accessSnapshot(db: Db, actor: Actor) {
   return { people, roles };
 }
 
-export interface AccessChanges { people?: { id: string; role?: Role; set: Record<string, boolean> }[]; roles?: { role: Role; set: Record<string, boolean> }[] }
+export interface AccessChanges { people?: { id: string; role?: Role; scope?: 'all'; set: Record<string, boolean> }[]; roles?: { role: Role; set: Record<string, boolean> }[] }
 
 /** Applies only the cells that were changed, to many people and job types at once. Runs inside the caller's transaction: all or nothing. */
 export async function saveAccessChanges(db: Db, actor: Actor, changes: AccessChanges, reason?: string) {
@@ -93,7 +93,7 @@ export async function saveAccessChanges(db: Db, actor: Actor, changes: AccessCha
     try {
       if (p.role && p.role !== row.role) {
         if (!SELECTABLE_ROLES.includes(p.role)) throw invalid({ role: `${ROLE_LABEL[p.role] ?? p.role} cannot be given here` });
-        await updateEmployee(db, actor, p.id, { role: p.role, reason: reason ?? 'Access Control Levels', ...(p.role === 'finance_head' ? {} : { finance_direct_limit: '' }) });
+        await updateEmployee(db, actor, p.id, { role: p.role, reason: reason ?? 'Access Control Levels', ...(p.role === 'operations_manager' ? { manager_scope_type: p.scope } : {}), ...(p.role === 'finance_head' ? {} : { finance_direct_limit: '' }) });
       }
       if (Object.keys(p.set).length) {
         const who = await loadActor(db, p.id);

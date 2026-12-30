@@ -1,4 +1,5 @@
 'use client';
+import { Must } from '@/components/Must';
 import { useEffect, useState } from 'react';
 import type { FormState } from '@/lib/server';
 import { rupeesToPaise, formatInr } from '@/lib/money';
@@ -23,9 +24,9 @@ export function ReceiptForm({ action, clientId, invoices, today, mixedOk, reques
       <input type="hidden" name="client_id" value={clientId} /><input type="hidden" name="request_key" value={requestKey} />
       {state?.message && <div className={state.ok ? 'ok' : 'err'} role="status">{state.message}</div>}
       <div className="grid2">
-        <label className="f">Received on<input type="date" name="received_date" defaultValue={today} max={today} />{e.received_date && <span className="err">{e.received_date}</span>}</label>
-        <label className="f">Bank amount ₹<input name="bank" inputMode="decimal" />{e.bank && <span className="err">{e.bank}</span>}</label>
-        <label className="f">Bank reference<input name="bank_ref" />{e.bank_ref && <span className="err">{e.bank_ref}</span>}</label>
+        <label className="f"><Must>Received on</Must><input type="date" name="received_date" defaultValue={today} max={today} />{e.received_date && <span className="err">{e.received_date}</span>}</label>
+        <label className="f"><Must>Bank amount ₹</Must><input name="bank" inputMode="decimal" />{e.bank && <span className="err">{e.bank}</span>}</label>
+        <label className="f"><Must>Bank reference</Must><input name="bank_ref" />{e.bank_ref && <span className="err">{e.bank_ref}</span>}</label>
         <label className="f">TDS withheld ₹<input name="tds" inputMode="decimal" />{e.tds && <span className="err">{e.tds}</span>}</label>
         <label className="f">TDS certificate / deduction reference{tds > 0n && ' (required)'}<input name="tds_ref" aria-invalid={tds > 0n && !(v.tds_ref ?? '').trim()} />{(e.tds_ref || (tds > 0n && !(v.tds_ref ?? '').trim())) && <span className="err">{e.tds_ref ?? 'Client TDS needs its certificate or deduction reference'}</span>}</label></div>
       <table className="stacked cardrows"><thead><tr><th>Invoice</th><th>Due</th><th className="num">Outstanding</th><th>Apply bank ₹</th><th>Apply TDS ₹</th></tr></thead><tbody>

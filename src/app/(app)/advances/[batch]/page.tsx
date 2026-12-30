@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
@@ -24,15 +25,15 @@ export default async function BatchPage({ params, searchParams }: { params: Prom
     <div className="next"><strong>Next:</strong> {next}</div>
     <Stats items={[{ label: 'Bank total', value: formatInr(sum((g) => g.bank)) }, { label: 'Diesel total', value: formatInr(sum((g) => g.diesel)) }, { label: 'Sheet total', value: formatInr(sum((g) => g.total)) }, { label: 'Vendors paid', value: `${d.groups.length - unpaid} of ${d.groups.length}` }]} />
     <div className="actions noprint"><a className="btn secondary" href={`/api/advances/${b.id}/export`}>Export Excel (internal)</a>
-      {b.status === 'draft' && d.verify && (b.prepared_by === d.me ? <span className="muted">You prepared this sheet; a different Finance checker must verify it.</span> : <><ActionForm action={batchStep.bind(null, b.id, 'verify')} label="Verify sheet" primary /><ActionForm action={batchStep.bind(null, b.id, 'return')} label="Return" danger><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm></>)}
-      {b.status === 'verified' && d.verify && b.prepared_by !== d.me && <ActionForm action={batchStep.bind(null, b.id, 'return')} label="Return sheet" danger><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm>}</div>
+      {b.status === 'draft' && d.verify && (b.prepared_by === d.me ? <span className="muted">You prepared this sheet; a different Finance checker must verify it.</span> : <><ActionForm action={batchStep.bind(null, b.id, 'verify')} label="Verify sheet" primary /><ActionForm action={batchStep.bind(null, b.id, 'return')} label="Return" danger><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must></ActionForm></>)}
+      {b.status === 'verified' && d.verify && b.prepared_by !== d.me && <ActionForm action={batchStep.bind(null, b.id, 'return')} label="Return sheet" danger><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must></ActionForm>}</div>
     <nav className="tabs" aria-label="Sheet sections">{[['overview', 'Vendors & payments'], ['allocations', 'LR allocations'], ['history', 'History']].map(([k, l]) => <Link key={k} href={`/advances/${b.id}?tab=${k}`} scroll={false} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
     {on('overview') && d.groups.map((g) => { const p = paidBy.get(g.vendorId); return (<div className="card" key={g.vendorId}><h3 style={{ marginTop: 0 }}>{g.vendor}</h3>
       <dl className="kv"><dt>Bank</dt><dd>{formatInr(g.bank)}</dd><dt>Diesel</dt><dd>{formatInr(g.diesel)}</dd><dt>Total</dt><dd>{formatInr(g.total)} across {g.rows.length} LR{g.rows.length === 1 ? '' : 's'}</dd></dl>
       {p ? <div className="paid"><span className="badge good">{p.kind === 'diesel_only' ? 'Diesel-only receipt recorded' : `UTR ${p.utr}`}</span> paid {p.paid_on} · {formatInr(p.amount_paise)} · recorded {formatIst(p.recorded_at)} by {d.names[p.recorded_by]}
-        {d.utr && p.kind === 'bank' && <ActionForm action={paymentReturnAction.bind(null, b.id, p.id)} label="Mark returned" danger><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm>}</div>
+        {d.utr && p.kind === 'bank' && <ActionForm action={paymentReturnAction.bind(null, b.id, p.id)} label="Mark returned" danger><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must></ActionForm>}</div>
         : b.status === 'verified' && d.utr ? <ActionForm action={paymentAction.bind(null, b.id, g.vendorId)} label={g.bank === 0n ? 'Record diesel-only receipt' : 'Record payment (synthetic)'} primary>
-          <input type="date" name="paid_on" defaultValue={istDate(new Date())} aria-label="Payment date" />{g.bank > 0n && <><input name="utr" placeholder="UTR (synthetic)" aria-label="UTR" size={18} /><input name="amount" placeholder={`Amount ₹ (${(Number(g.bank) / 100).toFixed(2)})`} aria-label="Amount paid" inputMode="decimal" /></>}</ActionForm> : <p className="muted">Not paid yet.</p>}
+          <Must><input type="date" name="paid_on" defaultValue={istDate(new Date())} aria-label="Payment date" /></Must>{g.bank > 0n && <><Must><input name="utr" placeholder="UTR (synthetic)" aria-label="UTR" size={18} /></Must><Must><input name="amount" placeholder={`Amount ₹ (${(Number(g.bank) / 100).toFixed(2)})`} aria-label="Amount paid" inputMode="decimal" /></Must></>}</ActionForm> : <p className="muted">Not paid yet.</p>}
     </div>); })}
     {on('allocations') && d.groups.map((g) => (<div className="card" key={g.vendorId}><h3 style={{ marginTop: 0 }}>{g.vendor}</h3>
       <table className="cardrows"><thead><tr><th>LR</th><th>Hard-copy</th><th>Date</th><th>Vehicle</th><th>Diesel L</th><th>Diesel ₹</th><th>Bank ₹</th><th>Total ₹</th><th>Payee (frozen at verification)</th></tr></thead><tbody>

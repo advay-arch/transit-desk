@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import Link from 'next/link';
 import { RangeSwitch } from '@/components/List';
 import { runOrDenied } from '@/lib/server';
@@ -29,8 +30,8 @@ export default async function Settlements({ searchParams }: { searchParams: Prom
     {d.overdue.length > 0 && <div role="alert" className="blocker"><strong>Overdue vendor balances ({d.overdue.length})</strong>
       <ul>{d.overdue.map((o) => <li key={o.id}><Link href={`/settlements/${o.id}`}>{o.settlement_no}</Link> {o.vendor}: {formatInr(o.overdue_paise)} payable, {o.days_overdue} day(s) past {o.due_date}{o.on_hold && <> · <Pill tone="warn">On hold</Pill> {o.hold_reason}</>}</li>)}</ul></div>}
     <div className="listbar"><span /><RangeSwitch path="/settlements" full={sp.history === '1'} /></div>
-    <form className="toolbar" action="/settlements" role="search"><select name="vendor" defaultValue={sp.vendor ?? ''} aria-label="Vendor"><option value="">Choose a vendor</option>{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select>
-      <input name="month" type="month" defaultValue={sp.month} required aria-label="Settlement month" /><input name="onb" defaultValue={sp.onb} placeholder="Onboarding recovery ₹" aria-label="Onboarding recovery" size={8} /><button>Preview</button></form>
+    <form className="toolbar" action="/settlements" role="search"><Must><select name="vendor" defaultValue={sp.vendor ?? ''} aria-label="Vendor"><option value="">Choose a vendor</option>{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></Must>
+      <Must><input name="month" type="month" defaultValue={sp.month} required aria-label="Settlement month" /></Must><input name="onb" defaultValue={sp.onb} placeholder="Onboarding recovery ₹" aria-label="Onboarding recovery" size={8} /><button>Preview</button></form>
     {pv?.failed && <p className="err">{pv.failed}</p>}
     {pv && !pv.failed && <Panel title={`Preview · ${pv.vendor.name} · ${pv.month}`} sub="Step 1 of 5. A preview changes nothing. Billing prepares it, Finance approves it, then the net amount and GST are paid separately.">
       {pv.month_closed && <p><Pill tone="warn">Month closed</Pill></p>}
@@ -51,7 +52,7 @@ export default async function Settlements({ searchParams }: { searchParams: Prom
       {pg.rows.map((r) => <tr key={r.id}><td data-label="Settlement"><Link href={`/settlements/${r.id}`}>{r.settlement_no}</Link></td><td data-label="Vendor">{r.vendor_name}</td><td data-label="Beneficiary">{r.beneficiary_name}</td><td data-label="Month">{r.month}</td><td data-label="LRs" className="num">{r.lr_count}</td><td data-label="Non-GST" className="num">{formatInr(r.base_payable_paise)}</td><td data-label="GST" className="num">{formatInr(r.gst_paise)}</td><td data-label="Outstanding" className="num">{r.status === 'approved' ? formatInr(r.outstanding_paise) : '—'}</td><td data-label="Due">{r.due_date ? String(r.due_date).slice(0, 10) : '—'}</td><td data-label="Status"><Pill tone={r.payment_status === 'paid' ? 'good' : r.hold_reason ? 'bad' : 'warn'}>{r.hold_reason ? 'On hold' : r.payment_status.replaceAll('_', ' ').replace('gst', 'GST')}</Pill></td></tr>)}
       {!rows.length && <tr><td colSpan={10} className="muted">{holds ? 'No settlement is on hold.' : step ? 'Nothing at this stage.' : 'No settlements yet.'}</td></tr>}</tbody></table></div><Pager of={pg} path="/settlements" sp={sp} /></Panel>
     {(d.fin || d.onboard) && <div className="card"><h3 style={{ marginTop: 0 }}>Finance</h3>
-      {d.fin && <ActionForm action={closeMonthAction} label="Close settlement month"><label className="f">Month (ended)<input name="month" type="month" /></label></ActionForm>}
-      {d.onboard && <ActionForm action={onboardingAction} label="Record onboarding advance"><label className="f">Vendor<select name="vendor_id">{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f">Amount ₹<input name="amount" /></label><label className="f">Reference<input name="reference" /></label></ActionForm>}</div>}
+      {d.fin && <ActionForm action={closeMonthAction} label="Close settlement month"><label className="f"><Must>Month (ended)</Must><input name="month" type="month" /></label></ActionForm>}
+      {d.onboard && <ActionForm action={onboardingAction} label="Record onboarding advance"><label className="f"><Must>Vendor</Must><select name="vendor_id">{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f"><Must>Amount ₹</Must><input name="amount" /></label><label className="f"><Must>Reference</Must><input name="reference" /></label></ActionForm>}</div>}
   </>);
 }

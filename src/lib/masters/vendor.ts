@@ -35,8 +35,8 @@ export async function setKyc(db: Db, actor: Actor, vendorId: string, status: 'pe
   if (v.kyc_status === status) throw conflict(`KYC is already ${status}`);
   await adminGuard(db, actor, 'vendor', vendorId, ['kyc_status']);
   if (status === 'verified') {
-    const docs = (await db.query(`select count(*)::int n from attachments where owner_type='vendor' and owner_id=$1 and kind='kyc'`, [vendorId])).rows[0].n;
-    if (!docs) throw invalid({ status: 'Upload at least one KYC document before verifying' });
+    const docs = (await db.query(`select count(*)::int n from attachments where owner_type='vendor' and owner_id=$1`, [vendorId])).rows[0].n;
+    if (!docs) throw invalid({ status: 'No document is attached to this vendor yet. Upload the PAN card or GST certificate under \u201cProof and documents\u201d on this page, then verify' });
   }
   if (status === 'rejected' && !note?.trim()) throw invalid({ reason: 'A reason is required to reject KYC' });
   const r = await db.query(`update vendors set kyc_status=$2, kyc_note=$3, kyc_by=$4, kyc_at=now(), revision=revision+1, updated_by=$4, updated_at=now() where id=$1 returning *`, [vendorId, status, note?.trim() || null, actor.employeeId]);

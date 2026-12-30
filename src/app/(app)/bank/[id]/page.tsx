@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
@@ -27,7 +28,7 @@ export default async function BankBatch({ params, searchParams }: { params: Prom
       <Panel title="Where this batch stands"><ol className="steps">{STEPS.map(([k, l]) => <li key={k} aria-current={!reached(k) && STEPS.findIndex(([x]) => !reached(x)) === STEPS.findIndex(([x]) => x === k) ? 'step' : undefined} className={reached(k) ? 'done' : ''}>{l}{reached(k) ? ' — done' : ''}</li>)}</ol>
         <p>{rec.total_matches ? <Pill tone="good">Total matches the lines</Pill> : <Pill tone="bad">Total does not match the lines</Pill>} Status <strong>{b.status}</strong> · {rec.rows.length} line(s) · awaiting payment {formatInr(rec.awaiting_paise)} · paid {formatInr(rec.paid_paise)} · mismatches {rec.mismatches} · warnings {rec.warnings}</p></Panel>
       {d.approve && b.status === 'prepared' && (b.prepared_by === d.me ? <p className="muted">You prepared this batch; a different Finance user must approve it.</p> : <ActionForm action={bankApproveAction.bind(null, id)} label="Approve batch" />)}
-      {d.gen && b.status !== 'cancelled' && <ActionForm action={bankCancelAction.bind(null, id)} label="Cancel batch" danger><label className="f">Reason<input name="reason" /></label></ActionForm>}
+      {d.gen && b.status !== 'cancelled' && <ActionForm action={bankCancelAction.bind(null, id)} label="Cancel batch" danger><label className="f"><Must>Reason</Must><input name="reason" /></label></ActionForm>}
     </>}
     {tab === 'lines' && <Panel title="Lines in this batch" sub="Frozen when the batch was prepared. Account numbers are never shown here."><div className="scrollx"><table className="cardrows"><thead><tr><th>Ref</th><th>Source</th><th>Leg</th><th>Beneficiary</th><th className="num">Amount</th></tr></thead><tbody>
       {rec.rows.map((r) => <tr key={r.ref}><td>{r.ref}</td><td>{target(r) ? <Link href={target(r)!}>{r.source}</Link> : r.source}</td><td>{r.leg}{r.lrs.length > 0 && <details><summary>{r.lrs.length} LR</summary><ul>{r.lrs.map((x: any) => <li key={x.trip_id + String(x.advance_id)}>{x.lr_no} · {formatInr(x.amount_paise)}</li>)}</ul></details>}</td><td>{r.beneficiary}</td><td className="num">{formatInr(r.amount_paise)}</td></tr>)}</tbody></table></div></Panel>}

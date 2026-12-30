@@ -1,7 +1,8 @@
 'use client';
+import { Must } from '@/components/Must';
 import { useActionState, useRef, useState } from 'react';
 import type { FormState } from '@/lib/server';
-import { importCommit, importPreview } from '@/app/actions';
+import { importCommit, importPreview, importReject } from '@/app/actions';
 
 const rows = (n: number) => `${n} record${n === 1 ? '' : 's'}`;
 
@@ -17,7 +18,7 @@ export function ImportPanel({ types, initial }: { types: { value: string; label:
       <label className={`drop${over ? ' over' : ''}`} onDragOver={() => setOver(true)} onDragLeave={() => setOver(false)} onDrop={() => setOver(false)}>
         <strong>{pending ? 'Checking your file…' : file || 'Drop an Excel or CSV file, or click to choose'}</strong>
         
-        <input type="file" name="file" accept=".xlsx,.csv" required aria-label="CSV or Excel file" onChange={(e) => { if (!e.target.files?.length) return; setFile(e.target.files[0].name); form.current?.requestSubmit(); }} />
+        <Must><input type="file" name="file" accept=".xlsx,.csv" required aria-label="CSV or Excel file" onChange={(e) => { if (!e.target.files?.length) return; setFile(e.target.files[0].name); form.current?.requestSubmit(); }} /></Must>
       </label>
       <button className="secondary sm" disabled={pending}>Check file</button>
     </form>
@@ -52,5 +53,7 @@ function Result({ s, label }: { s: NonNullable<FormState>; label: string }) {
 
 export function ApproveBatch({ batchId, ready, blocked }: { batchId: string; ready: number; blocked: number }) {
   const [s, a, pending] = useActionState(importCommit.bind(null, batchId), undefined as FormState);
-  return <form action={a}>{blocked > 0 && <input type="hidden" name="skip" value="1" />}<button disabled={pending || !ready}>{pending ? 'Applying…' : blocked > 0 ? `Skip ${blocked} problem row(s) and apply the rest` : 'Approve and apply import'}</button>{s?.message && <span className={s.ok ? 'ok-inline' : 'err'} role="status"> {s.message}</span>}</form>;
+  const [r, ra, rejecting] = useActionState(importReject.bind(null, batchId), undefined as FormState);
+  return <><form action={a}>{blocked > 0 && <input type="hidden" name="skip" value="1" />}<button disabled={pending || !ready}>{pending ? 'Applying…' : blocked > 0 ? `Skip ${blocked} problem row(s) and apply the rest` : 'Approve and apply import'}</button>{s?.message && <span className={s.ok ? 'ok-inline' : 'err'} role="status"> {s.message}</span>}</form>
+    <form action={ra}><Must><input name="reason" placeholder="Reason for rejecting" aria-label="Reason for rejecting" required /></Must> <button className="secondary danger" disabled={rejecting}>Reject upload</button>{r?.message && <span className={r.ok ? 'ok-inline' : 'err'} role="status"> {r.message}</span>}</form></>;
 }

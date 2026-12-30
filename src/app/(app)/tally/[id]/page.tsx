@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can } from '@/lib/access';
@@ -22,8 +23,8 @@ export default async function TallyExport({ params }: { params: Promise<{ id: st
     <table className="cardrows"><thead><tr><th>Voucher</th><th>Type</th><th>Debit</th><th>Credit</th><th className="num">Amount</th><th>Outcome</th></tr></thead><tbody>
       {d.rows.map((r: any) => <tr key={r.voucher_no}><td>{r.voucher_no}</td><td>{r.voucher_type}</td><td>{r.debit_ledger}</td><td>{r.credit_ledger}</td><td className="num">{formatInr(r.amt)}</td><td>{r.outcome}{r.tally_ref ? ` · ${r.tally_ref}` : ''}{r.reject_reason ? ` · ${r.reject_reason}` : ''}</td></tr>)}</tbody></table>
     <p>Exported {d.st.exported.n} · accepted {d.st.accepted.n} ({formatInr(d.st.accepted.paise)}) · rejected {d.st.rejected.n} · {d.st.reconciled ? 'reconciled to the export total' : 'does not reconcile'}{d.st.company ? ` · test company ${d.st.company} (${d.st.evidence_ref})` : ''}</p>
-    {d.gen && <ActionForm action={tallyOutcomeAction.bind(null, id)} label="Record import result"><label className="f">Tally test company<input name="company" /></label><label className="f">Import log reference<input name="evidence_ref" /></label><label className="f">One voucher per line: voucher no, accepted, Tally id  — or —  voucher no, rejected, reason<textarea name="results" rows={4} /></label></ActionForm>}
-    {d.gen && d.e.status === 'generated' && <ActionForm action={tallyCancelAction.bind(null, id)} label="Cancel export" danger><label className="f">Reason<input name="reason" /></label></ActionForm>}
+    {d.gen && <ActionForm action={tallyOutcomeAction.bind(null, id)} label="Record import result"><label className="f"><Must>Tally test company</Must><input name="company" /></label><label className="f"><Must>Import log reference</Must><input name="evidence_ref" /></label><label className="f"><Must>One voucher per line: voucher no, accepted, Tally id  — or —  voucher no, rejected, reason</Must><textarea name="results" rows={4} /></label></ActionForm>}
+    {d.gen && d.e.status === 'generated' && <ActionForm action={tallyCancelAction.bind(null, id)} label="Cancel export" danger><label className="f"><Must>Reason</Must><input name="reason" /></label></ActionForm>}
     <h3>Audit trail</h3><ul>{d.trail.map((t: any) => <li key={t.id}>{String(t.at).slice(0, 16)} · {t.actor ?? 'system'} · {t.action}{t.reason ? ` — ${t.reason}` : ''}</li>)}</ul>
   </>);
 }

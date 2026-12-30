@@ -143,7 +143,7 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
   return {
     overrides: ov,
     employeeId: row.id, orgId: row.org_id, role: row.role, status: row.status, effectiveFrom: row.effective_from,
-    assignedClientIds: row.assigned_client_ids ?? [], managerScopeType: row.manager_scope_type, managerScopeValue: row.manager_scope_value,
+    assignedClientIds: row.role === 'administrator' ? [] : row.assigned_client_ids ?? [], /* no client limit ever narrows the Administrator */ managerScopeType: row.manager_scope_type, managerScopeValue: row.manager_scope_value,
     financeLimitPaise: row.finance_direct_limit_paise === null ? null : BigInt(row.finance_direct_limit_paise),
   };
 }

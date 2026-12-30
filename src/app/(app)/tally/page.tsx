@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
@@ -26,7 +27,7 @@ export default async function Tally({ searchParams }: { searchParams: Promise<Re
   return (<>
     <PageHead title="Tally export" desc="Accounting entries ready for Tally. Each entry is exported once. A downloaded file shows as exported; it is marked accepted only after Finance records the Tally result." />
     <p role="note" className="card"><strong>SYNTHETIC mapping and file layout</strong> until Finance supplies the Tally import format and ledger mapping. Do not import this file into a live company.</p>
-    <form className="toolbar" action="/tally" aria-label="Reporting period"><label>From <input type="date" name="from" defaultValue={from} /></label><label>To <input type="date" name="to" defaultValue={to} /></label><button>Preview</button></form>
+    <form className="toolbar" action="/tally" aria-label="Reporting period"><label><Must>From </Must><input type="date" name="from" defaultValue={from} /></label><label><Must>To </Must><input type="date" name="to" defaultValue={to} /></label><button>Preview</button></form>
     {pv ? <>
       <Stats items={[{ label: 'Reporting period', value: `${from} → ${to}`, hint: `${pv.entries_in_period} ledger entr${pv.entries_in_period === 1 ? 'y' : 'ies'} posted` }, { label: 'Exportable now', value: pv.vouchers.length, hint: formatInr(pv.total_paise) }, { label: 'Blockers', value: pv.blockers.length }, { label: 'Already exported', value: pv.exported.length }, { label: 'Balanced', value: pv.vouchers.length ? 'Dr = Cr' : '—', hint: `Dr ${formatInr(pv.debit_total_paise)} · Cr ${formatInr(pv.credit_total_paise)}` }]} />
       {pv.blockers.length > 0 && <div role="alert" className="blocker"><strong>Fix before exporting: {pv.blockers.length} entr{pv.blockers.length === 1 ? 'y' : 'ies'} cannot be mapped.</strong> The whole period is held until they are fixed.

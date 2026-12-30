@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { Flow, PageHead } from '@/components/ui';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, isAdmin } from '@/lib/access';
 import { ADVANCE_LABEL, ADVANCE_WAITING, eligibleLrs, listAdvances } from '@/lib/advances';
 import { formatInr } from '@/lib/money';
 import { MasterTableForm } from './BatchForm';
@@ -16,7 +16,7 @@ export default async function Advances({ searchParams }: { searchParams: Promise
   const sheetWhere = sp.sheet === 'checker' ? `where b.status='draft' and b.prepared_by <> $1` : sp.sheet === 'payment' ? `where b.status='verified'` : '';
   const d = await runOrDenied(async (db, a) => ({
     rows: await listAdvances(db, a, { status: sp.status || undefined, q: sp.q }), all: await listAdvances(db, a, { q: sp.q }), eligible: await eligibleLrs(db, a),
-    batches: can(a, 'advance.prepare') || can(a, 'advance.verify') || can(a, 'advance.utr') ? (await db.query(`select b.*, (select count(*)::int from advance_batch_rows r where r.batch_id=b.id) n, (select coalesce(sum(bank_paise),0)::text from advance_batch_rows r where r.batch_id=b.id) bank from advance_batches b ${sheetWhere} order by created_at desc`, sp.sheet === 'checker' ? [a.employeeId] : [])).rows : [],
+    batches: can(a, 'advance.prepare') || can(a, 'advance.verify') || can(a, 'advance.utr') ? (await db.query(`select b.*, (select count(*)::int from advance_batch_rows r where r.batch_id=b.id) n, (select coalesce(sum(bank_paise),0)::text from advance_batch_rows r where r.batch_id=b.id) bank from advance_batches b ${sheetWhere} order by created_at desc`, sp.sheet === 'checker' ? [isAdmin(a) ? '00000000-0000-0000-0000-000000000000' : a.employeeId] : [])).rows : [],
     prepare: can(a, 'advance.prepare'),
   }));
   if (!d) return <Denied />;

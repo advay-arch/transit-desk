@@ -12,7 +12,7 @@ import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
 export type Row = Record<string, any>;
 
-const FROZEN_AFTER_ACTIVATION_EXCEPT = new Set(['signed_ref', 'order_type', 'onboarding_recovery_terms', 'supersedes_id']);
+const FROZEN_AFTER_ACTIVATION_EXCEPT = new Set(['signed_ref', 'order_type', 'onboarding_recovery_terms', 'supersedes_id', 'origin_address', 'destination_address']);
 
 function uniqueFieldError(def: MasterDef, e: any): FieldErrors {
   const c: string = e.constraint ?? '';
@@ -127,12 +127,13 @@ async function entityRules(db: Db, actor: Actor, def: MasterDef, merged: Row, ex
     if (merged.origin_place_id && merged.origin_place_id === merged.destination_place_id) e.destination_place_id = 'Origin and destination must differ';
   }
   if (def.entity === 'vehicle') {
-    const pv = (await db.query('select gst_registered from vendors where id=$1', [merged.primary_vendor_id])).rows[0];
+    const pv = (await db.query('select name, gst_registered, gst_billing from vendors where id=$1', [merged.primary_vendor_id])).rows[0];
+    if (pv && pv.gst_billing && !pv.gst_registered && existing?.primary_vendor_id !== merged.primary_vendor_id) e.primary_vendor_id = `${pv.name} is a billing-only vendor and owns no vehicles. Choose the vehicle\u2019s owner here; ${pv.name} can be the allocating vendor`;
     if (merged.allocated_by_other) {
-      if (pv?.gst_registered) e.allocated_by_other = 'Allocation by another vendor applies only when the primary vendor is not GST registered';
+      if (pv?.gst_registered) e.allocated_by_other = 'The primary vendor is GST registered, so no other vendor is needed. Untick this box';
       if (merged.allocating_vendor_id && (!existing || existing.allocating_vendor_id !== merged.allocating_vendor_id)) {
-        const av = (await db.query('select gst_registered, gstin, gst_billing from vendors where id=$1', [merged.allocating_vendor_id])).rows[0];
-        if (av && !(av.gst_registered && av.gstin && av.gst_billing)) e.allocating_vendor_id = 'Allocating vendor must be GST registered with a GSTIN and GST billing enabled';
+        const av = (await db.query('select gst_billing from vendors where id=$1', [merged.allocating_vendor_id])).rows[0];
+        if (av && !av.gst_billing) e.allocating_vendor_id = 'This vendor is not ticked \u201cVendor issues GST bills\u201d. Tick it on their page, or choose another vendor';
       }
     }
     if (merged.default_driver_id) {
@@ -140,6 +141,9 @@ async function entityRules(db: Db, actor: Actor, def: MasterDef, merged: Row, ex
       const billing = merged.allocated_by_other ? merged.allocating_vendor_id : merged.primary_vendor_id;
       if (dr?.vendor_id && dr.vendor_id !== merged.primary_vendor_id && dr.vendor_id !== billing) e.default_driver_id = 'Driver belongs to a different vendor';
     }
+  }
+  if (def.entity === 'vendor' && existing && merged.gst_billing && !merged.gst_registered) {
+    if ((await db.query(`select 1 from vehicles where primary_vendor_id=$1 and status='active' limit 1`, [existing.id])).rowCount) e.gst_billing = 'This vendor owns vehicles, so it is not billing-only. Also tick \u201cGST registered\u201d and enter the GSTIN';
   }
   if (def.entity === 'rate_line') {
     if (merged.business_model === 'monthly_rental' && merged.revenue_paise == null && merged.customer_rent_paise == null) {
@@ -338,8 +342,9 @@ export async function getRecord(db: Db, actor: Actor, entity: string, id: string
 
 /** Named work filters: the dashboard counts and the lists they open use the same definitions. */
 export const WORK_FILTERS: Record<string, { entity: string; sql: string; label: string }> = {
-  placement_pending: { entity: 'vendor', sql: "placement_status = 'pending'", label: 'Vendors awaiting placement approval' },
-  kyc_open: { entity: 'vendor', sql: "kyc_status <> 'verified'", label: 'Vendors without verified KYC' },
+  placement_pending: { entity: 'vendor', sql: "placement_status = 'pending'", label: 'Vendors awaiting approval' },
+  kyc_open: { entity: 'vendor', sql: "kyc_status = 'pending'", label: 'Vendors awaiting KYC check' },
+  kyc_rejected: { entity: 'vendor', sql: "kyc_status = 'rejected'", label: 'Vendors to send a corrected KYC document' }, // not waiting on an approver until a new document arrives
   rate_pending: { entity: 'rate_line', sql: "approval_status = 'pending'", label: 'Rate lines awaiting approval' },
   docs_expiring: { entity: 'vehicle', sql: "least(insurance_valid_to, permit_valid_to, fitness_valid_to) <= (now() at time zone 'Asia/Kolkata')::date + 30", label: 'Vehicles with a document expired or expiring within 30 days' },
 };

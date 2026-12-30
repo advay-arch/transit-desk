@@ -125,7 +125,11 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
     const pct = (Number(revenue - cost) * 100 / Number(revenue)).toFixed(1);
     if (fixedVeh && !nonCement) {
       const minPct = String(settings.advance_policy.min_margin_fixed_pct ?? '5').trim() || '5'; // Administrator setting, up to 2 decimals
-      if ((revenue - cost) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100))) blockers.push({ code: 'fixed_min_margin', message: `A fixed vehicle must earn at least ${minPct}% margin. This trip earns ${pct}%, so it cannot go forward. Change the contract rate or the client price.` });
+      if ((revenue - cost) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100))) {
+        q.needsAdmin = !trip.cap_exception_by;
+        const m = `A fixed vehicle must earn at least ${minPct}% margin. This trip earns ${pct}%. Only an Administrator can approve this.`;
+        if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${m} Approved.` }); else blockers.push({ code: 'fixed_min_margin', message: m });
+      }
     } else if (nonCement ? cost > revenue : revenue <= cost) {
       q.needsAdmin = !trip.cap_exception_by;
       const m = `${nonCement ? 'Vendor cost is more than the revenue' : 'Revenue is not higher than the vendor cost'} (${pct}% margin). Only an Administrator can approve this.`;

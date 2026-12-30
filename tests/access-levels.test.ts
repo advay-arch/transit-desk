@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ABILITIES, can, loadActor, type Actor } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
 import { CATALOGUE } from '../src/lib/ability-catalogue';
-import { COLUMNS, MATRIX, PERMISSIONS, matrixKeys } from '../src/lib/access-matrix';
+import { TASKS } from '../src/lib/access-matrix';
 import { accessSnapshot, saveAccessChanges } from '../src/lib/access-admin';
 import { createRecord, deleteRecord, updateRecord } from '../src/lib/masters/service';
 import { FIX, as, expectAppError } from './helpers';
@@ -13,10 +13,17 @@ const admin = (fn: (c: Ctx) => Promise<void>) => as(FIX.emp.asha, (db, a) => fn(
 const town = (name: string) => ({ name, state: 'Delhi', allowed_as: 'both' });
 
 describe('access control levels', () => {
-  it('lists every permission once as a named row, so no cell is ever blank', () => {
-    expect(PERMISSIONS.map((p) => p.key).sort()).toEqual(Object.keys(CATALOGUE).sort());
-    expect(PERMISSIONS.every((p) => p.fn && p.action)).toBe(true);
-    expect(new Set(PERMISSIONS.map((p) => `${p.fn}|${p.action}`)).size).toBe(PERMISSIONS.length); // two rows never read the same
+  it('puts every grantable permission in exactly one tick box, each with its own name', () => {
+    const tasks = TASKS.flatMap((g) => g.tasks); const keys = tasks.flatMap((t) => t.keys);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect([...keys].sort()).toEqual(Object.keys(CATALOGUE).sort());
+    expect(new Set(tasks.map((t) => t.label)).size).toBe(tasks.length);
+  });
+
+  it('never groups permissions that job types get differently, so ticking one box does not quietly widen access', () => {
+    const roles = (k: string) => [...ABILITIES[k as keyof typeof ABILITIES]].filter((r) => r !== 'administrator').sort().join();
+    const mixed = TASKS.flatMap((g) => g.tasks).filter((t) => new Set(t.keys.map(roles)).size > 1).map((t) => t.label);
+    expect(mixed).toEqual(['Raise requisitions']); // agreed with the owner: Invoicing shows it as partly allowed (files only)
   });
 
   it('a job type change with every switch sent leaves the person exactly as shown', () => admin(async ({ who, save }) => {
@@ -27,22 +34,21 @@ describe('access control levels', () => {
     expect(all.filter((k) => can(a, k as any)).sort()).toEqual([...keep].sort());
   }));
 
+  it('making someone an Operations Manager needs the trips they approve, and saves once given', () => admin(async ({ who, save }) => {
+    await expectAppError(save({ people: [{ id: FIX.emp.omar, role: 'operations_manager', set: {} }] }), 'validation');
+    await save({ people: [{ id: FIX.emp.omar, role: 'operations_manager', scope: 'all', set: {} }] });
+    expect(await who(FIX.emp.omar)).toMatchObject({ role: 'operations_manager', managerScopeType: 'all' });
+  }));
+
   it('one bad person in a save changes nobody, and the message names them', () => admin(async ({ who, save }) => {
     const before = (await who(FIX.emp.hari)).overrides;
     await expectAppError(save({ people: [{ id: FIX.emp.hari, set: { 'place.edit': true } as any }] }), 'validation');
     expect((await who(FIX.emp.hari)).overrides).toEqual(before);
   }));
 
-  it('puts every grantable permission in exactly one cell of the grid', () => {
-    const keys = matrixKeys();
-    expect(new Set(keys).size).toBe(keys.length);
-    expect([...keys].sort()).toEqual(Object.keys(CATALOGUE).sort());
-    expect(COLUMNS.map((c) => c[1])).toEqual(['View', 'Add', 'Edit', 'Approve', 'Delete']);
-  });
-
   it('has no route permission or route wording', () => {
     expect(Object.keys(ABILITIES).filter((k) => k.startsWith('route'))).toEqual([]);
-    const words = [...Object.values(CATALOGUE).map((v) => v[1]), ...MATRIX.flatMap((g) => g.rows.map((r) => r.label))];
+    const words = [...Object.values(CATALOGUE).map((v) => v[1]), ...TASKS.flatMap((g) => g.tasks.map((t) => t.label))];
     expect(words.filter((w) => /\broutes?\b|\blanes?\b/i.test(w))).toEqual([]);
   });
 

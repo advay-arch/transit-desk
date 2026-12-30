@@ -11,8 +11,8 @@ const GROUP: Record<Card['group'], { name: string; icon: IconName }> = {
 };
 // Empty queues fold into one card per area of work, so two dozen zeroes don't fill the screen.
 const AREAS: { name: string; icon: IconName; match: RegExp }[] = [
-  { name: 'Trips', icon: 'truck', match: /^\/trips/ }, { name: 'Advances', icon: 'money', match: /^\/advances/ },
-  { name: 'Billing and payments', icon: 'doc', match: /^\/(billing|overdue|settlements|imports)/ }, { name: 'Team and records', icon: 'data', match: /./ },
+  { name: 'Trips', icon: 'truck', match: /^\/(trips|approvals\?queue=trip)/ }, { name: 'Advances', icon: 'money', match: /^\/(advances|approvals\?queue=adv)/ },
+  { name: 'Billing and payments', icon: 'doc', match: /^\/(billing|overdue|settlements|imports|approvals\?queue=money)/ }, { name: 'Team and records', icon: 'data', match: /./ },
 ];
 const areaOf = (href: string) => AREAS.findIndex((a) => a.match.test(href));
 const ORDER: Card['group'][] = ['blocker', 'overdue', 'hold', 'approval', 'task', 'summary'];
@@ -24,7 +24,7 @@ const FILTERS: { key: string; label: string; groups: Card['group'][] }[] = [
 function ActionCard({ c }: { c: Card }) {
   return (<article className={`acard g-${c.group}`} data-flip-id={c.label}>
     <Link href={c.href} className={`workcard ${c.group}`}><strong>{c.n}</strong><span>{c.label}</span><span className="go"><Icon name={GROUP[c.group].icon} />{GROUP[c.group].name}</span></Link>
-    {c.records.length > 0 && <ul className="recs" aria-label={`${c.label}: first records`}>{c.records.map((r) => <li key={r.href + r.title}><Link href={r.href}><b>{r.title}</b>{r.sub && <span>{r.sub}</span>}<i aria-hidden>→</i></Link></li>)}</ul>}
+    {c.records.length > 0 && <ul className="recs" aria-label={`${c.label}: first records`}>{c.records.map((r, n) => <li key={r.href + r.title + n}><Link href={r.href}><b>{r.title}</b>{r.sub && <span>{r.sub}</span>}<i aria-hidden>→</i></Link></li>)}</ul>}
   </article>);
 }
 

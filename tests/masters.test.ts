@@ -92,7 +92,7 @@ describe('vendor master', () => {
     await as(FIX.emp.ines, async (db, a) => {
       await expectAppError(createRecord(db, a, 'vendor', { name: 'V1', gst_registered: 'true' }), 'validation', 'gstin');
       await expectAppError(createRecord(db, a, 'vendor', { name: 'V2', gst_registered: 'false', gstin: '07AAAAV0001C1Z1' }), 'validation', 'gstin');
-      await expectAppError(createRecord(db, a, 'vendor', { name: 'V3', gst_registered: 'false', gst_billing: 'true' }), 'validation', 'gst_billing');
+      expect((await createRecord(db, a, 'vendor', { name: 'V3', gst_registered: 'false', gst_billing: 'true' })).gst_billing).toBe(true); // a vendor used only for billing
       const v = await createRecord(db, a, 'vendor', { name: 'V4', gst_registered: 'false', tds_pct: '1.5', supplier_code: '00123' });
       expect(v.placement_status).toBe('pending'); expect(v.supplier_code).toBe('00123');
       await expectAppError(createRecord(db, a, 'vendor', { name: 'V5', gst_registered: 'false', supplier_code: '00123' }), 'validation', 'supplier_code');

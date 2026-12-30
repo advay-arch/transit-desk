@@ -1,7 +1,7 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import ExcelJS from 'exceljs';
 import type { Db } from './db';
-import { type Actor, can, advanceRouting, requireAbility, managerInScope, isSelf, notOwner } from './access';
+import { type Actor, can, advanceRouting, requireAbility, managerInScope, isSelf, notOwner, isAdmin } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { findDieselRate } from './fuel';
@@ -186,7 +186,7 @@ export async function financeDecide(db: Db, actor: Actor, id: string, decision: 
     return move(db, actor, a, t, 'approved', 'finance_final_accepted', reason);
   }
   if (decision === 'accept') {
-    if (route.route === 'escalate') throw forbidden(`This trip's cumulative advance ${paiseToRupees(route.cumulative)} is ${route.limit === null ? 'above no configured per-trip limit (the limit is not set)' : `above the per-trip limit ${paiseToRupees(route.limit)}`}. Escalate it to the Operations Manager.`);
+    if (route.route === 'escalate' && !isAdmin(actor)) throw forbidden(`This trip's cumulative advance ${paiseToRupees(route.cumulative)} is ${route.limit === null ? 'above no configured per-trip limit (the limit is not set)' : `above the per-trip limit ${paiseToRupees(route.limit)}`}. Escalate it to the Operations Manager.`);
     return move(db, actor, a, t, 'approved', 'finance_accepted', reason);
   }
   if (route.route !== 'escalate') throw conflict('This advance is within the per-trip limit. Accept or return it.');
@@ -299,7 +299,7 @@ export async function verifyBatch(db: Db, actor: Actor, id: string, decision: 'v
     let payee: Row | null = null; let hash: string | null = null;
     if (BigInt(r.bank_paise) > 0n) {
       const snap = await getBankSnapshot(db, actor, r.vendor_id);
-      if (!snap) throw invalid({ payee: 'A vendor on this sheet has no bank details. Ask Finance to add them, then verify again.' });
+      if (!snap) throw invalid({ payee: `${(await db.query('select name from vendors where id=$1', [r.vendor_id])).rows[0]?.name ?? 'A vendor on this sheet'} has no bank details. Open Vendors, choose this vendor, save the bank details, then verify again.` });
       payee = masked(snap); hash = snap.hash;
     }
     await db.query(`update advance_batch_rows set payee=$2, payee_hash=$3 where id=$1`, [r.id, payee ? JSON.stringify(payee) : null, hash]);

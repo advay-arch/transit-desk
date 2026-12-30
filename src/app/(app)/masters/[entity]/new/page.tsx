@@ -29,6 +29,7 @@ export default async function NewMaster({ params, searchParams }: { params: Prom
     {sp.supersedes && <div className="card">Creating a <b>revision</b> of an existing rate line. The old line is preserved and keeps applying to its own trip dates.</div>}
     <MasterForm def={publicDef(def)} values={d.values} action={action} refOptions={d.options}
       multiLane={entity === 'rate_line' && !sp.supersedes}
+      extraField={entity === 'business_type' ? { name: 'sub_type', label: 'Business sub type', value: '' } : undefined}
       hiddenFields={sp.supersedes ? { supersedes: sp.supersedes } : undefined} submitLabel="Save" extraButton={entity === 'client' ? { name: 'then', value: 'rates', label: 'Save and set client rates' } : undefined} />
 </>);
 }

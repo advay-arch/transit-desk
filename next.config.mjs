@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 export default {
   poweredByHeader: false,
+  // Record forms carry their documents (PAN card, RC, insurance) in the same save.
+  experimental: { serverActions: { bodySizeLimit: '5mb' } },
   serverExternalPackages: ['pg', 'exceljs', 'jszip'],
   // Old Phase 1 addresses keep working after the move to the revamp route map.
   async redirects() {

@@ -1,3 +1,4 @@
+import { Must } from '@/components/Must';
 import { notFound } from 'next/navigation';
 import { runOrDenied } from '@/lib/server';
 import { EmployeeForm } from '@/components/EmployeeForm';
@@ -27,7 +28,7 @@ export default async function EditEmployee({ params, searchParams }: { params: P
     {role && <div className="card" id="reports-to"><h3 style={{ marginTop: 0 }}>Reports to</h3>
       <p className="muted">{d.mgrs.length ? '' : 'No reporting manager yet'}</p>
       <ul className="plainlist">{d.mgrs.map((m) => <li key={m.id}>{m.name} <ActionForm action={reportingManagerAction.bind(null, false)} label="Remove" danger><input type="hidden" name="employee_id" value={id} /><input type="hidden" name="manager_id" value={m.id} /></ActionForm></li>)}</ul>
-      <ActionForm action={reportingManagerAction.bind(null, true)} label="Add"><input type="hidden" name="employee_id" value={id} /><label className="f">Reports to<select name="manager_id" required defaultValue=""><option value="" disabled>Select…</option>{d.people.map((p) => <option key={p.id} value={p.id}>{p.name} ({ROLE_LABEL[p.role]})</option>)}</select></label></ActionForm></div>}
+      <ActionForm action={reportingManagerAction.bind(null, true)} label="Add"><input type="hidden" name="employee_id" value={id} /><label className="f"><Must>Reports to</Must><select name="manager_id" required defaultValue=""><option value="" disabled>Select…</option>{d.people.map((p) => <option key={p.id} value={p.id}>{p.name} ({ROLE_LABEL[p.role]})</option>)}</select></label></ActionForm></div>}
     <section className="card" aria-label="Sign-in"><h3 style={{ marginTop: 0 }}>Sign-in <Pill tone={on ? 'good' : 'bad'}>{on ? 'Access on' : 'Access off'}</Pill></h3>
       
       <ul className="rows">
