@@ -59,13 +59,17 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
         trip_date: '2027-01-20',
         consignee: 'BuildCo Site 1',
         tonnes: '10',
-        extra: EXTRA,
+        transit_days: '2', extra: EXTRA,
         ...over,
       });
 
       // 1. Indent requisition + indent return loop -> approval into trip_draft
       const req = await saveRequisition(db, a.omar, baseInput());
       expect(req.status).toBe('draft');
+      // delivery days are the requisitioner's to key in: without them it cannot go to review
+      await saveRequisition(db, a.omar, baseInput({ transit_days: '' }), { id: req.id });
+      await expect(submitRequisition(db, a.omar, req.id, D('2027-01-20'))).rejects.toMatchObject({ fields: { transit_days: expect.any(String) } });
+      await saveRequisition(db, a.omar, baseInput(), { id: req.id });
       await submitRequisition(db, a.omar, req.id, D('2027-01-20'));
       await reviewRequisition(db, a.north, req.id, 'return', 'Confirm consignee name', D('2027-01-20'));
       expect((await getTrip(db, a.omar, req.id)).trip.status).toBe('requisition_returned');

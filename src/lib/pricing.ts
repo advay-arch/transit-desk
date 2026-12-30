@@ -6,11 +6,13 @@ import { effectiveBillingVendorId } from './eligibility';
 import { chargeRulesOn } from './dated';
 import { effectiveSettings, resolveAdvancePercent, contractTypeOf, type ContractType } from './workflow';
 import { CHARGES } from './masters/registry';
+import { isNonCement } from './business';
 
 export interface Blocker { code: string; message: string }
 export interface Quote {
   ok: boolean;
-  needsAdmin?: boolean;            // ad hoc trip whose revenue is not above its vendor cost: only an Administrator can approve it
+  needsAdmin?: boolean;            // negative margin (or, on a cement ad hoc trip, no margin): only an Administrator can approve it
+  nonCement?: boolean;             // the Operations Manager keys the vendor cost and charges while approving
   blockers: Blocker[];
   warnings?: Blocker[];            // e.g. cost above the cap but covered by an Administrator exception
   contractType?: ContractType;
@@ -44,7 +46,7 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   const billingVendor = trip.billing_vendor_id ?? effectiveBillingVendorId(vehicle);
   const adhocRevenue = (client.revenue_mode ?? 'contract_rate') === 'adhoc_rate'; const fixedVeh = !!vehicle.fixed_vehicle;
   // A contract rate row is needed for the client price (contract clients) and for a fixed vehicle's vendor cost. Ad hoc client + ad hoc vehicle needs neither.
-  const sel: RateSelection = (adhocRevenue && !fixedVeh) ? { status: 'none', rate: null, candidates: [], reason: '' } : await selectRate(db, actor, { clientId: trip.client_id, tripDate: trip.trip_date, at, vendorId: billingVendor, routeId: trip.route_id, vehicleId: trip.vehicle_id, rateLineId: opts.rateLineId ?? trip.rate_line_id ?? null });
+  const sel: RateSelection = (adhocRevenue && !fixedVeh) ? { status: 'none', rate: null, candidates: [], reason: '' } : await selectRate(db, actor, { clientId: trip.client_id, tripDate: trip.trip_date, at, vendorId: billingVendor, routeId: trip.route_id, vehicleId: trip.vehicle_id, rateLineId: opts.rateLineId ?? trip.rate_line_id ?? null, category: trip.category });
   const zero = { base: '0', charges: {}, recordedOnly: {}, revenue: '0', vendorCost: '0', margin: '0' };
   const settings = await effectiveSettings(db, at);
   const rules = await chargeRulesOn(db, actor, trip.client_id, trip.trip_date);
@@ -57,12 +59,14 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
 
   if (sel.status === 'none' && !(adhocRevenue && !fixedVeh)) { blockers.push({ code: 'no_eligible_rate', message: fixedVeh && adhocRevenue ? 'A fixed vehicle needs a contract rate row for this client and lane: it supplies the vendor cost. ' + sel.reason : sel.reason }); return seal(q); }
   if (sel.status === 'ambiguous') {
+    q.nonCement = sel.candidates.every((c) => isNonCement(c.business_type));
     blockers.push({ code: 'ambiguous_rate', message: 'More than one equivalent rate applies. Choose the rate line explicitly.' });
     q.candidates = sel.candidates.map((c) => ({ id: c.id, line_ref: c.line_ref }));
     return seal(q);
   }
   const r = sel.rate ?? { business_model: 'adhoc', advance_category: null, id: null, line_ref: '', revision: 0, signed_ref: null, applicable_from: trip.trip_date } as Record<string, any>;
-  const contractType = contractTypeOf({ category: trip.category ?? r.advance_category, fixedVehicle: !!vehicle.fixed_vehicle, businessModel: r.business_model });
+  const nonCement = isNonCement(r.business_type); q.nonCement = nonCement;
+  const contractType = contractTypeOf({ category: trip.category ?? (nonCement ? 'non_cement' : r.advance_category), fixedVehicle: !!vehicle.fixed_vehicle, businessModel: r.business_model });
   q.contractType = contractType;
   if (sel.rate) q.rate = { id: r.id, line_ref: r.line_ref, revision: r.revision, business_model: r.business_model, signed_ref: r.signed_ref, applicable_from: r.applicable_from };
   if (sel.rate) q.policySource.rate = `${r.line_ref} rev ${r.revision}${r.signed_ref ? ` (${r.signed_ref})` : ''}`;
@@ -107,7 +111,10 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   // Vendor cost: a fixed vehicle is paid the contract rate; an ad hoc vehicle is paid what was typed on the requisition (a contract rate that carries a vendor cost is the fallback).
   let cost: bigint | null; let source = 'contract_rate';
   const typed = big(trip.manual_vendor_cost_paise);
-  if (!fixedVeh && typed !== null) { cost = typed; source = 'keyed_on_requisition'; }
+  if (nonCement) { // a non-cement rate carries revenue only
+    cost = typed; source = 'keyed_by_operations_manager';
+    if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: 'The Operations Manager enters the vendor cost when approving the requisition' });
+  } else if (!fixedVeh && typed !== null) { cost = typed; source = 'keyed_on_requisition'; }
   else {
     cost = rateVendorCost;
     if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: fixedVeh ? 'This fixed vehicle has no vendor rate on its contract row for this client and lane' : 'Enter the vendor cost for this ad hoc vehicle' });
@@ -116,12 +123,12 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   q.vendorCostSource = source; q.policySource.vendorCostMode = source;
   if (cost !== null && revenue > 0n) {
     const pct = (Number(revenue - cost) * 100 / Number(revenue)).toFixed(1);
-    if (fixedVeh) {
+    if (fixedVeh && !nonCement) {
       const minPct = String(settings.advance_policy.min_margin_fixed_pct ?? '5').trim() || '5'; // Administrator setting, up to 2 decimals
       if ((revenue - cost) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100))) blockers.push({ code: 'fixed_min_margin', message: `A fixed vehicle must earn at least ${minPct}% margin. This trip earns ${pct}%, so it cannot go forward. Change the contract rate or the client price.` });
-    } else if (revenue <= cost) {
+    } else if (nonCement ? cost > revenue : revenue <= cost) {
       q.needsAdmin = !trip.cap_exception_by;
-      const m = `Revenue is not higher than the vendor cost (${pct}% margin). Only an Administrator can approve this.`;
+      const m = `${nonCement ? 'Vendor cost is more than the revenue' : 'Revenue is not higher than the vendor cost'} (${pct}% margin). Only an Administrator can approve this.`;
       if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${m} Approved.` }); else blockers.push({ code: 'margin_not_positive', message: m });
     }
   }

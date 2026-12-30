@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { STATES } from '@/lib/masters/standard-lists';
 
-export interface PlaceOpt { id: string; name: string; state?: string | null; district?: string | null; kind?: string | null; client_id?: string | null }
+export interface PlaceOpt { id: string; name: string; state?: string | null; district?: string | null; kind?: string | null; client_id?: string | null; parent?: string | null }
 
 /** One list of places grouped by state. The line under it shows the district and state of the pick; a client's own taluka appears only for that client. */
 export function PlaceSelect({ name, label, options, defaultValue, clientId, disabled, error, required, na }: {

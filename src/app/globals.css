@@ -796,3 +796,8 @@ main p.muted:not(:has(button, a, input)) { padding: 14px 16px; border: 1px dashe
   table.stacked.cardrows tbody tr td::before { flex: none; margin: 0; }
   table.stacked.cardrows tbody tr td > div { flex: none; text-align: left; }
 }
+/* one origin, destination and price per row on a new rate line */
+.lanerow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; gap: 10px 14px; align-items: end; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.lanerow select, .lanerow input { width: 100%; }
+@media (max-width: 900px) { .lanerow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .lanerow { grid-template-columns: minmax(0, 1fr); } }

@@ -13,7 +13,7 @@ import { clientScope, tripScope } from './scope';
 import { pctToBp, taxOn } from './tax';
 import { advanceBlocker, podTypeBlocker } from './clearance';
 import { postLedger } from './ledger';
-import { billTotals, freightFor, validQty, type BillLine } from './bill';
+import { BILL_FORMATS, GMI_EDIT, billTotals, freightFor, validQty, type BillLine, type GmiLine } from './bill';
 
 /** Same GST state (first two digits) means SGST + CGST; unknown is treated as same state. */
 export const intraState = (ours: string | null | undefined, theirs: string | null | undefined) => !ours || !theirs || ours.slice(0, 2) === theirs.slice(0, 2);
@@ -45,6 +45,20 @@ async function billLine(db: Db, t: Row): Promise<BillLine> {
     loaded, delivered: loaded, rate_paise: f.rate === null ? null : f.rate.toString(), freight_paise: f.freight.toString(),
   };
 }
+
+/** General Mills columns, filled from the trip, its delivery and its saved price. */
+async function gmiLine(db: Db, t: Row): Promise<GmiLine> {
+  const x = (await db.query(`select v.number vehicle_no, o.name origin, p.name destination, d.delivery_date from trips t join vehicles v on v.id=t.vehicle_id join places o on o.id=t.origin_place_id join places p on p.id=t.destination_place_id left join deliveries d on d.trip_id=t.id where t.id=$1`, [t.id])).rows[0];
+  const goods = (t.goods ?? []) as Row[];
+  const charges = t.quote?.components?.charges ?? {};
+  const packages = goods.reduce((s, g) => s + (Number(g.packages) || 0), 0);
+  return {
+    lr_date: t.trip_date, from: x.origin, to: x.destination, vehicle_no: x.vehicle_no, goods: goods.map((g) => g.description).filter(Boolean).join(', '),
+    party_invoice_no: t.extra?.goods_invoice_number ?? '', arriving_date: x.delivery_date ?? '', unloading_date: x.delivery_date ?? '', eway_bill: t.extra?.eway_bill ?? '', packages: packages ? String(packages) : '', weight: String(Number(t.tonnes)),
+    rate_paise: String(big(t.quote?.components?.base ?? t.quote?.components?.revenue)), unloading_paise: String(big(charges.unloading)), detention_paise: String(big(charges.detention)),
+  };
+}
+const lineFor = async (db: Db, format: string, t: Row) => format === 'jsw_cement' ? billLine(db, t) : format === 'gmi' ? gmiLine(db, t) : {};
 
 export const MAX_LRS = 100; // the operating manual's limit until the owner changes it
 export const INVOICE_LABEL: Record<string, string> = { pending_approval: 'Awaiting approval', approved: 'Approved', rejected: 'Rejected' };
@@ -85,7 +99,7 @@ export async function eligibleLrs(db: Db, actor: Actor, clientId?: string) {
   return out;
 }
 
-export interface InvoiceInput { client_id?: string; invoice_date?: string; trip_ids?: string[] }
+export interface InvoiceInput { client_id?: string; invoice_date?: string; trip_ids?: string[]; format?: string }
 export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, now = new Date()): Promise<Row> {
   requireAbility(actor, 'invoice.create');
   const e: Record<string, string> = {};
@@ -106,7 +120,8 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   // lock every LR in a fixed order so simultaneous invoices serialise instead of interleaving
   const trips = (await db.query('select * from trips where id = any($1) order by id for update', [ids])).rows;
   if (trips.length !== ids.length) throw notFound('One or more LRs were not found');
-  const format: string = client.bill_format ?? 'standard';
+  const format: string = input.format || client.bill_format || 'standard'; // the client's layout unless the preparer picks another
+  if (!BILL_FORMATS.some((f) => f.value === format)) throw invalid({ format: 'Choose an invoice format from the list' });
   const letterhead = (await effectiveSettings(db, now)).letterhead;
   const lines: { t: Row; adj: Row[]; base: bigint; adjTotal: bigint }[] = [];
   const problems: string[] = [];
@@ -137,7 +152,7 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   }
   for (const l of lines) {
     await db.query('savepoint lr');
-    const bill = format === 'jsw_cement' ? await billLine(db, l.t) : {};
+    const bill = await lineFor(db, format, l.t);
     try { await db.query(`insert into invoice_lrs (org_id, invoice_id, trip_id, base_paise, adjustments_paise, bill) values ($1,$2,$3,$4,$5,$6)`, [actor.orgId, inv.id, l.t.id, l.base, l.adjTotal, JSON.stringify(bill)]); }
     catch (err: any) {
       await db.query('rollback to savepoint lr');
@@ -189,9 +204,10 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
   if (!rows.length && !inv.incentive_month) throw conflict('This invoice has no active LRs');
   if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('GST policy is missing; the invoice cannot be approved');
   const snap: Row[] = []; let base = 0n; const problems: string[] = [];
-  const clientRow = (await db.query('select name, gstin, address, vendor_code, bill_prefix, bill_start from clients where id=$1', [inv.client_id])).rows[0];
+  const clientRow = (await db.query('select name, gstin, address, vendor_code, site_code, bill_prefix, bill_start from clients where id=$1', [inv.client_id])).rows[0];
   const settings = await effectiveSettings(db, now);
-  const freightBill = inv.bill_format === 'jsw_cement';
+  const freightBill = inv.bill_format !== 'standard'; // a client's own layout: our details are printed on it and frozen with it
+  if (inv.bill_format === 'gmi' && !(settings.letterhead.bank_account_no && settings.letterhead.bank_ifsc)) throw conflict('Bank details are not set. An Administrator fills them in Settings, under Billing, before this invoice can be approved.');
   if (freightBill && !settings.letterhead.company_name) throw conflict('Company details are not set. An Administrator fills them in Settings, under Billing, before this bill can be approved.');
   for (const r of rows) {
     const t = await withPriceKind(db, (await db.query('select * from trips where id=$1 for update', [r.trip_id])).rows[0]);
@@ -217,21 +233,33 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
     ? `${own}/${String(await nextSeq(db, actor.orgId, `invoice:${own}:${fy}`, clientRow.bill_start ?? 1)).padStart(4, '0')}/${fy.slice(2)}`
     : `${bs.invoice_prefix}/${fy}/${String(await nextSeq(db, actor.orgId, `invoice:${fy}`, bs.invoice_start ?? 1)).padStart(4, '0')}`;
   const r = (await db.query(`update invoices set status='approved', invoice_no=$4, fy=$5, numbered_at=now(), approved_by=$2, approved_at=now(), snapshot=$3, version=version+1, updated_at=now() where id=$1 returning *`,
-    [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, ...(inv.incentive_month ? { incentive_month: inv.incentive_month, incentive: inv.incentive } : {}), base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap, bill_format: inv.bill_format, ...(freightBill ? { letterhead: settings.letterhead, client: { name: clientRow.name, address: clientRow.address, gstin: inv.billing_gstin, vendor_code: clientRow.vendor_code } } : {}) }), no, fy])).rows[0];
+    [id, actor.employeeId, JSON.stringify({ invoice_no: no, gst_source: inv.gst_source, invoice_date: inv.invoice_date, client_id: inv.client_id, billing_name: inv.billing_name, billing_gstin: inv.billing_gstin, tax_pct: inv.tax_pct, ...(inv.incentive_month ? { incentive_month: inv.incentive_month, incentive: inv.incentive } : {}), base: String(inv.base_paise), tax: String(inv.tax_paise), gross: String(inv.gross_paise), rows: snap, bill_format: inv.bill_format, ...(freightBill ? { letterhead: settings.letterhead, client: { name: clientRow.name, address: clientRow.address, gstin: inv.billing_gstin, vendor_code: clientRow.vendor_code, site_code: clientRow.site_code } } : {}) }), no, fy])).rows[0];
   await postLedger(db, actor, { party: 'client', partyId: inv.client_id, type: 'invoice', amount: big(inv.gross_paise), key: `inv:${id}`, invoiceId: id }); // posted once, when the invoice is issued
   await ev(db, actor, 'invoice', id, 'approved', { effectiveDate: istDate(now), detail: { invoice_no: no, fy } });
   return r;
 }
 
-export type BillEdit = Partial<Record<'consignor_invoice_no' | 'consignor_invoice_date' | 'sales_document' | 'shipment_no' | 'city_code' | 'product' | 'delivered', string>>;
+export type BillEdit = Partial<Record<'consignor_invoice_no' | 'consignor_invoice_date' | 'sales_document' | 'shipment_no' | 'city_code' | 'product' | 'delivered' | keyof GmiLine, string>>;
 /** The preparer corrects the bill columns while the invoice awaits approval; a changed delivered quantity re-prices the line and the totals. */
 export async function updateBill(db: Db, actor: Actor, id: string, edits: Record<string, BillEdit>, now = new Date()): Promise<void> {
   requireAbility(actor, 'invoice.create');
   const inv = await loadInvoice(db, actor, id, true);
-  if (inv.status !== 'pending_approval' || inv.bill_format !== 'jsw_cement') throw conflict('Bill columns can be changed only on a freight bill awaiting approval');
+  if (inv.status !== 'pending_approval' || inv.bill_format === 'standard') throw conflict('Bill columns can be changed only on a client-format invoice awaiting approval');
   // an approver must not be able to change quantities and then approve their own change
   if (!isAdmin(actor) && inv.created_by !== actor.employeeId) throw forbidden('Only the person who prepared this bill can change it');
   const rows = (await db.query('select * from invoice_lrs where invoice_id=$1 and active', [id])).rows;
+  if (inv.bill_format === 'gmi') { // descriptive columns only
+    for (const r of rows) {
+      const bill = { ...r.bill } as GmiLine;
+      for (const [k] of GMI_EDIT) if (edits[r.id]?.[k] !== undefined) bill[k] = edits[r.id][k]!.trim().slice(0, 80);
+      for (const k of ['arriving_date', 'unloading_date'] as const) if (bill[k] && !isValidDate(bill[k])) throw invalid({ [`${r.id}.${k}`]: 'Enter a valid date' });
+      if (bill.weight && !/^\d{1,7}(\.\d{1,3})?$/.test(bill.weight)) throw invalid({ [`${r.id}.weight`]: 'Enter the weight as a number' });
+      await db.query('update invoice_lrs set bill=$2 where id=$1', [r.id, JSON.stringify(bill)]);
+    }
+    await db.query('update invoices set version=version+1, updated_at=now() where id=$1', [id]);
+    await ev(db, actor, 'invoice', id, 'bill_edited', { detail: { format: 'gmi' } });
+    return;
+  }
   let base = 0n;
   for (const r of rows) {
     const e = edits[r.id] ?? {};

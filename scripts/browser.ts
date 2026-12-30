@@ -64,7 +64,7 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
   const v = { client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, ...sel };
   for (const [k, val] of Object.entries(v)) await omar.locator(`select[name=${k}]`).selectOption(val);
   await omar.locator('[name=extra\\.consignee_address]').waitFor(); // client-driven fields appear after the client is chosen
-  const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
+  const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', transit_days: '2', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
     'extra.consignee_address': '9 Synthetic Site Rd', 'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500' };
   for (const [k, val] of Object.entries(f)) await omar.locator(`[name="${k}"]`).fill(val);
   await omar.getByRole('button', { name: submit ? 'Save and submit requisition' : 'Save draft', exact: true }).click();
@@ -843,6 +843,80 @@ journey('Already-settled LR opens its own settlement; a role without settlement 
   assert(await row.locator(`a[href="/settlements/${r.settlement_id}"]`).count() === 1, 'the settled LR does not open its specific settlement');
   const omar = await as('omar'); await go(omar, `/settlements?vendor=${r.vendor_id}&month=${r.month}`); const t = await body(omar); assert(/Not permitted|not available|cannot/i.test(t) && !t.includes(r.settlement_id) && !(await omar.locator('a[href^="/settlements/"]').count()), 'Operations can reach the settled-LR link');
   return r.lr_no;
+});
+
+journey('Rates: sub types sit on their business type, a new client starts with every trip field required, one rate form saves several origin and destination rows', async () => {
+  const asha = await as('asha'); const tag = String(Date.now() % 100000);
+  const one = async (sql: string, params: unknown[]) => withOrg(FIX.orgA, async (db) => (await db.query(sql, params)).rows);
+  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Journey Cement ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
+  await asha.getByRole('link', { name: 'Add sub type' }).click(); await asha.waitForURL(/business_sub_type\/new/);
+  await asha.locator('[name=name]').fill(`Bags ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
+  await asha.getByRole('link', { name: `Bags ${tag}` }).waitFor();
+  await go(asha, '/masters/business_sub_type'); assert(new URL(asha.url()).pathname === '/masters/business_type', 'there is still a separate sub type tab');
+  await go(asha, '/masters/client/new');
+  const boxes = asha.locator('input[type=checkbox][name^="mandatory_fields."]');
+  assert(await boxes.count() > 5 && await asha.locator('input[type=checkbox][name^="mandatory_fields."]:not(:checked)').count() === 0, 'a new client does not start with every required trip field selected');
+  await go(asha, '/masters/rate_line/new');
+  assert(await asha.locator('[name=transit_days], [name=pod_days], [name=approval_region]').count() === 0, 'the Delivery and approval fields are still on the rate form');
+  await asha.locator('[name=client_id]').selectOption(FIX.client.buildco);
+  assert(await asha.locator('[name=business_sub_type] option').count() === 1, 'sub types are offered before a business type is chosen');
+  await asha.locator('[name=business_type]').selectOption(`Journey Cement ${tag}`); await asha.locator('[name=business_sub_type]').selectOption(`Bags ${tag}`);
+  await asha.locator('[name=business_model]').selectOption('fixed_term'); await asha.locator('[name=billing_basis]').selectOption('per_trip');
+  await asha.locator('[name=applicable_from]').fill('2027-01-01'); await asha.locator('[name=activation_at]').fill('2027-01-01T00:00'); await asha.locator('[name=vendor_payable_paise]').fill('40');
+  const lane = async (i: number, from: string, to: string, price: string) => {
+    await asha.locator(`[name="lane.${i}.origin_place_id"]`).selectOption(from); await asha.locator(`[name="lane.${i}.destination_place_id"]`).selectOption(to); await asha.locator(`[name="lane.${i}.revenue_paise"]`).fill(price);
+  };
+  await lane(0, FIX.place.delhi, FIX.place.jaipur, '50');
+  await btn(asha, 'Add another origin and destination').click(); await lane(1, FIX.place.delhi, FIX.place.jaipur, '60');
+  await btn(asha, 'Save').click(); await asha.getByText('Same origin and destination as an earlier row').waitFor();
+  const saved = () => one('select revenue_paise, route_id from rate_lines where business_type=$1 order by revenue_paise', [`Journey Cement ${tag}`]);
+  assert((await saved()).length === 0, 'a refused set of rows left one behind');
+  assert(await asha.locator('[name="lane.1.revenue_paise"]').inputValue() === '60', 'the typed rows were lost after the error');
+  await asha.locator('[name="lane.1.destination_place_id"]').selectOption(FIX.place.chandigarh);
+  await btn(asha, 'Save').click(); await asha.waitForURL(/masters\/client\//);
+  const rows = await saved();
+  assert(rows.length === 2 && rows.every((r) => r.route_id), `expected two rate lines, each on its own lane: ${JSON.stringify(rows)}`);
+});
+
+journey('A second record and a second edit through the same form are both saved; a rate CSV with several rows per client imports all of them', async () => {
+  const asha = await as('asha'); const tag = String(Date.now() % 1000000);
+  const save = async (path: string, name: string) => { await go(asha, path); await asha.locator('[name=name]').fill(name); await btn(asha, 'Save').click(); await asha.waitForURL(/saved=1/); return asha.url().split('?')[0]; };
+  const a = await save('/masters/truck_type/new', `First ${tag}`); const b = await save('/masters/truck_type/new', `Second ${tag}`);
+  assert(a !== b, 'the second new record replayed the first');
+  await save(a, `First edited ${tag}`); await save(b, `Second edited ${tag}`);
+  await go(asha, a); assert(await asha.locator('[name=name]').inputValue() === `First edited ${tag}`, 'the first edit was lost');
+  await go(asha, b); assert(await asha.locator('[name=name]').inputValue() === `Second edited ${tag}`, 'the second edit was not saved');
+
+  const up = async (master: string, lines: string[], count: number) => {
+    await go(asha, '/imports'); await asha.locator('select[name=master]').selectOption(master);
+    await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('input[name=file]').setInputFiles({ name: `${master}-${tag}.csv`, mimeType: 'text/csv', buffer: Buffer.from(lines.join('\n')) })]);
+    await btn(asha, `Import ${count} records`).click(); await asha.getByText(new RegExp(`Imported ${count} new`)).waitFor();
+  };
+  const [p, q] = [`Csv From ${tag}`, `Csv To ${tag}`];
+  await up('place', ['name,state,allowed_as', `${p},Rajasthan,both`, `${q},Rajasthan,both`], 2);
+  const rate = (from: string, to: string, price: string) => `BuildCo,${from},${to},${price},fixed_term,2027-03-01`;
+  await up('rate_line', ['client_name,origin_place_name,destination_place_name,revenue_rupees,business_model,applicable_from', rate(p, q, '41001'), rate(q, p, '41002'), rate('Delhi', q, '41003')], 3);
+  await go(asha, '/imports'); await asha.locator('select[name=master]').selectOption('rate_line');
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('input[name=file]').setInputFiles({ name: `again-${tag}.csv`, mimeType: 'text/csv', buffer: Buffer.from(['client_name,origin_place_name,destination_place_name,revenue_rupees,business_model,applicable_from', rate(p, q, '49999')].join('\n')) })]);
+  await asha.getByText(/already on file as RATE-/).waitFor();
+  assert(await asha.getByRole('button', { name: /^Import \d/ }).count() === 0, 'a route already on file is offered for import');
+  await go(asha, `/clients/${FIX.client.buildco}/rates`);
+  for (const price of ['41,001', '41,002', '41,003']) assert((await body(asha)).includes(price), `the client's rate list lacks ${price}`);
+});
+
+journey('Non-cement: the rate asks only for revenue, the requisition takes no cost, and the manager keys it while approving', async () => {
+  const asha = await as('asha'); const hari = await as('hari'); const tag = String(Date.now() % 100000);
+  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Non Cement ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
+  await go(asha, '/masters/rate_line/new');
+  await asha.locator('[name=client_id]').selectOption(FIX.client.buildco); await asha.locator('[name=business_type]').selectOption(`Non Cement ${tag}`);
+  assert(await asha.locator('[name=applicable_from], [name=business_model], [name=vendor_payable_paise]').count() === 0, 'a non-cement rate still asks for terms, dates or vendor cost');
+  await asha.locator('[name="lane.0.origin_place_id"]').selectOption(FIX.place.delhi); await asha.locator('[name="lane.0.destination_place_id"]').selectOption(FIX.place.jaipur); await asha.locator('[name="lane.0.revenue_paise"]').fill('50000');
+  await btn(asha, 'Save').click(); await asha.waitForURL((u) => !u.pathname.endsWith('/new'));
+  const omar = await as('omar'); const id = await newTrip(omar, `NC-${tag}`, { category: 'non_cement' });
+  await go(hari, `/trips/${id}`); await hari.locator('[name=vendor_cost]').fill('40000'); await btn(hari, 'Approve into trip draft').click();
+  await hari.getByText('Submit the trip for final review').first().waitFor();
+  const [t] = await withOrg(FIX.orgA, async (db) => (await db.query('select status, manual_vendor_cost_paise from trips where id=$1', [id])).rows);
+  assert(t.status === 'trip_draft' && String(t.manual_vendor_cost_paise) === '4000000', `the manager's cost was not saved: ${JSON.stringify(t)}`);
 });
 
 journey('Access Control Levels: one grid, people across and permissions down, no blank cells, bulk edit, save sticks after reload, reporting links editable, all Administrator-only', async () => {

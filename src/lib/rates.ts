@@ -3,8 +3,9 @@ import { type Actor, clientInScope, requireAbility, isSelf } from './access';
 import { forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { istDate } from './time';
+import { isNonCement } from './business';
 
-export interface RateQuery { clientId: string; tripDate: string; at?: Date; vendorId?: string | null; routeId?: string | null; vehicleId?: string | null; rateLineId?: string | null; originId?: string | null; destinationId?: string | null; vehicleType?: string | null; businessType?: string | null; businessSubType?: string | null }
+export interface RateQuery { clientId: string; tripDate: string; at?: Date; vendorId?: string | null; routeId?: string | null; vehicleId?: string | null; rateLineId?: string | null; originId?: string | null; destinationId?: string | null; vehicleType?: string | null; businessType?: string | null; businessSubType?: string | null; category?: string | null }
 export type RateSelection =
   | { status: 'selected'; rate: Record<string, any>; candidates: Record<string, any>[] }
   | { status: 'ambiguous'; rate: null; candidates: Record<string, any>[] }
@@ -24,7 +25,7 @@ export async function selectRate(db: Db, actor: Actor, q: RateQuery): Promise<Ra
   const lane = q.routeId && (q.originId === undefined || q.destinationId === undefined) ? (await db.query('select origin_place_id o, destination_place_id d from routes where id=$1', [q.routeId])).rows[0] : null;
   const originId = q.originId ?? lane?.o ?? null, destinationId = q.destinationId ?? lane?.d ?? null;
   const vehicleType = q.vehicleType ?? (q.vehicleId ? (await db.query('select vehicle_type from vehicles where id=$1', [q.vehicleId])).rows[0]?.vehicle_type ?? null : null);
-  const rows = (await db.query(
+  let rows = (await db.query(
     `select r.* from rate_lines r join clients c on c.id = r.client_id
       where r.client_id = $1 and r.status = 'active' and c.status = 'active' and r.approval_status = 'approved'
         and not exists (select 1 from rate_lines s where s.supersedes_id = r.id and s.status = 'active' and s.approval_status = 'approved' and s.applicable_from <= $2 and s.activation_at <= $3)
@@ -39,6 +40,9 @@ export async function selectRate(db: Db, actor: Actor, q: RateQuery): Promise<Ra
         and ($10::text is null or r.business_type is null or lower(r.business_type) = lower($10))
         and ($11::text is null or r.business_sub_type is null or lower(r.business_sub_type) = lower($11))`,
     [q.clientId, q.tripDate, at, q.vendorId ?? null, q.routeId ?? null, q.vehicleId ?? null, originId, destinationId, vehicleType, q.businessType ?? null, q.businessSubType ?? null])).rows;
+  // The trip's goods category settles a client that has both cement and non-cement rates on a lane.
+  if (q.category === 'cement') rows = rows.filter((r) => !isNonCement(r.business_type));
+  else if (q.category === 'non_cement' && rows.some((r) => isNonCement(r.business_type))) rows = rows.filter((r) => isNonCement(r.business_type));
   const score = (r: any) => (r.vendor_id ? 1 : 0) + (r.route_id ? 1 : 0) + (r.vehicle_id ? 1 : 0) + (r.route_id ? 0 : (r.origin_place_id ? 1 : 0) + (r.destination_place_id ? 1 : 0)) + (r.vehicle_type ? 1 : 0) + (r.business_type ? 1 : 0) + (r.business_sub_type ? 1 : 0);
   rows.sort((a, b) => score(b) - score(a) || (a.applicable_from < b.applicable_from ? 1 : a.applicable_from > b.applicable_from ? -1 : 0) || +new Date(b.activation_at) - +new Date(a.activation_at));
   if (q.rateLineId) {

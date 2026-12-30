@@ -1,11 +1,14 @@
 'use server';
+import type { Db } from '@/lib/db';
+import type { Actor } from '@/lib/access';
+import { AppError, invalid } from '@/lib/errors';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { COOKIE, cookieValue, endSession, requestSignIn, verifyCode } from '@/lib/auth';
 import { getNeonAuth, isNeonAuthEnabled } from '@/lib/neon-auth';
 import { setReportingManager } from '@/lib/trips';
-import { mailConfig, mailMode, sendCode } from '@/lib/mailer';
+import { mailConfig, mailMode, sendCode, showCodeOnScreen } from '@/lib/mailer';
 import { run, toState, type FormState } from '@/lib/server';
 import { MASTERS, masterDef } from '@/lib/masters/registry';
 import { titledColumns } from '@/lib/imports';
@@ -28,11 +31,11 @@ import { commitAny, previewAny } from '@/lib/history-import';
 export async function signIn(_p: FormState, fd: FormData): Promise<FormState> {
   const mailReady = (() => { try { return !!mailConfig() || mailMode() === 'test'; } catch { return false; } })();
   // A dead end that looks like success is the worst failure: say plainly when this server cannot send a code at all (true for every address, so it reveals nothing about accounts).
-  if (!mailReady && process.env.SHOW_DEV_LINKS !== 'true') return { ok: false, message: 'This server is not set up to send email, so a code cannot be sent. Ask an Administrator.' };
+  if (!mailReady && !showCodeOnScreen()) return { ok: false, message: 'This server is not set up to send email, so a code cannot be sent. Ask an Administrator.' };
   const email = String(fd.get('email') ?? '').trim().toLowerCase(); const r = await requestSignIn(email);
   if (r.code) await sendCode(email, r.code);
-  // Same reply whether or not a code was sent. Staging has no SMTP: the code is shown only when SHOW_DEV_LINKS=true and one was issued.
-  return { ok: true, message: 'If this email belongs to an active employee, a 6-digit code has been sent. It lasts 15 minutes.', devLink: r.code && process.env.SHOW_DEV_LINKS === 'true' ? r.code : undefined };
+  // Same reply whether or not a code was sent. Staging has no SMTP: the code is shown only when showCodeOnScreen() and one was issued.
+  return { ok: true, message: 'If this email belongs to an active employee, a 6-digit code has been sent. It lasts 15 minutes.', devLink: showCodeOnScreen() ? r.code : undefined };
 }
 export async function verifySignIn(_p: FormState, fd: FormData): Promise<FormState> {
   const s = await verifyCode(String(fd.get('email') ?? ''), String(fd.get('code') ?? ''));
@@ -58,13 +61,39 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
   try {
     const row = await run(async (db, actor) => {
       const raw = formToRaw(def, fd);
+      const lanes = !id && entity === 'rate_line' ? lanesOf(fd) : [];
+      if (lanes.length) return createLanes(db, actor, raw, lanes, requestId, String(fd.get('supersedes') ?? '') || undefined);
       if (id) return updateRecord(db, actor, entity, id, raw, { expectedRevision: Number(fd.get('expected_revision')) || undefined, reason: String(fd.get('reason') ?? '') || undefined, requestId });
       return createRecord(db, actor, entity, raw, { requestId, supersedes: String(fd.get('supersedes') ?? '') || undefined });
     });
     revalidatePath(`/masters/${entity}`);
-    target = entity === 'client' && fd.get('then') === 'rates' ? `/clients/${row.id}/rates?new=1` : `/masters/${entity}/${row.id}?saved=1`;
-  } catch (e) { return toState(e, formToRaw(def, fd)); } // echo input so a validation error never wipes what the user typed
+    target = entity === 'business_sub_type' ? `/masters/business_type/${row.business_type_id}?saved=1` : entity === 'rate_line' && (row as { rows?: number }).rows! > 1 ? `/masters/client/${row.client_id}?saved=1#rates` : entity === 'client' && fd.get('then') === 'rates' ? `/clients/${row.id}/rates?new=1` : `/masters/${entity}/${row.id}?saved=1`;
+  } catch (e) { return toState(e, { ...formToRaw(def, fd), ...(entity === 'rate_line' ? { lanes: lanesOf(fd) } : {}) }); } // echo input so a validation error never wipes what the user typed
   redirect(target);
+}
+
+/** The repeated origin / destination / price rows of a new rate line, in screen order. */
+function lanesOf(fd: FormData): Record<string, string>[] {
+  const rows = new Map<string, Record<string, string>>();
+  for (const [k, v] of fd.entries()) { const m = /^lane\.(\d+)\.(\w+)$/.exec(k); if (m) (rows.get(m[1]) ?? rows.set(m[1], {}).get(m[1])!)[m[2]] = String(v); }
+  return [...rows.values()];
+}
+
+/** One rate line per row, inside one transaction: a bad row saves none of them and says which row it is. */
+async function createLanes(db: Db, actor: Actor, raw: Record<string, any>, lanes: Record<string, string>[], requestId?: string, supersedes?: string) {
+  let first: Record<string, any> | undefined; const seen = new Set<string>();
+  for (const [i, lane] of lanes.entries()) {
+    const key = `${lane.origin_place_id}|${lane.destination_place_id}`;
+    if (seen.has(key)) throw invalid({ [`lane.${i}.destination_place_id`]: 'Same origin and destination as an earlier row' }); seen.add(key);
+    try {
+      const row = await createRecord(db, actor, 'rate_line', { ...raw, ...lane, line_ref: raw.line_ref && lanes.length > 1 ? `${raw.line_ref}-${i + 1}` : raw.line_ref }, { requestId: requestId && `${requestId}-${i}`, supersedes });
+      first ??= row;
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      throw new AppError(e.code, lanes.length > 1 ? `Row ${i + 1}: ${e.message}` : e.message, Object.fromEntries(Object.entries(e.fields).map(([k, m]) => [k in lane ? `lane.${i}.${k}` : k, m])));
+    }
+  }
+  return { ...first!, rows: lanes.length } as Record<string, any>;
 }
 
 export async function loadStandardAction(entity: string, _fd: FormData) {

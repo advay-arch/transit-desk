@@ -16,13 +16,13 @@ export const DEFAULTS = {
     vendor_gst_pct: '', settlement_due_days: '7',
     // Minimum margin (% of revenue) a fixed vehicle must earn; below it the requisition cannot go forward. Administrator-only, like every setting.
     min_margin_fixed_pct: '5' },
-  pod_invoicing: { default_pod_days: null as number | null, default_client_gst_pct: null as string | null },
+  pod_invoicing: { default_pod_days: 7 as number | null, default_client_gst_pct: null as string | null },
   // owner-gated treatments: absent means NOT enabled and the workflow refuses visibly
   p3_policy: { mixed_invoice_receipts: null as string | null },
   // P3-07: invoice and note series (prefix/FY/sequence). Numbering is refused until a prefix is configured.
   billing: { invoice_prefix: null as string | null, invoice_start: 1, credit_prefix: null as string | null, debit_prefix: null as string | null, note_start: 1 },
   // our own details printed at the head of a client's freight bill
-  letterhead: { company_name: '', address: '', phone: '', email: '', gstin: '', pan: '', sac: '' },
+  letterhead: { company_name: '', address: '', phone: '', email: '', gstin: '', pan: '', sac: '', bank_account_name: '', bank_name: '', bank_account_no: '', bank_ifsc: '', bank_branch: '', terms: '1. Interest @12% p.a. will be charged if the payment is not credited as per credit terms.\n2. Any change or discrepancy in invoice is to be notified to us within 7 days of the receipt of invoice.' },
 };
 /** The details on the company's printed consignment note: what the LR shows, and what Settings starts from, until they are saved. */
 export const OWN_DETAILS = { company_name: 'Advay Corporation', address: 'Registered Office: Raheja Vihar, C-1813, Maple Leaf,\nChandivali Farm Road, Powai, Mumbai - 400072.', phone: '9004648037', email: 'operations@advaycorp.in', gstin: '27AAFHV3053B1ZD', pan: 'AAFHV3053B' };
@@ -61,9 +61,12 @@ function validate(group: SettingGroup, raw: Record<string, any>): { values: Reco
     if (!e.invoice_prefix && !e.credit_prefix && !e.debit_prefix && new Set([v.invoice_prefix, v.credit_prefix, v.debit_prefix]).size < 3) e.credit_prefix = 'Invoice, credit-note and debit-note series need three different prefixes';
   }
   else if (group === 'letterhead') {
-    for (const k of ['company_name', 'address', 'phone', 'email', 'gstin', 'pan', 'sac']) v[k] = String(raw[k] ?? '').replace(/\r/g, '').trim();
+    for (const k of ['company_name', 'address', 'phone', 'email', 'gstin', 'pan', 'sac', 'bank_account_name', 'bank_name', 'bank_account_no', 'bank_ifsc', 'bank_branch', 'terms']) v[k] = String(raw[k] ?? '').replace(/\r/g, '').trim();
     v.gstin = v.gstin.toUpperCase(); v.pan = v.pan.toUpperCase();
     if (v.pan && !/^[A-Z]{5}\d{4}[A-Z]$/.test(v.pan)) e.pan = 'Enter a valid 10-character PAN';
+    v.bank_ifsc = v.bank_ifsc.toUpperCase();
+    if (v.bank_ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(v.bank_ifsc)) e.bank_ifsc = 'Enter a valid 11-character IFSC';
+    if (v.bank_account_no && !/^\d{6,20}$/.test(v.bank_account_no)) e.bank_account_no = 'Digits only';
     if (!v.company_name) e.company_name = 'Enter the company name';
     if (!v.address) e.address = 'Enter the address';
     if (v.gstin && !/^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(v.gstin)) e.gstin = 'Enter a valid 15-character GSTIN';
@@ -95,6 +98,7 @@ export async function effectiveSettings(db: Db, at?: Date): Promise<EffectiveSet
   const r = await db.query(
     `select distinct on (setting_group) setting_group, values from workflow_setting_revisions where effective_from <= coalesce($1::timestamptz, clock_timestamp()) order by setting_group, effective_from desc, seq desc`, [at ?? null]);
   for (const row of r.rows) out[row.setting_group] = { ...out[row.setting_group], ...row.values };
+  out.pod_invoicing.default_pod_days ??= DEFAULTS.pod_invoicing.default_pod_days; // a saved blank still means the standard 7 days
   return out;
 }
 

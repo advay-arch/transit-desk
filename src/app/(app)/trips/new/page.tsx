@@ -9,6 +9,7 @@ import { getTrip } from '@/lib/trips';
 import { forbidden } from '@/lib/errors';
 import { podRevenueHold, holdMessage } from '@/lib/podhold';
 import { PageHead } from '@/components/ui';
+import { isNonCement } from '@/lib/business';
 
 export default async function NewTrip({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
   const { id } = await searchParams;
@@ -19,6 +20,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     const t = id ? (await getTrip(db, a, id)).trip : null;
     return {
       clients, t,
+      rateTypes: (await q(`select client_id, business_type from rate_lines where status='active' and approval_status='approved'`)) as { client_id: string; business_type: string | null }[],
       vehicles: (await q(`select id, number name, vehicle_type extra, fixed_vehicle fixed from vehicles where status='active' order by number`)) as any[],
       places: ((await q(`select id, name, state, district, kind, client_id from places where status='active' order by name`)) as any[]).filter((p) => !p.client_id || clientInScope(a, p.client_id)),
       drivers: (await q(`select id, name from drivers where status='active' order by name`)) as any[],
@@ -35,7 +37,8 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     if (d.t.manual_revenue_paise) initial.manual_revenue = String(Number(d.t.manual_revenue_paise) / 100);
     if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
   }
-  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {}, adhoc: c.revenue_mode === 'adhoc_rate' }]));
+  const costByManager = (id: string) => { const mine = d.rateTypes.filter((r) => r.client_id === id); return mine.length > 0 && mine.every((r) => isNonCement(r.business_type)); };
+  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {}, adhoc: c.revenue_mode === 'adhoc_rate', costByManager: costByManager(c.id) }]));
   return (<><PageHead title={d.t ? 'Edit requisition' : 'New requisition'} desc="Ask for a trip. Save a draft any time and finish later. When you submit, your manager reviews it; the trip number and LR are issued only after approval." />
     {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} You can still work on existing requisitions and trips.</div>}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}

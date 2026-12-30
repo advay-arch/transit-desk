@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { run } from '@/lib/server';
 import { MASTERS, IMPORT_ORDER } from '@/lib/masters/registry';
 import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
@@ -22,7 +22,9 @@ const MASTER_HELP: Record<string, string> = {
   driver: 'Drivers who can be put on a trip, with their phone number.',
 };
 export default async function MasterList({ params, searchParams }: { params: Promise<{ entity: string }>; searchParams: Promise<Record<string, string>> }) {
-  const { entity } = await params; const sp = await searchParams;
+  const { entity } = await params;
+  if (entity === 'business_sub_type') redirect('/masters/business_type'); // sub types live on their business type
+  const sp = await searchParams;
   const def = MASTERS[entity];
   if (!def || entity === 'vendor_bank' || def.internal) notFound();
   const status = (['active', 'archived', 'all'].includes(sp.status) ? sp.status : 'active') as 'active' | 'archived' | 'all';
@@ -34,7 +36,8 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     const noRate = entity === 'client' ? new Set((await clientsWithoutCurrentRate(db, actor)).map((c) => c.id)) : new Set<string>();
     void listBanksMasked;
     const clients = entity === 'rate_line' ? (await db.query(`select id, name from clients where status='active' order by name`)).rows.filter((c: any) => clientInScope(actor, c.id)) : [];
-    return { rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
+    const loose = entity === 'business_type' ? (await db.query('select id, name from business_sub_types where business_type_id is null order by lower(name)')).rows : [];
+    return { loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
   });
   const back = encodeURIComponent(`/masters/${entity}?${new URLSearchParams(Object.entries(sp).filter(([k]) => ['q', 'status', 'offset', 'filter'].includes(k))).toString()}`);
   const listed = def.fields.filter((f) => f.list);
@@ -45,7 +48,7 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     : [{ label: 'Rate', show: of('line_ref') }, { label: 'Client', show: of('client_id') },
       { label: 'Applies to', show: (r) => [r.business_type, r.business_sub_type, r.vehicle_type].filter(Boolean).join(' · ') || 'All types' },
       { label: 'Route', show: (r) => `${r.origin_place_id ? of('origin_place_id')(r) : 'Any'} → ${r.destination_place_id ? of('destination_place_id')(r) : 'Any'}` },
-      { label: 'Price', show: (r) => [r.customer_rate_per_tonne_paise != null && `${of('customer_rate_per_tonne_paise')(r)} / tonne`, r.revenue_paise != null && `${of('revenue_paise')(r)} / trip`].filter(Boolean).join(' · ') || '—' },
+      { label: 'Revenue', show: (r) => [r.customer_rate_per_tonne_paise != null && `${of('customer_rate_per_tonne_paise')(r)} / tonne`, r.revenue_paise != null && `${of('revenue_paise')(r)} / trip`].filter(Boolean).join(' · ') || '—' },
       { label: 'Vendor', show: of('vendor_id') }, { label: 'Model', show: of('business_model') }, { label: 'From', show: of('applicable_from') }];
   return (<>
     <PageHead title={def.plural} desc={MASTER_HELP[entity] ?? `The list of ${def.plural.toLowerCase()}. Search, open one to edit, or add a new one.`} />
@@ -60,6 +63,7 @@ export default async function MasterList({ params, searchParams }: { params: Pro
       {data.canImport && IMPORT_ORDER.includes(entity) && <Link className="btn secondary" href={`/imports?master=${entity}`}>Import CSV</Link>}
       {data.canAdd ? <Link className="btn" href={`/masters/${entity}/new`}>New {def.label.toLowerCase()}</Link> : !data.canWrite && <span className="badge">View only</span>}</span>
     </form>
+    {data.loose.length > 0 && <div className="card">Sub types with no business type yet (open one to choose it):<p className="rowbtns">{data.loose.map((t: any) => <Link key={t.id} className="btn secondary sm" href={`/masters/business_sub_type/${t.id}`}>{t.name}</Link>)}</p></div>}
     {data.rows.length === 0 ? <div className="card muted">No {def.plural.toLowerCase()} found.</div> :
       <div className="scrollx"><table data-nopage className="stacked cardrows"><thead><tr>{cols.map((c) => <th key={c.label}>{c.label}</th>)}<th>Status</th>{data.canWrite && <th>Change</th>}</tr></thead><tbody>
         {data.rows.map((r) => { const href = `/masters/${entity}/${r.id}`; return (<tr key={r.id}>

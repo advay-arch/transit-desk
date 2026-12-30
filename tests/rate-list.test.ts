@@ -9,8 +9,10 @@ const T = (s: string) => new Date(`${s}+05:30`);
 describe('rate list by client: business type, sub type, vehicle type, origin, destination, NA', () => {
   it('NA fields stay empty, the reference numbers itself, and the matching line wins over the NA one', async () => {
     await as(FIX.emp.ines, async (db, a) => {
-      await createRecord(db, a, 'business_type', { name: 'Cement Business' });
-      await createRecord(db, a, 'business_sub_type', { name: 'Bags' });
+      const cement = await createRecord(db, a, 'business_type', { name: 'Cement Business' });
+      await createRecord(db, a, 'business_sub_type', { name: 'Bags', business_type_id: cement.id });
+      const steel = await createRecord(db, a, 'business_type', { name: 'Steel Business' });
+      await createRecord(db, a, 'business_sub_type', { name: 'Coils', business_type_id: steel.id });
       const base = { client_id: FIX.client.clientB, business_model: 'flexible_per_tonne', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00' };
       // only a destination and a rate: everything else NA
       const any = await createRecord(db, a, 'rate_line', { ...base, destination_place_id: FIX.place.jaipur, business_type: 'NA', customer_rate_per_tonne_paise: '700' });
@@ -29,6 +31,9 @@ describe('rate list by client: business type, sub type, vehicle type, origin, de
   it('a business type that is not on the list is refused', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const base = { client_id: FIX.client.clientB, business_model: 'flexible_per_tonne', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', customer_rate_per_tonne_paise: '1' };
+      // a sub type only goes with its own business type
+      await expect(createRecord(db, a, 'rate_line', { ...base, business_type: 'Cement Business', business_sub_type: 'Coils' })).rejects.toMatchObject({ code: 'validation', fields: { business_sub_type: expect.stringContaining('not a sub type') } });
+      await expect(createRecord(db, a, 'rate_line', { ...base, business_sub_type: 'Bags' })).rejects.toMatchObject({ code: 'validation', fields: { business_type: expect.any(String) } });
       await expect(createRecord(db, a, 'rate_line', { ...base, business_type: 'Nope' })).rejects.toMatchObject({ code: 'validation' });
     });
   });

@@ -72,7 +72,7 @@ export async function adjustmentReviseAction(tripId: string, id: string, _p: For
 export async function invoiceCreateAction(_p: FormState, fd: FormData): Promise<FormState> {
   let id: string;
   try {
-    id = await run(async (db, a) => (await createInvoice(db, a, { client_id: str(fd, 'client_id'), invoice_date: str(fd, 'invoice_date'), trip_ids: fd.getAll('trip_ids').map(String) })).id as string);
+    id = await run(async (db, a) => (await createInvoice(db, a, { client_id: str(fd, 'client_id'), invoice_date: str(fd, 'invoice_date'), trip_ids: fd.getAll('trip_ids').map(String), format: str(fd, 'format') })).id as string);
   } catch (e) { return toState(e, { ...plain(fd), trip_ids: fd.getAll('trip_ids').join(',') }); }
   revalidatePath('/invoices'); revalidatePath('/billing'); redirect(`/invoices/${id}`);
 }

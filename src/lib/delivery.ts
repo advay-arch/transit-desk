@@ -34,13 +34,13 @@ export const FORFEIT_DAYS = 45;     // owner decision P3-04: day 45 qualifies, d
 /** Effective POD policy. Mode: the Client Master decides (soft or hard). Window: client, then route, then the default setting, never more than 7 calendar days. */
 export async function resolvePodPolicy(db: Db, t: Row, now = new Date()) {
   const c = (await db.query('select pod_mode, pod_days, revision from clients where id=$1', [t.client_id])).rows[0];
-  const r = (await db.query('select pod_days, transit_days, revision from routes where id=$1', [t.route_id])).rows[0];
+  const r = (await db.query('select transit_days, revision from routes where id=$1', [t.route_id])).rows[0];
   const s = (await effectiveSettings(db, now)).pod_invoicing;
   const mode: 'soft' | 'hard' = c.pod_mode === 'hard' ? 'hard' : 'soft';
   let tat: number | null = null; let source: string | null = null;
-  if (c.pod_days !== null) { tat = c.pod_days; source = 'client'; } else if (r.pod_days !== null) { tat = r.pod_days; source = 'route'; } else if (s.default_pod_days !== null) { tat = s.default_pod_days; source = 'default'; }
+  if (c.pod_days !== null) { tat = c.pod_days; source = 'client'; } else if (s.default_pod_days !== null) { tat = s.default_pod_days; source = 'default'; }
   if (tat !== null && tat > POD_MAX_DAYS) { tat = POD_MAX_DAYS; source = `${source} (capped at ${POD_MAX_DAYS})`; }
-  return { mode, tat, source, revision: `client r${c.revision} / route r${r.revision}`, commitmentDays: r.transit_days as number | null };
+  return { mode, tat, source, revision: `client r${c.revision} / route r${r.revision}`, commitmentDays: (t.transit_days ?? r.transit_days) as number | null };
 }
 
 /** Nearest next settlement month that is still open. Phase 4 closes months; Phase 3 only reads them. */
@@ -87,7 +87,7 @@ export async function recordDelivery(db: Db, actor: Actor, tripId: string, input
   if ((await db.query('select 1 from deliveries where trip_id=$1', [tripId])).rowCount) throw conflict('A delivery is already recorded. Use a correction request.');
   const route = (await db.query('select transit_days from routes where id=$1', [t.route_id])).rows[0];
   const d = (await db.query(`insert into deliveries (org_id, trip_id, delivered_at, delivery_date, outcome, exception_kind, exception_note, commitment_days, recorded_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
-    [actor.orgId, tripId, at, istDate(at!), outcome, kind, note || null, route.transit_days, actor.employeeId])).rows[0];
+    [actor.orgId, tripId, at, istDate(at!), outcome, kind, note || null, t.transit_days ?? route.transit_days, actor.employeeId])).rows[0];
   await ensurePod(db, actor, t, d, now);
   await ev(db, actor, 'trip', tripId, 'delivery_recorded', { detail: { delivered_at: at!.toISOString(), outcome, exception_kind: kind }, effectiveDate: d.delivery_date });
   await audit(db, actor, { entityType: 'delivery', entityId: d.id, action: 'record', detail: { tripId } });

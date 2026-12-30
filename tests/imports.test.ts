@@ -3,7 +3,7 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { buildTemplate, commitImport, previewImport, columnsFor, parseCsv } from '../src/lib/imports';
 import { MASTERS } from '../src/lib/masters/registry';
-import { listRecords } from '../src/lib/masters/service';
+import { createRecord, listRecords } from '../src/lib/masters/service';
 import { loadActor } from '../src/lib/access';
 import { FIX, as, expectAppError } from './helpers';
 
@@ -120,6 +120,55 @@ describe('unsafe content', () => {
       const p = await previewImport(db, a, { master: 'vendor', filename: 'z.xlsx', bytes: wb });
       await commitImport(db, await loadActor(db, FIX.emp.finch), p.batchId);
       expect((await db.query(`select supplier_code from vendors where name='Zero Vendor'`)).rows[0].supplier_code).toBe('00789');
+    });
+  });
+});
+
+describe('rate CSV with several rows per client', () => {
+  const h = columnsFor(MASTERS.rate_line).map((c) => c.header);
+  const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
+  const cement = (from: string, to: string, price: string, more: Record<string, string> = {}) =>
+    row({ client_name: 'Client B', business_model: 'fixed_term', applicable_from: '2027-05-01', origin_place_name: from, destination_place_name: to, revenue_rupees: price, ...more });
+  const other = (from: string, to: string, price: string) => row({ client_name: 'Client B', business_type: 'FMCG CSV', origin_place_name: from, destination_place_name: to, revenue_rupees: price });
+  const towns = async (db: any, a: any) => { for (const name of ['Alpha CSV', 'Beta CSV']) await createRecord(db, a, 'place', { name, state: 'Rajasthan', allowed_as: 'both' }); };
+  const upload = (db: any, a: any, rows: string[][], name = 'r.csv') => previewImport(db, a, { master: 'rate_line', filename: name, bytes: csv([h, ...rows]) });
+  const mine = async (db: any) => (await db.query(`select o.name as "from", d.name as "to", r.revenue_paise, r.business_type from rate_lines r join places o on o.id=r.origin_place_id join places d on d.id=r.destination_place_id where r.client_id=$1 and r.revenue_paise between 100100 and 100900 order by r.revenue_paise`, [FIX.client.clientB])).rows;
+
+  it('saves every row, cement and non-cement together, and a replay adds nothing', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
+      await createRecord(db, a, 'business_type', { name: 'FMCG CSV' });
+      await towns(db, a);
+      const rows = [cement('Delhi', 'Jaipur', '1001'), cement('Alpha CSV', 'Beta CSV', '1002'), cement('Beta CSV', 'Alpha CSV', '1003'), other('Delhi', 'Jaipur', '1004'), other('Alpha CSV', 'Beta CSV', '1005')];
+      const p = await upload(db, a, rows);
+      expect(p.rows.flatMap((r) => r.errors)).toEqual([]);
+      expect(p.valid).toBe(5);
+      await commitImport(db, a, p.batchId);
+      expect((await mine(db)).map((r: any) => [r.from, r.to, r.revenue_paise])).toEqual([
+        ['Delhi', 'Jaipur', '100100'], ['Alpha CSV', 'Beta CSV', '100200'], ['Beta CSV', 'Alpha CSV', '100300'], ['Delhi', 'Jaipur', '100400'], ['Alpha CSV', 'Beta CSV', '100500']]);
+      await commitImport(db, a, p.batchId); expect((await upload(db, a, rows)).replayed).toBe(true);
+      expect(await mine(db)).toHaveLength(5);
+    });
+  });
+  it('flags a repeated lane or reference on its own row and imports the rest', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
+      await towns(db, a);
+      const p = await upload(db, a, [cement('Delhi', 'Jaipur', '1006', { line_ref: 'K-1' }), cement('Delhi', 'Jaipur', '1007'), cement('Alpha CSV', 'Beta CSV', '1008', { line_ref: 'K-1' })]);
+      expect(p.rows.map((r) => r.ok)).toEqual([true, false, false]);
+      expect(p.rows[1].errors.join()).toMatch(/Same origin, destination and terms as row 2/);
+      expect(p.rows[2].errors.join()).toMatch(/Duplicate of row 2/);
+      await commitImport(db, a, p.batchId, { skipBad: true });
+      expect(await mine(db)).toHaveLength(1);
+    });
+  });
+  it('rejects a route already on file, at preview and at commit; a later start date is a revision and goes in', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
+      await towns(db, a);
+      const early = await upload(db, a, [cement('Delhi', 'Jaipur', '1009')], 'early.csv'); // previewed before the route existed
+      await commitImport(db, a, (await upload(db, a, [cement('Delhi', 'Jaipur', '1001')])).batchId);
+      await expectAppError(commitImport(db, a, early.batchId), 'conflict', /already on file/);
+      const again = await upload(db, a, [cement('Delhi', 'Jaipur', '1008'), cement('Alpha CSV', 'Beta CSV', '1002'), cement('Delhi', 'Jaipur', '1007', { applicable_from: '2027-06-01' })], 'again.csv');
+      expect(again.rows.map((r) => r.ok)).toEqual([false, true, true]);
+      expect(again.rows[0].errors.join()).toMatch(/already on file as RATE-/);
     });
   });
 });

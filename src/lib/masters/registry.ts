@@ -87,11 +87,12 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'credit_start', label: 'Credit period starts from', type: 'enum', hidden: true, options: o('invoice_date', 'invoice_submission', 'customer_acceptance'),
         help: 'Kept for history only. The owner decision (P3-09) counts credit days from the date the client records the invoice, whatever is chosen here.' },
       { key: 'pod_mode', label: 'POD required for billing', type: 'enum', required: true, options: [{ value: 'soft', label: 'Soft accepted' }, { value: 'hard', label: 'Hard copy required' }], list: true },
-      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. The maximum is 7 (owner decision P3-02); blank uses the default.' },
+      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. Blank means 7. The maximum is 7.' },
       { key: 'gst_pct', label: 'GST treatment (%)', type: 'pct', hidden: true, import: false, help: 'Blank = default 18%. Set only by Finance, on the client page.' },
       { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
       { key: 'bill_format', label: 'Bill format', type: 'enum', options: BILL_FORMATS, list: true, help: 'The layout this client is billed in. Empty means the standard invoice.' },
       { key: 'vendor_code', label: 'Our transporter code at this client', type: 'text', maxLen: 30, help: 'Printed on the freight bill.' },
+      { key: 'site_code', label: 'Site code', type: 'text', maxLen: 30, help: 'Printed on the General Mills invoice.' },
       { key: 'bill_prefix', label: 'Own bill-number prefix', type: 'text', pattern: /^[A-Za-z0-9 /-]+$/, patternMsg: 'Letters, digits, spaces, - or / only', help: 'JSW gives numbers like JSW/0001/26-27. Empty uses the company series.' },
       { key: 'bill_start', label: 'Next bill number in that series', type: 'int', help: 'Used for the first bill of the series in a year. For example 264.' },
       { key: 'revenue_mode', section: 'Pricing and charges', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
@@ -127,7 +128,8 @@ export const MASTERS: Record<string, MasterDef> = {
   },
   business_sub_type: {
     entity: 'business_sub_type', table: 'business_sub_types', label: 'Business sub type', plural: 'Business sub types', writeAbility: 'rate.write', nameField: 'name', importable: true,
-    fields: [{ key: 'name', label: 'Business sub type', type: 'text', required: true, maxLen: 80, list: true }],
+    fields: [{ key: 'business_type_id', label: 'Business type', type: 'ref', refEntity: 'business_type', required: true, list: true },
+      { key: 'name', label: 'Business sub type', type: 'text', required: true, maxLen: 80, list: true }],
   },
   route: {
     entity: 'route', table: 'routes', label: 'Lane', plural: 'Lanes', writeAbility: 'rate.write', nameField: 'name', importable: false, internal: true, // no screen: kept by rates and trips
@@ -242,15 +244,16 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', na: true, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any origin.' },
       { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any destination.' },
-      { ...rateMoney('customer_rate_per_tonne_paise', 'Rate per tonne (₹)', true), section: 'Price' },
-      rateMoney('revenue_paise', 'Rate per trip (₹)', true),
+      { ...rateMoney('customer_rate_per_tonne_paise', 'Revenue per tonne (₹)', true), section: 'Revenue' },
+      rateMoney('revenue_paise', 'Revenue per trip (₹)', true),
       { key: 'route_id', label: 'Kept automatically', type: 'ref', refEntity: 'route', hidden: true, import: false },
-      { key: 'transit_days', section: 'Delivery and approval', label: 'Delivery days (TAT)', type: 'int', help: 'Calendar days from trip date to expected delivery. Shared by every rate with the same From and To.' },
-      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Used only when the client has none. Maximum 7.' },
-      { key: 'distance_km', label: 'Standard distance (km)', type: 'decimal' },
-      { key: 'default_consignee', label: 'Default consignee', type: 'text', maxLen: 200 },
-      { key: 'approval_region', label: 'Approval region', type: 'text', maxLen: 80 },
-      { key: 'approval_location', label: 'Dispatch location for approvals', type: 'text', maxLen: 80 },
+      // Lane details kept from older rate lines; no longer typed or imported.
+      { key: 'transit_days', label: 'Delivery days (TAT)', type: 'int', hidden: true, import: false },
+      { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', hidden: true, import: false },
+      { key: 'distance_km', label: 'Standard distance (km)', type: 'decimal', hidden: true, import: false },
+      { key: 'default_consignee', label: 'Default consignee', type: 'text', hidden: true, import: false },
+      { key: 'approval_region', label: 'Approval region', type: 'text', hidden: true, import: false },
+      { key: 'approval_location', label: 'Dispatch location for approvals', type: 'text', hidden: true, import: false },
       { key: 'vehicle_id', section: 'Contract terms', label: 'Dedicated vehicle', type: 'ref', refEntity: 'vehicle' },
       { key: 'vendor_id', label: 'Vendor', type: 'ref', refEntity: 'vendor', list: true },
       { key: 'business_model', label: 'Business model', type: 'enum', help: 'Empty: fixed-term if a rate per trip is given, otherwise per tonne.', options: [{ value: 'monthly_rental', label: 'Monthly rental' }, { value: 'flexible_per_tonne', label: 'Flexible per tonne' }, { value: 'fixed_term', label: 'Fixed-term deployment' }], list: true },
@@ -287,6 +290,14 @@ export const MASTERS: Record<string, MasterDef> = {
     },
   },
 };
+
+/** A non-cement rate records only what it covers and its revenue; these sections are not asked for. */
+export const NONCEMENT_SKIPS = ['Contract terms', 'Dates', 'Vendor cost and other rates'];
+export function nonCementSkipped(def: { fields: { key: string; section?: string; hidden?: boolean }[] }): Set<string> {
+  let section = ''; const out = new Set<string>();
+  for (const f of def.fields) { section = f.section ?? section; if (NONCEMENT_SKIPS.includes(section) && !f.hidden) out.add(f.key); }
+  return out;
+}
 
 export const IMPORT_ORDER = ['client', 'place', 'truck_type', 'business_type', 'business_sub_type', 'vendor', 'driver', 'vehicle', 'petrol_pump', 'rate_line'];
 /** Add and Delete sit beside the write (Edit) permission; a master without its own uses Edit to add and the Administrator to delete. */

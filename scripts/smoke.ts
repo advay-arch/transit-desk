@@ -18,7 +18,7 @@ const get = (path: string, cookie?: string, init: RequestInit = {}) => fetch(BAS
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF smoke');
 const PAGES = ['/', '/masters/client', '/masters/client/new', `/masters/client/${FIX.client.buildco}`, `/clients/${FIX.client.buildco}/rates`, '/masters/rate_line', '/masters/place', '/masters/vendor', `/masters/vendor/${FIX.vendor.roadFleet}`,
-  '/masters/driver', '/masters/truck_type', '/masters/business_type', '/masters/business_sub_type', '/masters/vehicle', `/masters/vehicle/${FIX.vehicle.v1}`, '/masters/petrol_pump', '/fuel', '/admin/work-allocation', '/imports', '/search?q=Road', '/masters/vendor?filter=placement_pending', '/masters/vehicle?filter=docs_expiring'];
+  '/masters/driver', '/masters/truck_type', '/masters/business_type', '/masters/vehicle', `/masters/vehicle/${FIX.vehicle.v1}`, '/masters/petrol_pump', '/fuel', '/admin/work-allocation', '/imports', '/search?q=Road', '/masters/vendor?filter=placement_pending', '/masters/vehicle?filter=docs_expiring'];
 
 async function main() {
   check('health', (await get('/api/health')).status === 200);

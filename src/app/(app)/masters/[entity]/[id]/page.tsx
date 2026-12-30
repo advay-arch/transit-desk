@@ -51,12 +51,14 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
         incentiveBills: entity === 'client' ? Object.fromEntries((await db.query(`select incentive_month, id, invoice_no from invoices where client_id=$1 and incentive_month is not null and status <> 'rejected'`, [id])).rows.map((r) => [r.incentive_month, r])) : {},
         canInvoice: can(actor, 'invoice.create'),
         policies: entity === 'client' ? await listChargePolicies(db, id) : [],
+        subTypes: entity === 'business_type' ? (await db.query('select id, name, status from business_sub_types where business_type_id=$1 order by lower(name)', [id])).rows : [],
         files: ['vendor', 'vehicle', 'client', 'rate_line'].includes(entity) ? await listAttachments(db, actor, entity, id) : [],
       };
     });
   } catch (e) { if (e instanceof AppError && e.code === 'not_found') notFound(); throw e; }
   const { row } = d;
-  const back = sp.back?.startsWith(`/masters/${entity}`) ? sp.back : `/masters/${entity}`; // filters travel with the link back to the list
+  const home = entity === 'business_sub_type' ? (row.business_type_id ? `/masters/business_type/${row.business_type_id}` : '/masters/business_type') : `/masters/${entity}`;
+  const back = sp.back?.startsWith(`/masters/${entity}`) ? sp.back : home; // filters travel with the link back to the list
   const archived = row.status === 'archived';
   const title = row[def.nameField] && def.fields.find((f) => f.key === def.nameField)?.type !== 'ref' ? row[def.nameField] : def.label;
   const kinds = entity === 'vendor' ? [{ value: 'kyc', label: 'KYC document' }, { value: 'bank_proof', label: 'Bank proof (Finance only)' }, { value: 'contract', label: 'Contract' }, { value: 'other', label: 'Other' }]
@@ -75,6 +77,9 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     <span id="values" />
     {d.unlock && !archived && !d.admin && <div className="ok" role="status"><strong>Unlocked for you until {formatIst(d.unlock.expiresAt)}.</strong> Your approved request covers one saved change to these details.{d.unlock.byAdmin ? '' : ' Anything the Administrator has set stays locked.'}</div>}
     <MasterForm def={publicDef(def)} values={toFormValues(def, row)} action={saveMaster.bind(null, entity, id)} refOptions={d.options} revision={row.revision} editing readOnly={!(d.allowed || d.unlock) || archived} />
+    {entity === 'business_type' && <div className="card"><h3 style={{ marginTop: 0 }}>Sub types</h3>
+      {d.subTypes.length === 0 ? <p className="muted">No sub types yet.</p> : <p className="rowbtns">{d.subTypes.map((s: any) => <Link key={s.id} className="btn secondary sm" href={`/masters/business_sub_type/${s.id}`}>{s.name}{s.status === 'archived' ? ' (blocked)' : ''}</Link>)}</p>}
+      {d.allowed && !archived && <p><Link className="btn sm" href={`/masters/business_sub_type/new?business_type=${id}`}>Add sub type</Link></p>}</div>}
     {entity === 'client' && d.clientRates && <ClientRates clientId={id} archived={archived} {...d.clientRates} />}
     {d.incentive && <div className="card"><h3 style={{ marginTop: 0 }}>Incentive by month</h3>
       {d.incentive.length === 0 ? <p className="muted">No deliveries recorded for this client yet.</p> : <table><thead><tr><th>Month</th><th className="num">Deliveries</th><th className="num">Tonnes</th><th className="num">Incentive</th><th>Invoice</th></tr></thead><tbody>

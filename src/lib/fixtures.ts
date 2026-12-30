@@ -194,7 +194,7 @@ const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Roo
 async function seedPhase2(D: any) {
   const A = (e: string) => loadActor(D, e);
   const omar = await A(FIX.emp.omar), north = await A(FIX.emp.north), hari = await A(FIX.emp.hari), finch = await A(FIX.emp.finch), casey = await A(FIX.emp.casey), asha = await A(FIX.emp.asha);
-  const base = { trip_date: '2027-01-29', consignee: 'BuildCo Jaipur Site', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, category: null };
+  const base = { transit_days: '2', trip_date: '2027-01-29', consignee: 'BuildCo Jaipur Site', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, category: null };
   const issueTrip = async (fixedId: string, input: any, reviewer = north) => {
     await saveRequisition(D, omar, input, { fixedId });
     await submitRequisition(D, omar, fixedId); await reviewRequisition(D, reviewer, fixedId, 'approve');

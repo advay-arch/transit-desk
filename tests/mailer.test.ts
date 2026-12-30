@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import net from 'node:net';
-import { mailConfig, sendMail, sendLink, appBaseUrl } from '../src/lib/mailer';
+import { mailConfig, sendMail, sendLink, appBaseUrl, showCodeOnScreen } from '../src/lib/mailer';
 
 /** A tiny fake SMTP server: records what the client says, answers like a normal server. */
 function fake(opts: { rejectRcpt?: boolean } = {}) {
@@ -20,6 +20,9 @@ describe('mailer (SMTP, no third-party package)', () => {
   it('is off without SMTP_HOST, needs a sender when on, and prefers the configured public URL over a request-supplied host', () => {
     expect(mailConfig({} as any)).toBeNull(); expect(() => mailConfig({ SMTP_HOST: 'h' } as any)).toThrow(/MAIL_FROM/);
     expect(appBaseUrl('http://evil.example', { APP_BASE_URL: 'https://app.example.com/' } as any)).toBe('https://app.example.com'); expect(appBaseUrl('http://localhost:3100', {} as any)).toBe('http://localhost:3100');
+  });
+  it('never shows the sign-in code on screen once a real mail server is set', () => {
+    expect(showCodeOnScreen({ SHOW_DEV_LINKS: 'true' } as any)).toBe(true); expect(showCodeOnScreen({ SHOW_DEV_LINKS: 'true', SMTP_HOST: 'smtp.example' } as any)).toBe(false); expect(showCodeOnScreen({} as any)).toBe(false);
   });
   it('delivers a message with AUTH, dot-stuffing and a clean envelope; refuses header injection and bad addresses', async () => {
     const f = await fake(); const cfg = { host: '127.0.0.1', port: f.port, secure: false, user: 'resend', pass: 'secret', from: 'no-reply@company.example' };

@@ -1,6 +1,6 @@
 import { getNeonAuth, isNeonAuthEnabled } from '@/lib/neon-auth';
 import { requestSignIn } from '@/lib/auth';
-import { sendCode } from '@/lib/mailer';
+import { sendCode, showCodeOnScreen } from '@/lib/mailer';
 
 const go = (to: string) => new Response(null, { status: 303, headers: { Location: to } }); // relative: never trusts a Host header
 
@@ -18,5 +18,5 @@ export async function GET() {
   const r = await requestSignIn(email);
   if (!r.code) return go('/sign-in?google=invalid');
   await sendCode(email, r.code);
-  return go(`/sign-in?otp=${encodeURIComponent(email)}${r.code && process.env.SHOW_DEV_LINKS === 'true' ? `&dev=${r.code}` : ''}`);
+  return go(`/sign-in?otp=${encodeURIComponent(email)}${showCodeOnScreen() ? `&dev=${r.code}` : ''}`);
 }

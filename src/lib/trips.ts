@@ -88,6 +88,7 @@ export function cleanTripInput(raw: TripInput): { v: Row; e: Record<string, stri
     goods.push({ description: desc, packages: pk, gross_kg: gross, net_kg: net });
   });
   v.goods = goods;
+  const tat = str('transit_days'); if (tat && !/^\d{1,2}$/.test(tat)) e.transit_days = 'Enter whole days, 0 to 99'; else v.transit_days = tat ? Number(tat) : null;
   const extra: Row = {}; for (const k of EXTRA_KEYS) { const s = String(raw.extra?.[k] ?? raw[`extra.${k}`] ?? '').trim(); if (s) { if (DATE_EXTRA.has(k) && !isValidDate(s)) e[`extra.${k}`] = 'Enter a valid date'; extra[k] = s; } }
   v.extra = extra;
   const charges: Row = {};
@@ -150,8 +151,9 @@ async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date, requisi
     if (m.key === 'driver' ? !t.driver_id : !String(t.extra?.[m.key] ?? '').trim()) e[m.key === 'driver' ? 'driver_id' : `extra.${m.key}`] = `${m.label} is required for this client`;
   }
   if (requisition) for (const m of MANDATORY) if (LR_REQUIRED.includes(m.key) && !String(t.extra?.[m.key] ?? '').trim()) e[`extra.${m.key}`] = `${m.label} is required`;
+  if (requisition && t.transit_days == null) e.transit_days = 'Delivery days (TAT) is required';
   if (t.extra?.gate_in && t.extra?.gate_out && String(t.extra.gate_out) < String(t.extra.gate_in)) e['extra.gate_out'] = 'Gate-out cannot be before gate-in';
-  if (Object.keys(e).length) throw invalid(e, Object.keys(e).every((k) => LR_REQUIRED.some((r) => k === `extra.${r}`)) ? `Edit the requisition and add: ${Object.values(e).map((x) => x.replace(' is required', '')).join(', ')}` : undefined);
+  if (Object.keys(e).length) throw invalid(e, Object.keys(e).every((k) => k === 'transit_days' || LR_REQUIRED.some((r) => k === `extra.${r}`)) ? `Edit the requisition and add: ${Object.values(e).map((x) => x.replace(' is required', '')).join(', ')}` : undefined);
   const issues = await eligibilityIssues(db, actor, t, at);
   if (issues.length) failIssues(issues);
   return { client, route };
@@ -177,14 +179,14 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
       const t = await load(db, actor, opts.id, true);
       if (!['draft', 'requisition_returned'].includes(t.status)) throw conflict(`A ${STATUS_LABEL[t.status].toLowerCase()} cannot be edited here`);
       if (notOwner(actor, t.created_by)) throw forbidden('Only the executive who created this requisition can edit it');
-      const out = await apply(db, t.id, cols);
+      const out = await apply(db, t.id, { ...cols, cap_exception_by: null, cap_exception_at: null, cap_exception_reason: null });
       await ev(db, actor, t.id, 'edited', t.status, t.status);
       return out;
     }
     const r = await db.query(
-      `insert into trips (id, org_id, hard_lr_ref, client_id, vehicle_id, driver_id, route_id, origin_place_id, destination_place_id, trip_date, consignee, tonnes, category, goods, extra, charges, manual_vendor_cost_paise, primary_vendor_id, allocating_vendor_id, billing_vendor_id, created_by, manual_revenue_paise)
-       values (coalesce($21::uuid, gen_random_uuid()),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$22) returning *`,
-      [actor.orgId, cols.hard_lr_ref, cols.client_id, cols.vehicle_id, cols.driver_id, cols.route_id, cols.origin_place_id, cols.destination_place_id, cols.trip_date, cols.consignee, cols.tonnes, cols.category, JSON.stringify(cols.goods), JSON.stringify(cols.extra), JSON.stringify(cols.charges), cols.manual_vendor_cost_paise, cols.primary_vendor_id, cols.allocating_vendor_id, cols.billing_vendor_id, actor.employeeId, opts.fixedId ?? null, cols.manual_revenue_paise]);
+      `insert into trips (id, org_id, hard_lr_ref, client_id, vehicle_id, driver_id, route_id, origin_place_id, destination_place_id, trip_date, consignee, tonnes, category, goods, extra, charges, manual_vendor_cost_paise, primary_vendor_id, allocating_vendor_id, billing_vendor_id, created_by, manual_revenue_paise, transit_days)
+       values (coalesce($21::uuid, gen_random_uuid()),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$22,$23) returning *`,
+      [actor.orgId, cols.hard_lr_ref, cols.client_id, cols.vehicle_id, cols.driver_id, cols.route_id, cols.origin_place_id, cols.destination_place_id, cols.trip_date, cols.consignee, cols.tonnes, cols.category, JSON.stringify(cols.goods), JSON.stringify(cols.extra), JSON.stringify(cols.charges), cols.manual_vendor_cost_paise, cols.primary_vendor_id, cols.allocating_vendor_id, cols.billing_vendor_id, actor.employeeId, opts.fixedId ?? null, cols.manual_revenue_paise, cols.transit_days]);
     await ev(db, actor, r.rows[0].id, 'created', null, 'draft');
     await audit(db, actor, { entityType: 'trip', entityId: r.rows[0].id, action: 'create', scope: { clientId: v.client_id } });
     return r.rows[0];
@@ -211,6 +213,13 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
   if (t.missing_reason) return transition(db, actor, t, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, t.missing_reason); // a returned missing trip stays on its own path
   // Form-level money check: a fixed vehicle below the minimum margin cannot go forward; an ad hoc trip whose revenue is not above its cost goes straight to the Administrator.
   const q = await buildQuote(db, actor, t);
+  // Non-cement: cost and charges are the Operations Manager's to key in, so an executive's figures are not carried forward and nothing is judged yet.
+  if (q.nonCement) {
+    if (q.blockers.some((b) => b.code === 'revenue_missing')) throw invalid({ manual_revenue: 'Enter the client revenue for this trip' });
+    const clean = can(actor, 'trip.review') ? t : await apply(db, t.id, { manual_vendor_cost_paise: null, charges: {} });
+    const route = await reviewRoute(db, actor, managerId);
+    return transition(db, actor, clean, 'requisition_submitted', 'requisition_submitted', { requisition_submitted_by: actor.employeeId, ...route }, null, route);
+  }
   const hard = q.blockers.filter((b) => ['fixed_min_margin', 'revenue_missing', 'vendor_cost_missing'].includes(b.code));
   if (hard.length) throw invalid({ manual_revenue: hard.map((b) => b.message).join(' ') });
   const route = q.needsAdmin ? { review_manager_id: null, review_level: 'administrator' } : await reviewRoute(db, actor, managerId);
@@ -276,7 +285,27 @@ export async function approveFixedAmount(db: Db, actor: Actor, id: string, amoun
 function separate(actor: Actor, t: Row) {
   if ([t.created_by, t.requisition_submitted_by, t.trip_submitted_by].some((id) => isSelf(actor, id))) throw forbidden('Maker and reviewer must be different people: you prepared or submitted this trip');
 }
-export async function reviewRequisition(db: Db, actor: Actor, id: string, decision: 'approve' | 'return', reason?: string, now = new Date()): Promise<Row> {
+/** What the Operations Manager keys in for a non-cement trip: rupees as typed. */
+export interface TripCosts { vendorCost?: string; charges?: Record<string, string> }
+/** Saves the keyed cost and charges on a non-cement trip and returns it with its quote. Any earlier margin exception was for other figures. */
+async function keyCosts(db: Db, actor: Actor, t: Row, costs: TripCosts, now: Date): Promise<{ t: Row; q: Quote }> {
+  const typed = String(costs.vendorCost ?? '').trim();
+  const cost = typed ? rupeesToPaise(typed) : t.manual_vendor_cost_paise != null ? BigInt(t.manual_vendor_cost_paise) : null;
+  if (cost === null || cost <= 0n) throw invalid({ vendor_cost: 'Enter the vendor cost in rupees' });
+  const charges: Row = costs.charges ? {} : t.charges ?? {};
+  for (const c of CHARGES) {
+    const s = String(costs.charges?.[c.key] ?? '').trim(); if (!s) continue;
+    const p = rupeesToPaise(s); if (p === null) throw invalid({ [`charges.${c.key}`]: `${c.label}: enter rupees (up to 2 decimals)` });
+    if (p > 0n) charges[c.key] = p.toString();
+  }
+  const out = await apply(db, t.id, { manual_vendor_cost_paise: cost.toString(), charges, cap_exception_by: null, cap_exception_at: null, cap_exception_reason: null });
+  await ev(db, actor, t.id, 'costs_keyed', t.status, t.status);
+  const q = await buildQuote(db, actor, out, { at: now });
+  const bad = q.blockers.find((b) => b.code === 'charge_not_enabled');
+  if (bad) throw invalid({ vendor_cost: bad.message });
+  return { t: out, q };
+}
+export async function reviewRequisition(db: Db, actor: Actor, id: string, decision: 'approve' | 'return', reason?: string, now = new Date(), costs: TripCosts = {}): Promise<Row> {
   requireAbility(actor, 'trip.review');
   const t = await load(db, actor, id, true);
   await reviewerInScope(db, actor, t);
@@ -285,7 +314,24 @@ export async function reviewRequisition(db: Db, actor: Actor, id: string, decisi
   separate(actor, t);
   if (decision === 'return') { if (!reason?.trim()) throw invalid({ reason: 'Give a reason for returning' }); return transition(db, actor, t, 'requisition_returned', 'requisition_returned', {}, reason); }
   await validateForSubmit(db, actor, t, now); // revalidate: documents or placement may have changed since submission
-  return transition(db, actor, t, 'trip_draft', 'requisition_approved', { requisition_reviewed_by: actor.employeeId });
+  const back: Row = {}; let row = t;
+  if ((await buildQuote(db, actor, t, { at: now })).nonCement) {
+    const keyed = await keyCosts(db, actor, t, costs, now); row = keyed.t;
+    if (keyed.q.needsAdmin) {
+      // negative margin: the Administrator decides; approving it here is the exception
+      if (actor.role !== 'administrator') {
+        const out = await apply(db, row.id, { review_level: 'administrator' });
+        await ev(db, actor, row.id, 'negative_margin_to_admin', row.status, row.status, 'Vendor cost is more than the revenue');
+        await audit(db, actor, { entityType: 'trip', entityId: row.id, action: 'negative_margin_to_admin', scope: { clientId: row.client_id } });
+        return out;
+      }
+      row = await apply(db, row.id, { cap_exception_by: actor.employeeId, cap_exception_at: now, cap_exception_reason: reason?.trim() || 'Negative margin approved with the requisition' });
+      await ev(db, actor, row.id, 'cap_exception_approved', row.status, row.status, 'Negative margin');
+      // the Administrator has decided the money; the trip goes back to its usual reviewer for the LR
+      back.review_level = row.review_manager_id ? 'manager' : 'operations_head';
+    }
+  }
+  return transition(db, actor, row, 'trip_draft', 'requisition_approved', { requisition_reviewed_by: actor.employeeId, ...back });
 }
 export async function submitTrip(db: Db, actor: Actor, id: string, now = new Date()): Promise<Row> {
   requireAbility(actor, 'trip.submit');
@@ -376,14 +422,15 @@ export async function createMissingTrip(db: Db, actor: Actor, raw: TripInput, re
   const out = await apply(db, t.id, { missing_reason: reason.trim() });
   return transition(db, actor, out, 'missing_head_review', 'missing_submitted', { requisition_submitted_by: actor.employeeId, trip_submitted_by: actor.employeeId }, reason);
 }
-export async function reviewMissingTrip(db: Db, actor: Actor, id: string, decision: 'approve' | 'return', o: { reason?: string; quoteHash?: string | null; rateLineId?: string | null; now?: Date } = {}): Promise<Row> {
+export async function reviewMissingTrip(db: Db, actor: Actor, id: string, decision: 'approve' | 'return', o: { reason?: string; quoteHash?: string | null; rateLineId?: string | null; now?: Date; costs?: TripCosts } = {}): Promise<Row> {
   const now = o.now ?? new Date();
   const t = await load(db, actor, id, true);
   if (t.status === 'missing_head_review') {
     requireAbility(actor, 'trip.missing.head');
     separate(actor, t);
     if (decision === 'return') { if (!o.reason?.trim()) throw invalid({ reason: 'Give a reason for returning' }); return transition(db, actor, t, 'requisition_returned', 'missing_returned', {}, o.reason); }
-    return transition(db, actor, t, 'missing_finance_review', 'missing_head_approved', { requisition_reviewed_by: actor.employeeId });
+    const row = (await buildQuote(db, actor, t, { at: now })).nonCement ? (await keyCosts(db, actor, t, o.costs ?? {}, now)).t : t; // a negative margin then holds the LR until the Administrator excepts it
+    return transition(db, actor, row, 'missing_finance_review', 'missing_head_approved', { requisition_reviewed_by: actor.employeeId });
   }
   if (t.status === 'missing_finance_review') {
     requireAbility(actor, 'trip.missing.final');

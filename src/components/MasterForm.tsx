@@ -1,12 +1,14 @@
 'use client';
-import { useId } from 'react';
+import { Fragment, useState, useEffect } from 'react';
 import type { PublicDef } from '@/lib/public-def';
-import { useState } from 'react';
 import type { FormState } from '@/lib/server';
 import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
 import { CITIES } from '@/lib/masters/standard-lists';
 import { DISTRICTS } from '@/lib/masters/districts';
 import { useFormAction } from './useFormAction';
+import { RateRows, LANE_KEYS } from './RateRows';
+import { isNonCement } from '@/lib/business';
+import { nonCementSkipped } from '@/lib/masters/registry';
 
 export type RefOptions = Record<string, PlaceOpt[]>;
 
@@ -18,23 +20,29 @@ function sections(fields: PublicDef['fields']) {
   return out;
 }
 
-export function MasterForm({ def, values, action, refOptions, revision, editing, submitLabel, extraButton, readOnly, hiddenFields }: {
+export function MasterForm({ def, values, action, refOptions, revision, editing, submitLabel, extraButton, readOnly, hiddenFields, multiLane }: {
   def: PublicDef; values: Record<string, any>; action: (s: FormState, fd: FormData) => Promise<FormState>; refOptions: RefOptions;
-  revision?: number; editing?: boolean; submitLabel?: string; extraButton?: { name: string; value: string; label: string }; readOnly?: boolean; hiddenFields?: Record<string, string>;
+  revision?: number; editing?: boolean; submitLabel?: string; extraButton?: { name: string; value: string; label: string }; readOnly?: boolean; hiddenFields?: Record<string, string>; multiLane?: boolean;
 }) {
   const [state, formAction, pending, ref] = useFormAction(action);
-  const requestId = useId();
+  // One id per save attempt, so a double click saves once. It must be random: useId is the same on every page load, which made a second new record replay the first.
+  const [requestId, setRequestId] = useState('');
+  useEffect(() => setRequestId(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`), [state, revision]);
   const e = state?.errors ?? {};
   const [st, setSt] = useState<string>(String((values as any).state ?? '')); // the chosen State drives the City and District suggestions
   const [cl, setCl] = useState<string>(String(hiddenFields?.client_id ?? (values as any).client_id ?? ''));
+  const [bt, setBt] = useState<string>(String((values as any).business_type ?? '')); // the chosen business type narrows the sub types
+  const skip = def.entity === 'rate_line' && isNonCement(bt) ? nonCementSkipped(def) : new Set<string>();
+  // whole sections are dropped, heading and all
+  const fields = def.fields.filter((f) => !skip.has(f.key) && !(multiLane && LANE_KEYS.includes(f.key)));
   return (
     <form ref={ref} action={formAction} className="form" aria-busy={pending} key={state?.values ? JSON.stringify(state.errors) : 'f'}>
-      <input type="hidden" name="request_id" value={`${def.entity}-${requestId}`} />
+      <input type="hidden" name="request_id" value={requestId ? `${def.entity}-${requestId}` : ''} />
       {hiddenFields && Object.entries(hiddenFields).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
       {revision ? <input type="hidden" name="expected_revision" value={revision} /> : null}
       {state?.message && <div className={state.ok ? 'ok' : 'err'} role="status">{state.message}</div>}
       
-      {sections(def.fields).map((s) => <fieldset key={s.title} className="fsec">{s.title && <legend>{s.title}</legend>}<div className="grid">
+      {sections(fields).map((s, si) => <Fragment key={s.title}><fieldset key={s.title} className="fsec">{s.title && <legend>{s.title}</legend>}<div className="grid">
         {s.fields.map((f) => {
           const dis = readOnly || (editing && f.readOnlyOnEdit);
           const v = (state?.values ?? values)[f.key];
@@ -44,9 +52,9 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
           else if (f.type === 'enum') input = (
             <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis} onChange={f.key === 'state' ? (ev) => setSt(ev.target.value) : undefined}>{!f.required && <option value="">—</option>}{v && !f.options!.some((o) => o.value === v) && <option value={v}>{v} (not on the list)</option>}{f.options!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>);
           else if (f.type === 'lookup') input = (
-            <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis}><option value="">{f.required ? 'Select…' : f.na ? 'NA (not applicable)' : '—'}</option>
+            <select id={id} name={f.key} key={f.key === 'business_sub_type' ? bt : f.key} defaultValue={v ?? ''} disabled={dis} onChange={f.key === 'business_type' ? (ev) => setBt(ev.target.value) : undefined}><option value="">{f.required ? 'Select…' : f.na ? 'NA (not applicable)' : '—'}</option>
               {v && !(refOptions[f.lookupEntity!] ?? []).some((o) => o.name === v) && <option value={v}>{v} (not on the list)</option>}
-              {(refOptions[f.lookupEntity!] ?? []).map((o) => <option key={o.id} value={o.name}>{o.name}</option>)}</select>);
+              {(refOptions[f.lookupEntity!] ?? []).filter((o) => f.key !== 'business_sub_type' || (bt && (!o.parent || o.parent === bt))).map((o) => <option key={o.id} value={o.name}>{o.name}</option>)}</select>);
           else if (f.type === 'ref' && f.refEntity === 'place') input = <PlaceSelect name={f.key} na={f.na} options={refOptions.place ?? []} defaultValue={v ?? ''} clientId={cl} disabled={dis} error={e[f.key]} required={f.required} />;
           else if (f.type === 'ref') input = (
             <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis} onChange={f.key === 'client_id' ? (ev) => setCl(ev.target.value) : undefined}><option value="">{f.required ? 'Select…' : '—'}</option>
@@ -67,7 +75,7 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
               <Err m={e[f.key]} />
             </div>);
         })}
-      </div></fieldset>)}
+      </div></fieldset>{multiLane && si === 0 && <RateRows options={refOptions.place ?? []} clientId={cl} initial={(state?.values as any)?.lanes ?? []} errors={e} />}</Fragment>)}
       {editing && !readOnly && <div className="field"><label htmlFor="reason">Reason for change (optional, recorded in the audit trail)</label><input id="reason" name="reason" /></div>}
       {!readOnly && (
         <div className="actions sticky">

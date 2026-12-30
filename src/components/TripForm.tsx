@@ -9,7 +9,7 @@ export interface TripFormProps {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
   initial: Record<string, any>; editId?: string;
   options: { clients: Opt[]; vehicles: Opt[]; places: PlaceOpt[]; drivers: Opt[] };
-  clientRules: Record<string, { mandatory: string[]; charges: Record<string, string>; adhoc?: boolean }>;
+  clientRules: Record<string, { mandatory: string[]; charges: Record<string, string>; adhoc?: boolean; costByManager?: boolean }>;
   labels: { mandatory: Record<string, string>; charges: Record<string, string> };
   canMissing: boolean;
 }
@@ -62,6 +62,7 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       <fieldset className="card"><legend>Consignment</legend>
         <div className="grid2">
           {field('hard_lr_ref', 'Hard-copy LR reference', { required: true, maxLength: 40 })}{field('trip_date', 'Trip date', { type: 'date', required: true })}
+          {field('transit_days', 'Delivery days (TAT)', { inputMode: 'numeric', 'aria-required': true, maxLength: 2 })}
           {field('consignee', 'Consignee', { required: true, maxLength: 200 })}{field('tonnes', 'Tonnes', { inputMode: 'decimal', required: true })}
           <label className="f">Goods category<select name="category" defaultValue={d('category')}><option value="">Not set</option><option value="cement">Cement</option><option value="non_cement">Non-cement</option></select>{err('category')}</label>
         </div>
@@ -74,14 +75,15 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       <fieldset className="card"><legend>Container and gate (required to submit)</legend><div className="grid2">{LR.map(extraField)}</div></fieldset>
       {rules && <details className="fsec lrextra" open={lrKeys.some((m) => d(`extra.${m}`))}><summary>More details printed on the LR</summary>
         <div className="grid2">{lrKeys.map(extraField)}</div></details>}
-      <fieldset className="card"><legend>Charges and vendor cost</legend>
-        
+      {rules?.costByManager ? <fieldset className="card"><legend>Charges and vendor cost</legend>
+        <p className="muted">Non-cement: the Operations Manager enters the vendor cost and charges when approving.</p>
+        {rules.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal' })}</fieldset> : <fieldset className="card"><legend>Charges and vendor cost</legend>
         <div className="grid2">{Object.entries(rules?.charges ?? {}).filter(([, r]) => r !== 'no').map(([k, r]) => <label className="f" key={k}>{labels.charges[k]} ₹ <small>({r === 'add_to_revenue' ? 'billed' : 'record only'})</small><input name={`charges.${k}`} inputMode="decimal" defaultValue={d(`charges.${k}`)} />{err(`charges.${k}`)}</label>)}
           {rules?.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal', onChange: (e: any) => setRev(e.target.value) })}
           {!veh?.fixed && field('manual_vendor_cost', 'Vendor cost ₹ (ad hoc vehicle: you key this in)', { inputMode: 'decimal', onChange: (e: any) => setCost(e.target.value) })}</div>
         {margin}
         {clientId && Object.values(rules?.charges ?? {}).every((r) => r === 'no') && <p className="muted">This client has no billable charges enabled.</p>}
-      </fieldset>
+      </fieldset>}
       {canMissing && <fieldset className="card"><legend>Missing trip</legend>
         <label><input type="checkbox" checked={missing} onChange={(e) => setMissing(e.target.checked)} /> The truck has already left: raise as a missing trip (Operations Head, then Finance)</label>
         {missing && <label className="f">Reason<textarea name="missing_reason" rows={2} defaultValue={d('missing_reason')} />{err('missing_reason')}</label>}</fieldset>}

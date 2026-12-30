@@ -47,6 +47,13 @@ export default async function TripPage({ params, searchParams }: { params: Promi
   const step = (s: string, label: string, danger = false, reason = false) => (<ActionForm key={s} action={tripStep.bind(null, t.id, s)} label={label} danger={danger}>{reason && <input name="reason" placeholder="Reason (required)" aria-label="Reason" />}</ActionForm>);
   const advStep = (s: string, label: string, danger = false, reason = false) => (<ActionForm key={s} action={advanceStep.bind(null, adv!.advance!.id, t.id, s)} label={label} danger={danger}>{reason && <input name="reason" placeholder="Reason" aria-label="Reason" />}</ActionForm>);
   const A = adv?.advance;
+  // Non-cement: the Operations Manager keys cost and charges on the approval itself
+  const noCost = !!q?.blockers.some((b) => b.code === 'vendor_cost_missing'); // until a cost is keyed there is no margin to show or to except
+  const costForm = (s: string, label: string) => (<ActionForm key={s} action={tripStep.bind(null, t.id, s)} label={label}>
+    {c.fin && q && BigInt(q.components.revenue) > 0n && <p className="muted">Revenue {money(q.components.revenue)}. A vendor cost above it goes to the Administrator.</p>}
+    <label className="f">Vendor cost ₹<input name="vendor_cost" inputMode="decimal" required defaultValue={t.manual_vendor_cost_paise ? String(Number(t.manual_vendor_cost_paise) / 100) : ''} /></label>
+    {CHARGES.filter((x) => q?.policySource?.chargeRules?.[x.key] && q.policySource.chargeRules[x.key] !== 'no').map((x) => <label className="f" key={x.key}>{x.label} ₹<input name={`charges.${x.key}`} inputMode="decimal" defaultValue={t.charges?.[x.key] ? String(Number(t.charges[x.key]) / 100) : ''} /></label>)}
+  </ActionForm>);
   const issued = t.status === 'issued';
   const TABS = [['overview', 'Overview', true], ['dispatch', 'Dispatch & POD', issued], ['advances', 'Advances', issued], ['billing', 'Billing & Settlement', issued], ['history', 'History', true]].filter((x) => x[2]) as [string, string, boolean][];
   const tab = wantTab === 'all' || TABS.some((x) => x[0] === wantTab) ? wantTab! : 'overview'; // 'all' stacks every section (reading, printing, tests)
@@ -91,13 +98,13 @@ export default async function TripPage({ params, searchParams }: { params: Promi
         {(t.goods as any[]).length > 0 && <table className="cardrows"><thead><tr><th>Goods</th><th>Packages</th><th>Gross kg</th><th>Net kg</th></tr></thead><tbody>{(t.goods as any[]).map((g, i) => <tr key={i}><td>{g.description}</td><td>{g.packages}</td><td>{g.gross_kg}</td><td>{g.net_kg}</td></tr>)}</tbody></table>}
         <div className="actions">
           {['draft', 'requisition_returned'].includes(t.status) && c.create && mine && <><Link href={`/trips/new?id=${t.id}`} className="btn">Edit requisition</Link><ActionForm action={tripStep.bind(null, t.id, 'submit_requisition')} label="Submit requisition">{d.managers.length > 1 && <label className="f">Reporting manager<select name="manager_id" defaultValue=""><option value="" disabled>Choose…</option>{d.managers.map((m: any) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>}</ActionForm>{step('cancel', 'Cancel draft', true)}</>}
-          {t.status === 'requisition_submitted' && c.review && <>{step('approve_requisition', 'Approve into trip draft')}{step('return_requisition', 'Return', true, true)}</>}
+          {t.status === 'requisition_submitted' && c.review && <>{q?.nonCement ? costForm('approve_requisition', 'Approve into trip draft') : step('approve_requisition', 'Approve into trip draft')}{step('return_requisition', 'Return', true, true)}</>}
           {t.status === 'trip_draft' && c.submit && <>{step('submit_trip', 'Submit trip for final review')}</>}
           {t.status === 'trip_submitted' && c.review && <><ActionForm action={tripStep.bind(null, t.id, 'approve_trip')} label={t.lr_no ? 'Re-confirm (LR stays)' : 'Approve and issue LR'}><input type="hidden" name="quote_hash" value={q?.hash ?? ''} />{!t.lr_no && q?.candidates && <select name="rate_line_id" aria-label="Rate line">{q.candidates.map((x) => <option key={x.id} value={x.id}>{x.line_ref}</option>)}</select>}</ActionForm>{!t.lr_no && step('return_trip', 'Return to indent', true, true)}</>}
-          {t.status === 'missing_head_review' && c.head && <>{step('missing_approve', 'Approve (Operations Head)')}{step('missing_return', 'Return', true, true)}</>}
+          {t.status === 'missing_head_review' && c.head && <>{q?.nonCement ? costForm('missing_approve', 'Approve (Operations Head)') : step('missing_approve', 'Approve (Operations Head)')}{step('missing_return', 'Return', true, true)}</>}
           {t.status === 'missing_finance_review' && c.final && <><ActionForm action={tripStep.bind(null, t.id, 'missing_approve')} label="Final approve and issue LR"><input type="hidden" name="quote_hash" value={q?.hash ?? ''} />{q?.candidates && <select name="rate_line_id" aria-label="Rate line">{q.candidates.map((x) => <option key={x.id} value={x.id}>{x.line_ref}</option>)}</select>}</ActionForm>{step('missing_return', 'Return', true, true)}</>}
           {['requisition_submitted', 'trip_submitted'].includes(t.status) && (mine || c.review) && t.review_level !== 'administrator' && step('escalate_review', t.review_level === 'manager' ? 'Escalate to Operations Head' : 'Escalate to Administrator', false, true)}
-          {c.cap && !['issued', 'cancelled'].includes(t.status) && <ActionForm action={tripStep.bind(null, t.id, 'cap_exception')} label="Approve cost or margin exception"><input name="reason" placeholder="Why the cost may exceed the cap" aria-label="Reason" /></ActionForm>}
+          {c.cap && !noCost && !['issued', 'cancelled'].includes(t.status) && <ActionForm action={tripStep.bind(null, t.id, 'cap_exception')} label="Approve cost or margin exception"><input name="reason" placeholder="Why the cost may exceed the cap" aria-label="Reason" /></ActionForm>}
           {t.status === 'issued' && c.fixed && q?.fixedNoLrPrice && <ActionForm action={tripStep.bind(null, t.id, 'fixed_amount')} label="Approve vendor amount"><input name="amount" inputMode="decimal" placeholder="Vendor amount ₹" aria-label="Vendor amount" /><input name="note" placeholder="Basis (contract, rental sheet)" aria-label="Basis" /></ActionForm>}
           {t.status === 'issued' && c.close && d.next.label === 'Review trip closure' && step('close_trip', 'Close trip')}
           {t.status === 'issued' && <Link href={`/trips/${t.id}/print`} className="btn">Print LR</Link>}
@@ -108,7 +115,7 @@ export default async function TripPage({ params, searchParams }: { params: Promi
           <table><tbody><tr><td>Base freight</td><td>{money(q.components.base)}</td></tr>
             {Object.entries(q.components.charges).map(([k, v]) => <tr key={k}><td>{CHARGES.find((x) => x.key === k)?.label} (billed)</td><td>{money(v)}</td></tr>)}
             {Object.entries(q.components.recordedOnly).map(([k, v]) => <tr key={k}><td>{CHARGES.find((x) => x.key === k)?.label} (record only)</td><td>{money(v)}</td></tr>)}
-            <tr><th>Revenue</th><th>{money(q.components.revenue)}</th></tr><tr><td>Vendor cost</td><td>{money(q.components.vendorCost)}</td></tr><tr><th>Margin</th><th>{money(q.components.margin)}</th></tr>
+            <tr><th>Revenue</th><th>{money(q.components.revenue)}</th></tr><tr><td>Vendor cost</td><td>{noCost ? '—' : money(q.components.vendorCost)}</td></tr><tr><th>Margin</th><th>{noCost ? '—' : money(q.components.margin)}</th></tr>
             {q.advance && <tr><td>Advance {q.advance.pct}% ({q.advance.source.replaceAll('_', ' ')})</td><td>{money(q.advance.target)}</td></tr>}</tbody></table>
           </div>}
     </aside></div>}

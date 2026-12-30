@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can, isAdmin } from '@/lib/access';
+import { GMI_EDIT } from '@/lib/bill';
 import { CHANNELS, INVOICE_LABEL, getInvoice } from '@/lib/invoices';
 import { formatInr } from '@/lib/money';
 import { istDate } from '@/lib/time';
@@ -56,6 +57,9 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
           <label className="f">Reference<input name="reference" /></label>{i.submitted_on && <label className="f">Reason for sending again<input name="reason" /></label>}</div></ActionForm></details>}
       {i.submitted_on && (d.can.submit && !i.client_recorded_on || d.can.duedate) && <details open={!i.client_recorded_on}><summary>{i.client_recorded_on ? 'Correct the client-recorded date (Finance)' : 'Enter the date the client recorded the invoice'}</summary>
         <ActionForm action={clientDateAction.bind(null, i.id)} label="Save client date"><input type="date" name="client_recorded_on" max={today} aria-label="Date the client recorded the invoice" />{i.client_recorded_on && <input name="reason" placeholder="Reason (required)" aria-label="Reason" />}</ActionForm></details>}</Panel>}
+    {i.bill_format === 'gmi' && i.status === 'pending_approval' && <Panel title="Invoice columns" sub="Check these against the client's dispatch papers before approval. The amounts come from each trip's saved price.">
+      <ActionForm action={invoiceBillAction.bind(null, i.id)} label="Save invoice columns"><div className="scrollx" style={{ width: '100%' }}><table className="cardrows"><thead><tr><th>LR</th>{GMI_EDIT.map(([k, l]) => <th key={k}>{l}</th>)}</tr></thead><tbody>
+        {d.lrs.filter((l: any) => l.active).map((l: any) => <tr key={l.id}><td>{l.lr_no}</td>{GMI_EDIT.map(([k, label]) => <td key={k}><input name={`${l.id}.${k}`} type={k.endsWith('_date') ? 'date' : 'text'} inputMode={k === 'weight' ? 'decimal' : undefined} defaultValue={l.bill[k]} aria-label={`${label}, ${l.lr_no}`} style={{ minWidth: k === 'packages' || k === 'weight' ? '6rem' : '9rem' }} /></td>)}</tr>)}</tbody></table></div></ActionForm></Panel>}
     {i.bill_format === 'jsw_cement' && i.status === 'pending_approval' && <Panel title="Bill columns" sub="Check these against the client's dispatch papers before approval. Freight is the rate times the delivered quantity.">
       <ActionForm action={invoiceBillAction.bind(null, i.id)} label="Save bill columns"><div className="scrollx" style={{ width: '100%' }}><table className="cardrows"><thead><tr><th>LR</th>{BILL_EDIT.map(([k, l]) => <th key={k}>{l}</th>)}<th className="num">Rate / MT</th><th className="num">Freight</th></tr></thead><tbody>
         {d.lrs.filter((l: any) => l.active).map((l: any) => <tr key={l.id}><td>{l.lr_no}</td>{BILL_EDIT.map(([k, label]) => <td key={k}><input name={`${l.id}.${k}`} type={k === 'consignor_invoice_date' ? 'date' : 'text'} inputMode={k === 'delivered' ? 'decimal' : undefined} defaultValue={l.bill[k]} aria-label={`${label}, ${l.lr_no}`} style={{ minWidth: k === 'product' || k === 'city_code' || k === 'delivered' ? '6rem' : '9rem' }} /></td>)}

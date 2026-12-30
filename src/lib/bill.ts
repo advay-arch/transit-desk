@@ -1,7 +1,14 @@
 // Client bill formats: pure money and wording helpers, shared by the invoice form (browser) and the server.
 import { pctToBp, taxOn } from './tax';
 
-export const BILL_FORMATS = [{ value: 'standard', label: 'Standard invoice' }, { value: 'jsw_cement', label: 'JSW Cement freight bill' }];
+export const BILL_FORMATS = [{ value: 'standard', label: 'Standard invoice' }, { value: 'jsw_cement', label: 'JSW Cement freight bill' }, { value: 'gmi', label: 'General Mills tax invoice' }];
+/** One trip row of a General Mills invoice, as stored on invoice_lrs.bill. Money is paise as text. */
+export interface GmiLine {
+  lr_date: string; from: string; to: string; vehicle_no: string; goods: string; party_invoice_no: string; arriving_date: string; unloading_date: string;
+  eway_bill: string; packages: string; weight: string; rate_paise: string; unloading_paise: string; detention_paise: string;
+}
+/** Columns the preparer may correct before approval: none of them changes the money. */
+export const GMI_EDIT: [keyof GmiLine, string][] = [['goods', 'Goods'], ['party_invoice_no', 'Party invoice no.'], ['arriving_date', 'Arriving date'], ['unloading_date', 'Unloading date'], ['eway_bill', 'E-way bill no.'], ['packages', 'Packages'], ['weight', 'Weight MT']];
 
 /** One LR row of a freight bill, as stored on invoice_lrs.bill. Money is paise as text. */
 export interface BillLine {
@@ -28,6 +35,10 @@ export const validQty = (q: string, loaded: string) => /^\d{1,7}(\.\d{1,3})?$/.t
 
 /** Invoice totals. A freight bill splits GST in two equal halves (intra-state) and rounds the total to the rupee. */
 export function billTotals(base: bigint, pct: string, format: string, intraState = true) {
+  if (format === 'gmi') { // half the rate each as CGST and SGST, to the paisa, no rounding off
+    const half = intraState ? (base * pctToBp(pct) + 10000n) / 20000n : 0n; const igst = intraState ? 0n : taxOn(base, pct);
+    return { base, sgst: half, cgst: half, igst, tax: half * 2n + igst, roundOff: 0n, gross: base + half * 2n + igst };
+  }
   if (format !== 'jsw_cement') { const tax = taxOn(base, pct); return { base, sgst: 0n, cgst: 0n, igst: tax, tax, roundOff: 0n, gross: base + tax }; }
   const half = intraState ? (base * pctToBp(pct) + 10000n) / 20000n : 0n;
   const igst = intraState ? 0n : taxOn(base, pct);
@@ -47,7 +58,7 @@ export const rupeesInWords = (paise: bigint) => {
   return `( RUPEES : ${words(r) || 'ZERO'}${p ? ` AND ${small(p)} PAISE` : ''} ONLY )`;
 };
 
-const EDIT_KEY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(consignor_invoice_no|consignor_invoice_date|sales_document|shipment_no|city_code|product|delivered)$/i;
+const EDIT_KEY = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(consignor_invoice_no|consignor_invoice_date|sales_document|shipment_no|city_code|product|delivered|goods|party_invoice_no|arriving_date|unloading_date|eway_bill|packages|weight)$/i;
 /** Form fields "<line id>.<column>" grouped by line. Only real ids and known columns, so a crafted name such as __proto__.x is ignored. */
 export function billEdits(fields: Iterable<[string, unknown]>): Record<string, Record<string, string>> {
   const out: Record<string, Record<string, string>> = {};

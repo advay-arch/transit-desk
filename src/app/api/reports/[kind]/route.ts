@@ -1,3 +1,4 @@
+import { gmiDoc, gmiWorkbook } from '@/lib/gmi';
 import { NextResponse } from 'next/server';
 import { currentSession } from '@/lib/server';
 import { withActor } from '@/lib/auth';
@@ -40,6 +41,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ kind: string }>
       if (kind === 'invoice') {
         const g = await getInvoice(db, a, q.get('id') ?? '');
         if (g.invoice.bill_format === 'jsw_cement') return billWorkbook(await billDoc(db, g));
+        if (g.invoice.bill_format === 'gmi') return gmiWorkbook(await gmiDoc(db, g));
         return buildWorkbook(`Invoice ${g.invoice.invoice_no}`, asOf, [
           { name: 'Invoice', columns: [{ header: 'Invoice ID', key: 'id', kind: 'id' }, { header: 'Invoice no.', key: 'invoice_no', kind: 'id' }, { header: 'Client', key: 'billing_name' }, { header: 'Invoice date', key: 'invoice_date', kind: 'date' }, { header: 'Sent', key: 'submitted_on', kind: 'date' }, { header: 'Client recorded', key: 'client_recorded_on', kind: 'date' }, { header: 'Due', key: 'due_date', kind: 'date' }, { header: 'Base', key: 'base_paise', kind: 'money' }, { header: 'GST', key: 'tax_paise', kind: 'money' }, { header: 'Gross', key: 'gross_paise', kind: 'money' }, { header: 'Status', key: 'status' }], rows: [g.invoice] },
           { name: 'LRs', columns: [{ header: 'Trip ID', key: 'trip_id', kind: 'id' }, { header: 'LR no.', key: 'lr_no', kind: 'id' }, { header: 'Hard copy', key: 'hard_lr_ref', kind: 'id' }, { header: 'Trip date', key: 'trip_date', kind: 'date' }, { header: 'LR revenue', key: 'base_paise', kind: 'money' }, { header: 'Approved extras', key: 'adjustments_paise', kind: 'money' }, { header: 'Active', key: 'active' }], rows: g.lrs }]);

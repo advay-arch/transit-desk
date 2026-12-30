@@ -100,7 +100,7 @@ describe('vendor F&F needs an issued, ledger-posted client invoice', () => {
 });
 
 describe('the Rs 1,00,000 POD revenue hold', () => {
-  const REQ = (n: string) => ({ hard_lr_ref: `HOLD-${n}-${Date.now()}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: `Hold ${n}`, tonnes: '10', extra: EXTRA });
+  const REQ = (n: string) => ({ hard_lr_ref: `HOLD-${n}-${Date.now()}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: `Hold ${n}`, tonnes: '10', transit_days: '2', extra: EXTRA });
   /** An issued LR awaiting its POD with exactly `paise` of recorded ex-GST revenue: a copy of a real issued LR with the revenue replaced. */
   async function lrWith(db: Db, paise: bigint, n: string) {
     await db.query(`insert into trips select (jsonb_populate_record(null::trips, to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'hard_lr_ref', $2::text, 'lr_no', $3::text, 'trip_no', $4::text, 'quote', jsonb_set(t.quote, '{components,revenue}', to_jsonb($5::text))))).* from trips t where t.id=$1`,

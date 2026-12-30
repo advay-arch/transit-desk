@@ -34,7 +34,7 @@ let seq = 0;
 const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 /** A fresh issued BuildCo LR through the real approval path. */
 async function freshIssued(db: Db, a: A, tripDate = '2027-01-20') {
-  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `P3-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', extra: EXTRA });
+  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `P3-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
   await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve');
 }
 
@@ -96,7 +96,7 @@ describe('delivery and POD', () => {
       const pol = await resolvePodPolicy(db, t); expect(pol).toMatchObject({ mode: 'hard', tat: 3, source: 'client' });
     });
   });
-  it('POD policy missing holds billing visibly; delivery validation and exceptions', async () => {
+  it('POD turnaround defaults to 7 days; delivery validation and exceptions', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const t = await freshIssued(db, a);
       await db.query('update clients set pod_days=null where id=$1', [FIX.client.buildco]); await db.query('update routes set pod_days=null where id=$1', [FIX.route.r1]);
@@ -104,9 +104,7 @@ describe('delivery and POD', () => {
       const pod = (await getDelivery(db, a.hari, t.id)).pod!; expect(pod).toMatchObject({ tat_days: 7, tat_source: 'default' }); // client and route have none: the fixture default (7) applies
       await db.query('update workflow_setting_revisions set values = values || \'{"default_pod_days": null}\'::jsonb where setting_group=$1', ['pod_invoicing']);
       const t2 = await freshIssued(db, a); await recordDelivery(db, a.ines, t2.id, { delivered_at: '2027-01-21T10:00' }, D_('2027-02-01'));
-      await recordPod(db, a.ines, t2.id, { reference: 'R', physical_received_date: '2027-01-25' }, D_('2027-01-25'));
-      await expectAppError(reviewPod(db, a.ines, t2.id, 'accept', '', {}, D_('2027-01-25')), 'conflict'); // "POD policy is missing"
-      expect((await eligibleLrs(db, a.ines)).map((r) => r.id)).not.toContain(t2.id);
+      expect((await getDelivery(db, a.hari, t2.id)).pod).toMatchObject({ tat_days: 7, tat_source: 'default' }); // a saved blank still means 7
       // validation near the field
       const t3 = await freshIssued(db, a);
       await expectAppError(recordDelivery(db, a.ines, t3.id, { delivered_at: '2027-01-01T10:00' }, D_('2027-02-01')), 'validation', 'delivered_at');

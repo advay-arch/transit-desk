@@ -5,7 +5,7 @@ import { AppError, conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
 import { saveAttachment, scanWorkbookZip, sniff } from './files';
-import { CHARGES, IMPORT_ORDER, MANDATORY, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
+import { CHARGES, IMPORT_ORDER, LR_REQUIRED, MANDATORY, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
 import { createRecord, updateRecord, type Row, canImport } from './masters/service';
 import { paiseToRupees } from './money';
 
@@ -137,6 +137,18 @@ export async function findUnique(db: Db, entity: string, name: string): Promise<
   return { row: r.rows[0] };
 }
 
+/** A rate on file that would tie with this new one, stopping trips on the lane until someone picks: same lane, terms and start. */
+async function sameRate(db: Db, id: string): Promise<string | null> {
+  const r = await db.query(
+    `select r.line_ref from rate_lines r join rate_lines n on n.id = $1
+      where r.id <> n.id and r.status = 'active' and r.approval_status <> 'rejected' and r.client_id = n.client_id
+        and lower(r.business_type) is not distinct from lower(n.business_type) and lower(r.business_sub_type) is not distinct from lower(n.business_sub_type)
+        and lower(r.vehicle_type) is not distinct from lower(n.vehicle_type) and r.origin_place_id is not distinct from n.origin_place_id and r.destination_place_id is not distinct from n.destination_place_id
+        and r.vehicle_id is not distinct from n.vehicle_id and r.vendor_id is not distinct from n.vendor_id
+        and r.applicable_from = n.applicable_from and r.activation_at = n.activation_at limit 1`, [id]);
+  return r.rows[0] ? `This route is already on file as ${r.rows[0].line_ref} with the same terms and start date. Edit that rate instead.` : null;
+}
+
 async function toRaw(db: Db, def: MasterDef, cols: Col[], headers: string[], cells: Cell[]): Promise<{ raw: Row; errors: string[] }> {
   const raw: Row = {}; const errors: string[] = [];
   for (const c of cols) {
@@ -182,7 +194,7 @@ export async function previewImport(db: Db, actor: Actor, p: { master: string; f
   const missing = cols.filter((c) => c.field?.required && !t.headers.includes(c.header)).map((c) => c.header);
   if (missing.length) throw invalid({ file: `Missing required columns: ${missing.join(', ')}` });
 
-  const seen = new Map<string, number>();
+  const seen = new Map<string, number>(); const lanes = new Map<string, number>();
   const results: { n: number; raw: Row; ok: boolean; errors: string[]; action: 'create' | 'update' | 'unchanged' | null; legacy: string | null }[] = [];
   let fe = 0;
   for (let i = 0; i < t.rows.length; i++) {
@@ -190,17 +202,27 @@ export async function previewImport(db: Db, actor: Actor, p: { master: string; f
     const errs: string[] = t.fileErrors.filter((e) => e.startsWith(`Row ${n},`));
     const { raw, errors } = await toRaw(db, def, cols, t.headers, t.rows[i]);
     errs.push(...errors);
-    const key = String(raw[def.nameField] ?? '').toLowerCase();
+    const key = String(raw[def.nameField] ? `${raw.business_type_id ?? ''}|${raw[def.nameField]}` : '').toLowerCase(); // a sub type name repeats across types
     if (key) { if (seen.has(key)) errs.push(`Duplicate of row ${seen.get(key)} in this file`); else seen.set(key, n); }
     const legacy = raw.legacy_id ? String(raw.legacy_id) : null;
     // A known source key means this row refers to a record we already hold: it is an update (or unchanged), never a second record.
     const known = legacy ? (await db.query(`select id, revision from ${def.table} where legacy_id=$1 limit 1`, [legacy])).rows[0] : undefined;
     let action: 'create' | 'update' | 'unchanged' | null = null;
+    // A new client with no "require_" column filled starts with every trip field required, the same as the form.
+    if (!known && p.master === 'client') raw.mandatory_fields ??= Object.fromEntries(MANDATORY.filter((m) => !LR_REQUIRED.includes(m.key)).map((m) => [m.key, true]));
+    if (!errs.length && !known && p.master === 'rate_line') {
+      const lane = JSON.stringify(['client_id', 'business_type', 'business_sub_type', 'vehicle_type', 'origin_place_id', 'destination_place_id', 'vehicle_id', 'vendor_id', 'applicable_from'].map((k) => String(raw[k] ?? '').toLowerCase()));
+      if (lanes.has(lane)) errs.push(`Same origin, destination and terms as row ${lanes.get(lane)}`); else lanes.set(lane, n);
+    }
     if (!errs.length) {
       await db.query('savepoint dry');
       try {
         if (known) { const after = await updateRecord(db, actor, p.master, known.id, { ...raw, legacy_id: undefined }); action = after.revision === known.revision ? 'unchanged' : 'update'; }
-        else { await createRecord(db, actor, p.master, raw); action = 'create'; }
+        else {
+          const made = await createRecord(db, actor, p.master, raw); action = 'create';
+          const clash = p.master === 'rate_line' ? await sameRate(db, made.id) : null;
+          if (clash) errs.push(clash);
+        }
       }
       catch (e) {
         if (e instanceof AppError) errs.push(...(Object.keys(e.fields).length ? Object.entries(e.fields).map(([k, m]) => `${k}: ${m}`) : [e.message]));
@@ -249,6 +271,8 @@ export async function commitImport(db: Db, actor: Actor, batchId: string, opts: 
       continue;
     }
     const created = await createRecord(db, actor, b.master, r.raw, { requestId: rid, approvedImport: !!b.requires_approval });
+    const clash = b.master === 'rate_line' ? await sameRate(db, created.id) : null; // added since the preview, by another file or the form
+    if (clash) throw conflict(`Row ${r.row_no}: ${clash} Nothing was imported.`);
     await db.query('update import_rows set entity_id=$2 where id=$1', [r.id, created.id]);
   }
   await db.query(`update import_batches set status='committed', committed_by=$2::uuid, committed_at=now(), approved_by = case when requires_approval then $2::uuid end, approved_at = case when requires_approval then now() end where id=$1`, [batchId, actor.employeeId]);

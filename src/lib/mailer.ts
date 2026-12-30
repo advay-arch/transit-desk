@@ -15,6 +15,8 @@ export function mailConfig(env = process.env): MailConfig | null {
 /** Public base URL for links in email. Prefer the configured one: a Host header the caller controls must never decide where a sign-in link points. */
 /** Test adapter: with MAIL_ADAPTER=test and no SMTP_HOST, messages are written to <STORAGE_DIR>/mail-outbox instead of sent. A real SMTP_HOST always wins. */
 export const mailMode = (env = process.env): 'smtp' | 'test' | null => env.SMTP_HOST ? 'smtp' : env.MAIL_ADAPTER === 'test' ? 'test' : null;
+/** Staging aid: show the sign-in code on the page. Never once a real mail server is set, or knowing a staff email would be enough to sign in. */
+export const showCodeOnScreen = (env = process.env) => env.SHOW_DEV_LINKS === 'true' && !env.SMTP_HOST;
 async function outbox(m: { to: string; subject: string; text: string }) {
   const dir = join(resolve(process.env.STORAGE_DIR ?? '.storage'), 'mail-outbox'); await mkdir(dir, { recursive: true });
   await writeFile(join(dir, `${Date.now()}-${randomUUID()}.json`), JSON.stringify({ ...m, at: new Date().toISOString() }));

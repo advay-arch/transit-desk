@@ -1,3 +1,5 @@
+import { isNonCement } from '../business';
+import { istDate } from '../time';
 import { randomBytes } from 'crypto';
 import { ensureLane, checkPlaceClient } from '../lanes';
 import type { Db } from '../db';
@@ -5,7 +7,7 @@ import { type Actor, requireAbility, requireClientScope, clientInScope, can, isA
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
 import { consumeEditAuthorisation, liveAuthorisation } from '../work';
-import { MASTERS, addAbility, deleteAbility, masterDef, parseInput, type MasterDef } from './registry';
+import { MASTERS, addAbility, deleteAbility, masterDef, parseInput, type MasterDef, nonCementSkipped } from './registry';
 import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
 export type Row = Record<string, any>;
@@ -49,12 +51,38 @@ async function resolveLookups(db: Db, def: MasterDef, values: Row, existing?: Ro
   const errors: FieldErrors = {};
   for (const f of def.fields) {
     if (f.type !== 'lookup' || values[f.key] == null) continue;
+    if (f.key === 'business_sub_type') continue; // checked against its business type below
     if (existing && String(existing[f.key] ?? '').toLowerCase() === String(values[f.key]).toLowerCase()) { values[f.key] = existing[f.key]; continue; } // unchanged legacy value tolerated
     const t = masterDef(f.lookupEntity!);
     const r = (await db.query(`select name from ${t.table} where lower(name) = lower($1) and status = 'active'`, [values[f.key]])).rows[0];
     if (r) values[f.key] = r.name; else errors[f.key] = `"${values[f.key]}" is not in the ${t.label.toLowerCase()} list. Add it under Masters, ${t.plural}.`;
   }
   return errors;
+}
+
+/** A sub type must be one of the chosen business type's. Sub types made before types had children (no parent) match any type. */
+async function checkSubType(db: Db, merged: Row, values: Row, existing?: Row): Promise<FieldErrors> {
+  const sub = merged.business_sub_type, type = merged.business_type;
+  const same = (k: string) => existing && String(existing[k] ?? '').toLowerCase() === String(merged[k] ?? '').toLowerCase();
+  if (sub == null || (same('business_type') && same('business_sub_type'))) return {};
+  if (!type) return { business_type: 'Choose the business type this sub type belongs to' };
+  const r = (await db.query(`select s.name from business_sub_types s left join business_types t on t.id = s.business_type_id
+    where lower(s.name) = lower($1) and s.status = 'active' and (t.id is null or lower(t.name) = lower($2)) order by t.id nulls last limit 1`, [sub, type])).rows[0];
+  if (!r) return { business_sub_type: `"${sub}" is not a sub type of ${type}. Add it on that business type.` };
+  values.business_sub_type = r.name;
+  return {};
+}
+
+/** Non-cement: the skipped fields are never cleared by a form that does not show them, and a new rate applies from today. */
+function nonCementRate(def: MasterDef, raw: Row, existing?: Row): Row {
+  if (def.entity !== 'rate_line' || !isNonCement(raw.business_type ?? existing?.business_type)) return raw;
+  const out = { ...raw };
+  for (const k of nonCementSkipped(def)) if (String(out[k] ?? '').trim() === '') delete out[k];
+  if (!existing) {
+    out.applicable_from ??= istDate(new Date());
+    if (!String(out.revenue_paise ?? '').trim() && !String(out.customer_rate_per_tonne_paise ?? '').trim()) throw invalid({ revenue_paise: 'Enter the revenue, per tonne or per trip' });
+  }
+  return out;
 }
 
 /** Administrator or the list's owner loads the standard places or truck types; anything already there (any letter case) is left alone. */
@@ -140,7 +168,7 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
   const def = masterDef(entity);
   if (!opts.approvedImport) requireAbility(actor, addAbility(def)); // approvedImport: set only by commitImport after a Finance approval
   return idempotent(db, actor, opts.requestId, `${entity}.create`, async () => {
-    const { values, errors } = parseInput(def, raw, { editing: false });
+    const { values, errors } = parseInput(def, nonCementRate(def, raw), { editing: false });
     Object.assign(errors, def.validate?.(values, { editing: false }) ?? {}, errors);
     if (Object.keys(errors).length) throw invalid(errors);
     Object.assign(errors, await checkRefs(db, def, values));
@@ -159,6 +187,7 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
       if (c?.status === 'archived') throw invalid({ client_id: 'Client is archived' });
     }
     Object.assign(errors, await entityRules(db, actor, def, values), await resolveLookups(db, def, values));
+    if (def.entity === 'rate_line') Object.assign(errors, await checkSubType(db, values, values));
     if (Object.keys(errors).length) throw invalid(errors);
     if (def.entity === 'rate_line') { await resolveLane(db, actor, values, values); if (!values.line_ref) values.line_ref = `RATE-${randomBytes(4).toString('hex').toUpperCase()}`; }
 
@@ -194,6 +223,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     if (existing.status === 'archived') throw conflict('Archived records are read-only. Restore the record to edit it.');
     if (opts.expectedRevision !== undefined && opts.expectedRevision !== existing.revision)
       throw conflict(`This record changed (now revision ${existing.revision}). Reload and re-apply your edit.`);
+    raw = nonCementRate(def, raw, existing);
     const editable = new Set(def.fields.filter((f) => !f.readOnlyOnEdit && !f.hidden).map((f) => f.key));
     const errors: FieldErrors = {};
     for (const k of Object.keys(raw)) {
@@ -207,6 +237,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     if (Object.keys(errors).length) throw invalid(errors);
     Object.assign(errors, await checkRefs(db, def, values, existing));
     Object.assign(errors, await entityRules(db, actor, def, merged, existing), await resolveLookups(db, def, values, existing));
+    if (def.entity === 'rate_line') Object.assign(errors, await checkSubType(db, { ...existing, ...values }, values, existing));
     if (def.entity === 'rate_line' && !isAdmin(actor) && new Date(existing.activation_at) <= new Date()) { // issued trips keep their own stored quote
       for (const k of Object.keys(values)) {
         if (FROZEN_AFTER_ACTIVATION_EXCEPT.has(k)) continue;

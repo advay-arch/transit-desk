@@ -65,8 +65,8 @@ export async function preLoadingCheck(db: Db, actor: Actor, p: PreLoadingInput) 
   if (rate.status === 'none') issues.push({ code: 'no_eligible_rate', message: rate.reason });
   if (rate.status === 'ambiguous') issues.push({ code: 'ambiguous_rate', message: 'More than one equivalent rate applies; select the rate line explicitly' });
   const settings = await effectiveSettings(db, at);
-  const podDays = client.pod_days ?? route?.pod_days ?? settings.pod_invoicing.default_pod_days;
-  const podSource = client.pod_days != null ? 'client' : route?.pod_days != null ? 'route' : settings.pod_invoicing.default_pod_days != null ? 'workflow_default' : 'none';
+  const podDays = client.pod_days ?? settings.pod_invoicing.default_pod_days;
+  const podSource = client.pod_days != null ? 'client' : settings.pod_invoicing.default_pod_days != null ? 'workflow_default' : 'none';
   const adv = resolveAdvancePercent({ rateOverride: rate.rate?.advance_override_pct, clientDefault: client.default_advance_pct, category: rate.rate?.advance_category, settings });
   return {
     eligible: issues.length === 0,

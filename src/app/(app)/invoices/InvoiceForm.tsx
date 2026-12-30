@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import type { FormState } from '@/lib/server';
-import { billTotals } from '@/lib/bill';
+import { billTotals, BILL_FORMATS } from '@/lib/bill';
 import { formatInr } from '@/lib/money';
 import { useFormAction } from '@/components/useFormAction';
 
@@ -16,7 +16,8 @@ export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, tod
   const rows = lrs.filter((l) => sel.has(l.id));
   const gstins = new Set(rows.map((l) => l.billing_gstin ?? ''));
   const base = rows.reduce((s, l) => s + BigInt(l.base) + BigInt(l.adjustments), 0n);
-  const totals = gstPct === null ? null : billTotals(base, gstPct, format);
+  const [layout, setLayout] = useState<string>(kept?.format ?? format);
+  const totals = gstPct === null ? null : billTotals(base, gstPct, layout);
   const err = (k: string) => state?.errors?.[k] ? <span className="err" role="alert">{state.errors[k]}</span> : null;
   return (
     <form ref={ref} action={formAction} aria-busy={pending}>
@@ -25,7 +26,7 @@ export function InvoiceForm({ action, clientId, lrs, gstPct, gstSource, max, tod
       {gstPct === null && <div className="blocker" role="alert">GST policy is missing. An invoice cannot be created until Finance sets the GST percentage.</div>}
       <div className="grid2">
         <label className="f">Invoice date<input type="date" name="invoice_date" defaultValue={kept?.invoice_date ?? today} max={today} required />{err('invoice_date')}</label>
-        
+        <label className="f">Invoice format<select name="format" value={layout} onChange={(e) => setLayout(e.target.value)}>{BILL_FORMATS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}</select>{err('format')}</label>
       </div>
       <p className="muted"><button type="button" className="secondary sm" onClick={() => setSel(new Set(sel.size ? [] : lrs.slice(0, max).map((l) => l.id)))}>{sel.size ? 'Clear selection' : `Select first ${Math.min(max, lrs.length)}`}</button> {lrs.length} LR{lrs.length === 1 ? '' : 's'} ready for this client.</p>
       <table className="cardrows"><thead><tr><th><span className="sr-only">Select</span></th><th>LR</th><th>Hard copy</th><th>Billing GSTIN</th><th>Trip date</th><th>POD accepted</th><th className="num">LR revenue</th><th className="num">Approved extras</th></tr></thead><tbody>

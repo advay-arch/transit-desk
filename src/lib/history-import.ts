@@ -35,12 +35,12 @@ export const HISTORY = {
       { h: 'hard_lr_ref', req: true, note: 'Hard-copy LR reference; must be new' }, { h: 'trip_date', req: true, note: 'YYYY-MM-DD' },
       { h: 'client_name', req: true, note: 'Exact name of an active client in your scope' }, { h: 'vehicle_no', req: true, note: 'Exact vehicle number from the Vehicle Master' },
       { h: 'from_place', req: true, note: 'Exact place name of the origin' }, { h: 'to_place', req: true, note: 'Exact place name of the destination' }, { h: 'consignee', req: true, note: 'Consignee name' }, { h: 'tonnes', req: true, note: 'Above 0, up to 3 decimals' },
-      { h: 'category', note: 'cement or non_cement' }, { h: 'driver_name', note: 'Exact driver name from the Driver Master' },
+      { h: 'category', note: 'cement or non_cement' }, { h: 'transit_days', note: 'Delivery days (TAT); needed before the requisition can be submitted' }, { h: 'driver_name', note: 'Exact driver name from the Driver Master' },
       { h: 'goods_description', note: 'One goods line' }, { h: 'goods_packages', note: 'Packages' }, { h: 'goods_gross_kg', note: 'Gross kg' }, { h: 'goods_net_kg', note: 'Net kg, not above gross' },
       ...EXTRA_COLS.map((k) => ({ h: k, note: 'Optional trip detail' })),
       ...CHARGES.map((c) => ({ h: `charge_${c.key}`, note: `${c.label} charge, rupees` })),
     ] as Col[],
-    example: ['LR-12345', '2026-12-24', 'Sample Client', 'DL01AB1234', 'Delhi - Jaipur', 'Sample Consignee', '25.5', 'cement', '', 'Cement bags', '500', '25500', '25400',
+    example: ['LR-12345', '2026-12-24', 'Sample Client', 'DL01AB1234', 'Delhi - Jaipur', 'Sample Consignee', '25.5', 'cement', '2', '', 'Cement bags', '500', '25500', '25400',
       ...EXTRA_COLS.map(() => ''), ...CHARGES.map(() => '')],
   },
   opening_balances: {
@@ -210,7 +210,7 @@ async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: 
   if (raw.trip_date && isValidDate(raw.trip_date) && raw.trip_date < '2000-01-01') errors.push('trip_date: enter the real trip date');
   const input: TripInput = {
     hard_lr_ref: raw.hard_lr_ref, trip_date: raw.trip_date, client_id: client?.id, vehicle_id: vehicle?.id, driver_id: driver?.id,
-    origin_place_id: from?.id, destination_place_id: to?.id, consignee: raw.consignee, tonnes: raw.tonnes, category: raw.category,
+    origin_place_id: from?.id, destination_place_id: to?.id, consignee: raw.consignee, tonnes: raw.tonnes, category: raw.category, transit_days: raw.transit_days,
     goods: raw.goods_description || raw.goods_packages || raw.goods_gross_kg || raw.goods_net_kg ? [{ description: raw.goods_description, packages: raw.goods_packages, gross_kg: raw.goods_gross_kg, net_kg: raw.goods_net_kg }] : [],
     extra: Object.fromEntries(EXTRA_COLS.filter((k) => raw[k]).map((k) => [k, raw[k]])),
     charges: Object.fromEntries(CHARGES.filter((c) => raw[`charge_${c.key}`]).map((c) => [c.key, raw[`charge_${c.key}`]])),
