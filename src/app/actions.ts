@@ -93,7 +93,11 @@ async function saveFormFiles(db: Db, actor: Actor, def: MasterDef, ownerId: stri
     const file = attach && fd.get(`file.${attach.kind}`);
     if (!attach || !(file instanceof File) || !file.size) continue;
     try { await saveAttachment(db, actor, { ownerType: def.entity, ownerId, kind: attach.kind, filename: file.name, bytes: Buffer.from(await file.arrayBuffer()) }); }
-    catch (e) { if (!(e instanceof AppError)) throw e; throw invalid({ [`file.${attach.kind}`]: `${attach.label}: ${Object.values(e.fields)[0] ?? e.message}` }, `${attach.label} could not be saved, so nothing was saved.`); }
+    catch (e) {
+      if (!(e instanceof AppError)) console.error('attachment not stored', e); // e.g. file storage not configured: say so instead of crashing the page
+      const why = e instanceof AppError ? Object.values(e.fields)[0] ?? e.message : 'file storage is not working. Save without the file, and ask the administrator to check the storage settings';
+      throw invalid({ [`file.${attach.kind}`]: `${attach.label}: ${why}` }, `${attach.label} could not be saved, so nothing was saved.`);
+    }
   }
 }
 

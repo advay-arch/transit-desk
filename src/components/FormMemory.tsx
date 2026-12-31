@@ -57,7 +57,8 @@ export function FormMemory({ user }: { user: string }) {
     };
     // a refused save puts the draft back
     // only a refusal message counts (it is announced); red hints such as "exceeds the balance" are not one
-    const watch = new MutationObserver(() => { const s = sent.current; if (s && (s.form.isConnected ? s.form : document.querySelector('main form'))?.querySelector('.err[role=alert], .err[role=status]')) { localStorage.setItem(s.key, s.draft); sent.current = null; } });
+    // a refused save can redraw the form, so find it again by its key: the first form on the page is often another one
+    const watch = new MutationObserver(() => { const s = sent.current; if (!s) return; const f = s.form.isConnected ? s.form : [...document.querySelectorAll<HTMLFormElement>('main form')].find((x) => posts(x) && keyOf(x) === s.key); if (f?.querySelector('.err[role=alert], .err[role=status]')) { localStorage.setItem(s.key, s.draft); sent.current = null; } });
     watch.observe(document.body, { subtree: true, childList: true });
     document.addEventListener('input', keep, true); document.addEventListener('change', keep, true); document.addEventListener('submit', submit, true);
     return () => { watch.disconnect(); document.removeEventListener('input', keep, true); document.removeEventListener('change', keep, true); document.removeEventListener('submit', submit, true); };

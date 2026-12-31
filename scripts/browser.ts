@@ -233,6 +233,11 @@ journey('Form memory: a half-filled form survives leaving it, and is forgotten o
   await p.locator('main form button[type=submit], main form button:not([type])').last().click(); await p.waitForURL((u) => !u.pathname.endsWith('/new'));
   await go(p, '/masters/client/new'); await p.waitForTimeout(400);
   assert(await p.locator('[name=name]').inputValue() === '', 'a saved form came back');
+  // a refused save redraws the form: the typing must still survive leaving it
+  const vendor = `Refused ${U()}`; await go(p, '/masters/vendor/new'); await p.locator('[name=name]').fill(vendor); await p.locator('[name=mobile]').fill('12');
+  await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.getByText('Please correct the highlighted fields').waitFor();
+  await go(p, '/masters/place'); await go(p, '/masters/vendor/new'); await p.getByText('What you had typed here is back').waitFor();
+  assert(await p.locator('[name=name]').inputValue() === vendor, 'typing was lost after a refused save');
 });
 
 journey('Trip issue, consignment-note print, quote hidden from Executive; ₹7,000 advance escalates Finance→Manager→Admin→Finance', async () => {

@@ -8,10 +8,11 @@ export function NotifyBell({ initial }: { initial: number }) {
   useEffect(() => { setSound(localStorage.getItem('td_sound') === 'on'); }, []);
   useEffect(() => {
     const tick = async () => {
+      if (document.hidden) return;
       try { const r = await fetch('/api/notifications', { cache: 'no-store' }); if (!r.ok) return; const { unread } = await r.json();
         if (unread > last.current && localStorage.getItem('td_sound') === 'on') beep(); last.current = unread; setN(unread); } catch { /* offline: try again next tick */ }
     };
-    const t = setInterval(tick, 30000); return () => clearInterval(t);
+    const t = setInterval(tick, 180000); return () => clearInterval(t);
   }, []);
   const toggle = () => { const v = !sound; setSound(v); localStorage.setItem('td_sound', v ? 'on' : 'off'); if (v) beep(); };
   return <span className="bell"><Link href="/notifications" className="iconbtn" aria-label={`Notifications, ${n} unread`} title="Inbox"><Icon name="bell" /><span className="sr-only">Inbox </span>{n > 0 && <span className="count" aria-hidden>{n}</span>}</Link>

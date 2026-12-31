@@ -132,7 +132,9 @@ export interface Actor {
 /** Loads the access revision effective at `at` (default now). Called on every backend action so revocation is immediate. */
 export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<Actor> {
   const r = await db.query(
-    `select e.id, e.org_id, a.role, a.status, a.effective_from, a.assigned_client_ids, a.manager_scope_type, a.manager_scope_value, a.finance_direct_limit_paise
+    `select e.id, e.org_id, a.role, a.status, a.effective_from, a.assigned_client_ids, a.manager_scope_type, a.manager_scope_value, a.finance_direct_limit_paise,
+            coalesce((select jsonb_object_agg(ra.ability, ra.allowed) from role_abilities ra where ra.role = a.role), '{}'::jsonb) as role_ov,
+            coalesce((select jsonb_object_agg(ea.ability, ea.allowed) from employee_abilities ea where ea.employee_id = e.id), '{}'::jsonb) as emp_ov
        from employees e
        left join lateral (select * from employee_access_revisions r where r.employee_id = e.id and r.effective_from <= coalesce($2::timestamptz, clock_timestamp())
                           order by r.effective_from desc, r.seq desc limit 1) a on true
@@ -140,9 +142,7 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
   const row = r.rows[0];
   if (!row) throw new AppError('unauthenticated', 'Unknown employee');
   if (!row.role) throw new AppError('unauthenticated', 'No access rights are effective yet');
-  const ov: Record<string, boolean> = {};
-  for (const o of (await db.query('select ability, allowed from role_abilities where role = $1', [row.role])).rows) ov[o.ability] = o.allowed;
-  for (const o of (await db.query('select ability, allowed from employee_abilities where employee_id = $1', [employeeId])).rows) ov[o.ability] = o.allowed;
+  const ov: Record<string, boolean> = { ...(row.role_ov ?? {}), ...(row.emp_ov ?? {}) };
   return {
     overrides: ov,
     employeeId: row.id, orgId: row.org_id, role: row.role, status: row.status, effectiveFrom: row.effective_from,

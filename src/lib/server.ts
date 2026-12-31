@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { COOKIE, sessionFromCookie, withActor } from './auth';
@@ -5,11 +6,11 @@ import { AppError } from './errors';
 import type { Actor } from './access';
 import type { Db } from './db';
 
-export async function currentSession() {
+export const currentSession = cache(async () => {
   const jar = await cookies();
   const local = await sessionFromCookie(jar.get(COOKIE)?.value);
   return local; // a Google session alone never signs anyone in: the emailed code does
-}
+});
 /** Runs a page/action body as the signed-in employee. Unauthenticated users go to /sign-in; forbidden is rendered by the caller. */
 export async function run<T>(fn: (db: Db, actor: Actor) => Promise<T>): Promise<T> {
   const s = await currentSession();
