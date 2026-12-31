@@ -376,6 +376,24 @@ export async function recordPayment(db: Db, actor: Actor, batchId: string, raw: 
 /** A returned or failed transfer: marks the payment returned so it can be retried with a new UTR. */
 export async function returnPayment(db: Db, actor: Actor, paymentId: string, reason: string): Promise<Row> {
   requireAbility(actor, 'advance.utr'); needReason(reason);
+  if (!can(actor, 'advance.verify')) { // asks only: the payment stays recorded until a checker agrees
+    const q = (await db.query(`update advance_payments set return_requested_by=$2, return_reason=$3 where id=$1 and status='recorded' and return_requested_by is null returning *`, [paymentId, actor.employeeId, reason])).rows[0];
+    if (!q) throw conflict('This payment is not recorded, or its return is already waiting for approval');
+    await audit(db, actor, { entityType: 'advance_payment', entityId: paymentId, action: 'return_requested', reason });
+    return q;
+  }
+  return markReturned(db, actor, paymentId, reason);
+}
+export async function decideReturn(db: Db, actor: Actor, paymentId: string, decision: 'approve' | 'reject'): Promise<Row> {
+  requireAbility(actor, 'advance.verify');
+  const q = (await db.query(`select * from advance_payments where id=$1 and status='recorded' and return_requested_by is not null for update`, [paymentId])).rows[0];
+  if (!q) throw conflict('No return is waiting for a decision on this payment');
+  if (isSelf(actor, q.return_requested_by)) throw forbidden('A different person must decide the return you reported');
+  if (decision === 'approve') return markReturned(db, actor, paymentId, q.return_reason);
+  await audit(db, actor, { entityType: 'advance_payment', entityId: paymentId, action: 'return_rejected' });
+  return (await db.query('update advance_payments set return_requested_by=null, return_reason=null where id=$1 returning *', [paymentId])).rows[0];
+}
+async function markReturned(db: Db, actor: Actor, paymentId: string, reason: string): Promise<Row> {
   const p = (await db.query(`update advance_payments set status='returned', return_reason=$2 where id=$1 and status='recorded' returning *`, [paymentId, reason])).rows[0];
   if (!p) throw conflict('This payment is not recorded or was already returned');
   const al = (await db.query('select advance_id from payment_allocations where payment_id=$1', [paymentId])).rows;
@@ -413,6 +431,7 @@ export async function setAdvancePayee(db: Db, actor: Actor, id: string, vendorId
   requireAbility(actor, 'advance.payee');
   const { a, t } = await load(db, actor, id, true);
   if (!['draft', 'finance_review', 'pending_manager', 'pending_admin', 'pending_finance', 'approved', 'returned'].includes(a.status)) throw conflict('The advance is already on a sheet or paid; return the sheet to change the beneficiary');
+  if (a.status === 'approved') requireAbility(actor, 'advance.finance'); // the approval was for the payee shown; only its approver may change that afterwards
   const v = (await db.query(`select id, name from vendors where id=$1 and status='active'`, [vendorId])).rows[0];
   if (!v) throw invalid({ payee_id: 'Choose an active vendor' });
   if (v.id !== t.billing_vendor_id && !reason?.trim()) throw invalid({ reason: 'Give the reason the beneficiary differs from the GST-billing vendor' });
@@ -424,7 +443,7 @@ export async function setAdvancePayee(db: Db, actor: Actor, id: string, vendorId
 
 /** P2-03: a payment made before the trip existed. After the missing trip is approved and its advance approved, Finance links the existing UTR. No new payment is made; the amount must equal the full bank amount. */
 export async function linkExistingUtr(db: Db, actor: Actor, advanceId: string, raw: { utr?: string; paidOn?: string; amount?: string }, now = new Date()): Promise<Row> {
-  requireAbility(actor, 'advance.utr');
+  requireAbility(actor, 'advance.utr'); requireAbility(actor, 'advance.verify'); // linking skips the payment sheet, so only a checker may do it
   const { a, t } = await load(db, actor, advanceId, true);
   if (!t.missing_reason) throw conflict('Only a trip raised through the missing-trip path can link an existing UTR');
   if (a.status !== 'approved') throw conflict('The advance must be approved (and not on a sheet or paid) before an existing UTR is linked');

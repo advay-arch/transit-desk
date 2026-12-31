@@ -33,7 +33,7 @@ export function EmployeeForm({ action, values, clients, managers, existing }: { 
         {role === 'operations_manager' && <>
           <div className={`field ${e.manager_scope_type ? 'has-err' : ''}`}><label htmlFor="manager_scope_type"><Must>Manager scope</Must></label><select id="manager_scope_type" name="manager_scope_type" defaultValue={v('manager_scope_type')} onChange={(ev) => setScope(ev.target.value)}><option value="">Select…</option><option value="all">All</option><option value="client">One client</option><option value="region">Region</option><option value="location">Location</option></select>{e.manager_scope_type && <div className="err">{e.manager_scope_type}</div>}</div>
           {scope === 'client' && <div className={`field ${e.manager_scope_value ? 'has-err' : ''}`}><label htmlFor="manager_scope_value"><Must>Client they manage</Must></label><select key="client" id="manager_scope_value" name="manager_scope_value" defaultValue={v('manager_scope_value')}><option value="">Select…</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{e.manager_scope_value && <div className="err">{e.manager_scope_value}</div>}</div>}
-          {(scope === 'region' || scope === 'location') && F('manager_scope_value', scope === 'region' ? 'Region' : 'Location', { req: true })}
+          {(scope === 'region' || scope === 'location') && F('manager_scope_value', scope === 'region' ? 'State the load starts from' : 'City the load starts from', { req: true })}
         </>}
       </div></fieldset>
       <div className="field"><label htmlFor="reason">Reason for change (optional)</label><input id="reason" name="reason" /></div>

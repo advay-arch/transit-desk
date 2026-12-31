@@ -61,7 +61,7 @@ export function gmiSheet(b: GmiDoc): Sheet {
   const bold = { bold: true, size: 12 };
 
   add(3, 5, [h.company_name.toUpperCase(), h.address, [h.phone && `Mob No: ${h.phone}`, h.email && `e-mail - ${h.email}`].filter(Boolean).join('. ')].filter(Boolean).join('\n'), { cols: 9, rows: 3, bold: true, size: 14, align: 'center' });
-  [['Invoice No', b.invoiceNo], ['Invoice Date', b.date], ['E-Way Bill No', b.eway], ['GSTN No', h.gstin], ['SAC Code', h.sac], ['Place of Supply', b.place]]
+  [['Invoice No', b.invoiceNo], ['Invoice Date', b.date], ['E-Way Bill No', b.eway], ['GSTN No', h.gstin], ['SAC Code', h.sac || '-'], ['Place of Supply', b.place]]
     .forEach(([k, v], i) => { add(7 + i, 0, k!, { cols: 2, ...bold }); add(7 + i, 2, `: ${v ?? ''}`, { cols: i === 5 ? 2 : 6, ...bold }); });
   add(12, 4, 'Code', bold); add(12, 5, `: ${b.placeCode}`, bold);
   const right = { cols: n - 8 };

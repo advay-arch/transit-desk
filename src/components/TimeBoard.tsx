@@ -20,7 +20,8 @@ function Ev({ e, cls = 'ev', showDate }: { e: CalEvent; cls?: string; showDate?:
   return <Link href={e.href} className={`${cls} k-${e.kind}`} data-date={e.date} data-kind={e.kind}><Icon name={KIND[e.kind].icon} /><span><span className="evk">{KIND[e.kind].label}{showDate && ` · ${fmtDay(e.date)}`}</span><strong>{e.title}</strong>{e.detail && <small>{e.detail}</small>}</span></Link>;
 }
 
-export function TimeBoard({ month, today, view, events, near, children }: { month: string; today: string; view: string; events: CalEvent[]; near: CalEvent[]; children: ReactNode }) {
+export function TimeBoard({ month, today, view, events, near, hide = [], children }: { month: string; today: string; view: string; events: CalEvent[]; near: CalEvent[]; hide?: string[]; children: ReactNode }) {
+  const shownKinds = KINDS.filter((k) => !hide.includes(k)); // no legend entry for money dates this role never sees
   const [off, setOff] = useState<EventKind[]>([]);
   const [day, setDay] = useState(today.startsWith(month) ? today : events[0]?.date ?? `${month}-01`);
   const [more, setMore] = useState<Record<string, boolean>>({});
@@ -60,7 +61,7 @@ export function TimeBoard({ month, today, view, events, near, children }: { mont
         {!byDay.size && <p className="empty">No dated entries to show for this month.</p>}</div>
       </div>
       <div className="calside">
-        <div className="legend" role="group" aria-label="Show or hide kinds of date">{KINDS.map((k) => <button key={k} type="button" className={`k-${k}`} aria-pressed={!off.includes(k)} onClick={() => setOff((o) => (o.includes(k) ? o.filter((x) => x !== k) : [...o, k]))}><Icon name={KIND[k].icon} />{KIND[k].label}<span>{events.filter((e) => e.kind === k).length}</span></button>)}</div>
+        <div className="legend" role="group" aria-label="Show or hide kinds of date">{shownKinds.map((k) => <button key={k} type="button" className={`k-${k}`} aria-pressed={!off.includes(k)} onClick={() => setOff((o) => (o.includes(k) ? o.filter((x) => x !== k) : [...o, k]))}><Icon name={KIND[k].icon} />{KIND[k].label}<span>{events.filter((e) => e.kind === k).length}</span></button>)}</div>
         <aside className="daypanel" aria-live="polite" aria-label="Selected day"><h3>{fmtDay(day)}{day === today && ' · today'}</h3>
           {(byDay.get(day) ?? []).length ? <ul>{byDay.get(day)!.map((e, n) => <li key={day + n} className="dayrow"><Ev e={e} cls="laneev" /></li>)}</ul> : <p className="none">Nothing on this day. Pick a date in the month.</p>}</aside>
       </div>

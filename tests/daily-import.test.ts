@@ -17,8 +17,7 @@ describe('daily trip import', () => {
     expect(H).toEqual(expect.arrayContaining(['hard_lr_ref', 'client_name', 'vehicle_no', 'from_place', 'to_place', 'eway_bill', 'charge_loading']));
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
-      await expectAppError(previewAny(db, a.ines, { master: 'daily_trips', filename: 'd.csv', bytes: file([GOOD('x')]) }), 'forbidden');
-      await expectAppError(previewAny(db, a.finch, { master: 'daily_trips', filename: 'd.csv', bytes: file([GOOD('x')]) }), 'forbidden');
+            await expectAppError(previewAny(db, a.finch, { master: 'daily_trips', filename: 'd.csv', bytes: file([GOOD('x')]) }), 'forbidden');
     });
   });
   it('row-level errors and duplicate checks block the file and write nothing', async () => {

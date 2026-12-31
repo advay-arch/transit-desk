@@ -2,6 +2,7 @@ import type { Db } from './db';
 import { ABILITIES, ROLES, SELECTABLE_ROLES, ROLE_LABEL, can, loadActor, requireAbility, type Ability, type Actor, type Role } from './access';
 import { updateEmployee } from './employees';
 import { CATALOGUE } from './ability-catalogue';
+import { OPENS } from './access-matrix';
 import { audit } from './audit';
 import { AppError, invalid, notFound } from './errors';
 
@@ -23,11 +24,14 @@ export async function saveRolePreset(db: Db, actor: Actor, role: Role, picked: s
   requireAbility(actor, 'employee.manage');
   if (!ROLES.includes(role) || role === 'administrator') throw invalid({ role: 'The Administrator always has every permission' });
   const want = known(picked); const before = await rolePreset(db, role); const added: string[] = []; const removed: string[] = [];
+  const clear: string[] = []; const put: [string, boolean][] = [];
   for (const k of KEYS) {
     const on = want.has(k); if (on === before[k]) continue; (on ? added : removed).push(k);
-    if (on === isDefault(role, k)) await db.query('delete from role_abilities where role=$1 and ability=$2', [role, k]);
-    else await db.query(`insert into role_abilities (org_id, role, ability, allowed, set_by) values ($1,$2,$3,$4,$5) on conflict (org_id, role, ability) do update set allowed=excluded.allowed, set_by=excluded.set_by, set_at=now()`, [actor.orgId, role, k, on, actor.employeeId]);
+    if (on === isDefault(role, k)) clear.push(k); else put.push([k, on]);
   }
+  // two statements however many switches: one query per switch times out against a remote database
+  if (clear.length) await db.query('delete from role_abilities where role=$1 and ability = any($2)', [role, clear]);
+  if (put.length) await db.query(`insert into role_abilities (org_id, role, ability, allowed, set_by) select $1,$2,x.k,x.v,$3 from unnest($4::text[], $5::boolean[]) x(k, v) on conflict (org_id, role, ability) do update set allowed=excluded.allowed, set_by=excluded.set_by, set_at=now()`, [actor.orgId, role, actor.employeeId, put.map((x) => x[0]), put.map((x) => x[1])]);
   if (added.length || removed.length) await audit(db, actor, { entityType: 'role_preset', entityId: actor.orgId, action: 'change', reason, detail: { role, added, removed } });
   return { added, removed };
 }
@@ -47,11 +51,16 @@ export async function savePersonAccess(db: Db, actor: Actor, employeeId: string,
   const t = await target(db, employeeId); if (!t) throw invalid({ role: 'This person has no access yet' });
   if (t.role === 'administrator') throw invalid({ role: 'The Administrator always has every permission' });
   const want = known(picked); const preset = await rolePreset(db, t.role); const before = await personExceptions(db, employeeId); const added: string[] = []; const removed: string[] = [];
+  const clear: string[] = []; const put: [string, boolean][] = [];
   for (const k of KEYS) {
     const on = want.has(k); const now = k in before ? before[k] : preset[k]; if (on !== now) (on ? added : removed).push(k);
-    if (on === preset[k]) await db.query('delete from employee_abilities where employee_id=$1 and ability=$2', [employeeId, k]);
-    else await db.query(`insert into employee_abilities (org_id, employee_id, ability, allowed, reason, set_by) values ($1,$2,$3,$4,$5,$6) on conflict (employee_id, ability) do update set allowed=excluded.allowed, reason=excluded.reason, set_by=excluded.set_by, set_at=now()`, [actor.orgId, employeeId, k, on, reason ?? null, actor.employeeId]);
+    // an action would reopen a screen switched off here, so that "off" has to be written down, not left to the default
+    const reopens = !on && (OPENS[k as Ability] ?? []).some((o) => want.has(o));
+    if (on === preset[k] && !reopens) { if (k in before) clear.push(k); }
+    else if (before[k] !== on) put.push([k, on]);
   }
+  if (clear.length) await db.query('delete from employee_abilities where employee_id=$1 and ability = any($2)', [employeeId, clear]);
+  if (put.length) await db.query(`insert into employee_abilities (org_id, employee_id, ability, allowed, reason, set_by) select $1,$2,x.k,x.v,$3,$4 from unnest($5::text[], $6::boolean[]) x(k, v) on conflict (employee_id, ability) do update set allowed=excluded.allowed, reason=excluded.reason, set_by=excluded.set_by, set_at=now()`, [actor.orgId, employeeId, reason ?? null, actor.employeeId, put.map((x) => x[0]), put.map((x) => x[1])]);
   if (added.length || removed.length) await audit(db, actor, { entityType: 'employee_access', entityId: employeeId, action: 'abilities', reason, detail: { added, removed } });
   return { added, removed };
 }

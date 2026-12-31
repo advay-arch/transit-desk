@@ -51,6 +51,7 @@ export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, stri
   'trip.review': ['Approve and issue LR', 'Review a requisition and approve a trip, then issue the LR'],
   'trip.missing.head': ['Approve and issue LR', 'Approve a missing trip (first approval)'],
   'trip.missing.final': ['Approve and issue LR', 'Approve a missing trip (final approval)'],
+  'trip.payments.view': ['Approve and issue LR', 'See trip price, UTR and vendor balance on a trip'],
   'trip.financials.view': ['Approve and issue LR', 'See the price and vendor cost on a trip'],
   'fixed.amount': ['Approve and issue LR', 'Approve the vendor amount of a fixed-price LR'],
   'trip.cap.exception': ['Approve and issue LR', 'Allow vendor cost above the base-freight limit'],
@@ -98,6 +99,7 @@ export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, stri
   'settlement.hold': ['Vendor payments', 'Put a vendor payment on hold'],
   'settlement.month_close': ['Vendor payments', 'Close a settlement month'],
   'vendor.onboarding_advance': ['Vendor payments', 'Pay a vendor’s onboarding advance'],
+  'vendor.onboarding_advance.approve': ['Vendor payments', 'Approve a vendor’s onboarding advance'],
   'overdue.vendor': ['Vendor payments', 'See overdue vendor payments'],
 
   'bank.view': ['Bank and Tally', 'See bank payment batches'],
@@ -105,6 +107,7 @@ export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, stri
   'bank.approve': ['Bank and Tally', 'Approve a bank payment batch'],
   'bank.download': ['Bank and Tally', 'Download the bank file'],
   'tally.view': ['Bank and Tally', 'See Tally exports'],
+  'tally.approve': ['Bank and Tally', 'Approve a Tally export'],
   'tally.export': ['Bank and Tally', 'Generate a Tally export'],
 
   'report.counts': ['Reports', 'See counts and queues (POD, billing)'],

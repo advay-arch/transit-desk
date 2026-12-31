@@ -394,7 +394,7 @@ async function main() {
       await go(north, `/trips/${id}`); await act(north, 'Approve into trip draft');
       await inWork(omar, 'omar', id, 'trip creation', 'Submit trip for final review'); await go(omar, `/trips/${id}`); await act(omar, 'Submit trip for final review');
       // the final reviewer is whoever the screen offers the LR button to: the routed manager, else the Operations Head
-      let reviewer = north; await go(north, `/trips/${id}`); if (!(await btn(north, 'Approve and issue LR').count())) reviewer = hari; EV.finalReviewer = reviewer === north ? 'north (reporting manager)' : 'hari (Operations Head)'; await inWork(reviewer, reviewer === north ? 'north' : 'hari', id, 'trip approval', 'Approve and issue LR'); await go(reviewer, `/trips/${id}`);
+      let reviewer = north; await go(north, `/trips/${id}`); if (!(await btn(north, 'Approve and issue LR').count())) reviewer = hari; // the second approval is the Head's EV.finalReviewer = reviewer === north ? 'north (reporting manager)' : 'hari (Operations Head)'; await inWork(reviewer, reviewer === north ? 'north' : 'hari', id, 'trip approval', 'Approve and issue LR'); await go(reviewer, `/trips/${id}`);
       await act(reviewer, 'Approve and issue LR'); await reviewer.getByRole('link', { name: 'Print LR' }).waitFor();
       lr = (await reviewer.locator('main h2').first().innerText()).match(/TD[-/][\w/-]*\d+/)![0]; EV.lr = lr; EV.tripId = id;
       const q1 = await withOrg(ORG, async (db) => (await db.query(`select quote->'components' c from trips where id=$1`, [id])).rows[0]);

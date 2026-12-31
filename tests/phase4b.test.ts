@@ -106,7 +106,7 @@ describe('role and data scope', () => {
       expect(await sec(a.finch)).toEqual([true, true, expect.any(Number)]); expect((await sec(a.finch))[2]).toBeGreaterThanOrEqual(3);
       expect((await sec(a.asha))[0]).toBe(true);
       expect(await sec(a.ines)).toEqual([true, false, expect.any(Number)]); // Billing: receipts only; the vendor queue needs overdue.vendor
-      expect(await sec(a.hari)).toEqual([true, false, expect.any(Number)]); // Operations Head: receipts only
+      expect(await sec(a.hari)).toEqual([false, false, 0]); // Operations: no money queues
       expect(await sec(a.omar)).toEqual([false, false, 0]); expect(await sec(a.north)).toEqual([false, false, 0]);
       expect(await sec(a.rohan)).toEqual([true, false, 0]); // Invoicing limited to Client B: no BuildCo invoices, no vendor payables
       const scopedFinance = { ...a.finch, assignedClientIds: [FIX.client.clientB] };

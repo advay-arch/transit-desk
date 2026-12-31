@@ -20,7 +20,7 @@ export default async function NewInvoice({ searchParams }: { searchParams: Promi
     if (!can(a, 'invoice.create')) return null;
     const all = await eligibleLrs(db, a); const blocked = can(a, 'report.counts') ? await queueRows(db, a, 'blocked', istDate(new Date())) : [];
     return { all, blocked, setup: isAdmin(a) ? await missingSetup(db) : [], clients: (await db.query(`select id, name from clients where status='active' ${a.assignedClientIds.length ? 'and id = any($1)' : ''} order by name`, a.assignedClientIds.length ? [a.assignedClientIds] : [])).rows,
-      format: client ? ((await db.query('select bill_format from clients where id=$1', [client])).rows[0]?.bill_format ?? 'standard') : 'standard',
+      format: client ? ((await db.query('select bill_format from clients where id=$1', [client])).rows[0]?.bill_format ?? 'gmi') : 'gmi',
       lrs: client ? await eligibleLrs(db, a, client) : [], gst: client ? ((await db.query('select gst_pct from clients where id=$1', [client])).rows[0]?.gst_pct ?? (await effectiveSettings(db)).pod_invoicing.default_client_gst_pct) : null, gstSource: client && (await db.query('select gst_pct from clients where id=$1', [client])).rows[0]?.gst_pct != null ? "client's approved treatment" : 'default treatment' };
   });
   if (!d) return <Denied />;

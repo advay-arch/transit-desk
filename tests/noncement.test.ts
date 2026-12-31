@@ -54,7 +54,7 @@ describe('non-cement trips', () => {
       const by = await reviewRequisition(db, a.asha, u.id, 'approve');
       expect(by.status).toBe('trip_draft'); expect(by.cap_exception_by).toBe(FIX.emp.asha); expect(by.review_level).not.toBe('administrator');
       await submitTrip(db, a.omar, u.id);
-      expect((await reviewTrip(db, a.north, u.id, 'approve')).lr_no).toBeTruthy(); // one Administrator decision is enough
+      expect((await reviewTrip(db, a.hari, u.id, 'approve')).lr_no).toBeTruthy(); // one Administrator decision is enough
     });
   });
 });
@@ -71,7 +71,7 @@ describe('General Mills invoice', () => {
       await db.query(`update clients set bill_format=null, site_code='SITE-9' where id=$1`, [FIX.client.buildco]);
       const t0 = await saveRequisition(db, a.omar, req(tripDate)); await submitRequisition(db, a.omar, t0.id);
       await reviewRequisition(db, a.north, t0.id, 'approve', '', new Date(), { vendorCost: '100000' }); await submitTrip(db, a.omar, t0.id);
-      const t = await reviewTrip(db, a.north, t0.id, 'approve');
+      const t = await reviewTrip(db, a.hari, t0.id, 'approve');
       const day = (n: number) => new Date(Date.now() + n * 86400e3).toISOString().slice(0, 10);
       await recordDelivery(db, a.ines, t.id, { delivered_at: `${day(1)}T10:00` }, D_(day(2)));
       await recordPod(db, a.ines, t.id, { reference: 'P', physical_received_date: day(2) }, D_(day(2)));

@@ -150,8 +150,8 @@ async function main() {
   const lrA = FIX.trip.lrA;
   const allow: Record<string, string[]> = {
     '/approvals': Object.keys(roles), '/trips': Object.keys(roles), [`/trips/${lrA}`]: ['ines', 'hari', 'finch', 'omar', 'asha', 'north'], [`/trips/${lrA}/print`]: ['ines', 'hari', 'finch', 'omar', 'asha', 'north'],
-    '/trips/new': ['omar', 'hari', 'asha'], '/fleet/readings': ['hari', 'finch', 'omar', 'asha', 'north'], '/advances': ['hari', 'finch', 'asha', 'north'],
-    '/settlements': ['finch', 'ines', 'asha'], '/overdue': ['finch', 'ines', 'asha', 'hari'], '/archive': ['finch', 'asha'], '/bank': ['finch', 'asha'], '/tally': ['finch', 'asha'], '/pods': ['finch', 'ines', 'asha', 'hari', 'north'], '/ledger': ['finch', 'ines', 'asha', 'hari'],
+    '/trips/new': ['omar', 'hari', 'asha', 'north', 'ines'], '/fleet/readings': ['hari', 'finch', 'omar', 'asha', 'north'], '/advances': ['hari', 'finch', 'asha', 'north'],
+    '/settlements': ['finch', 'ines', 'asha'], '/overdue': ['finch', 'ines', 'asha'], '/archive': ['finch', 'asha'], '/bank': ['finch', 'asha'], '/tally': ['finch', 'asha'], '/pods': ['finch', 'ines', 'asha', 'hari', 'north'], '/ledger': ['finch', 'ines', 'asha'],
   };
   for (const [path, who] of Object.entries(allow)) for (const r of Object.keys(roles)) {
     const res = await get(path, cookies[r]); const html = await res.text();

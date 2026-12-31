@@ -7,11 +7,12 @@ export function tripScope(actor: Actor, params: unknown[], t = 't', r = 'r'): st
   if (actor.assignedClientIds.length) add(`${t}.client_id = any(?)`, actor.assignedClientIds);
   if (actor.role === 'operations_manager') {
     const ty = actor.managerScopeType, val = actor.managerScopeValue;
-    if (ty === 'all') { /* all within client scope */ }
-    else if (ty === 'client' && val) add(`${t}.client_id = ?`, val);
-    else if (ty === 'region' && val) add(`lower(${r}.approval_region) = lower(?)`, val);
-    else if (ty === 'location' && val) add(`lower(${r}.approval_location) = lower(?)`, val);
-    else w.push('false');
+    if (ty !== 'all') { // their scope, plus anything routed to them by name
+      let scoped = 'false';
+      const cond = ty === 'client' ? `${t}.client_id = ?` : ty === 'region' ? `lower(${r}.approval_region) = lower(?)` : ty === 'location' ? `lower(${r}.approval_location) = lower(?)` : null;
+      if (cond && val) { params.push(val); scoped = cond.replace('?', `$${params.length}`); }
+      params.push(actor.employeeId); w.push(`(${scoped} or ${t}.review_manager_id = $${params.length})`);
+    }
   }
   return w;
 }

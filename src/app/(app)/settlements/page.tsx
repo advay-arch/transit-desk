@@ -9,7 +9,7 @@ import { formatInr } from '@/lib/money';
 import { istDate } from '@/lib/time';
 import { Flow, PageHead, Pill, Stats, Panel } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
-import { prepareAction, closeMonthAction, onboardingAction } from '@/app/actions-p4';
+import { prepareAction, closeMonthAction, onboardingAction, onboardingDecisionAction } from '@/app/actions-p4';
 import { Pager, pageOf } from '@/components/Pager';
 
 const FIX: Record<string, string> = { pod_pending: 'Open Dispatch & POD →', invoice_pending: 'Open Billing →', already_settled: 'Open that settlement →', earlier_month: 'Preview that month →', moved_later: 'Preview that month →', forfeited: 'Open trip →', no_cost: 'Open trip →' };
@@ -18,7 +18,8 @@ const STEPS: [string, string, string[]][] = [['approval', 'Awaiting approval', [
 export default async function Settlements({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams; const today = istDate(new Date());
   const d = await runOrDenied(async (db, a) => ({
-    rows: await listSettlements(db, a, { asOf: today, history: sp.history === '1' }), overdue: can(a, 'overdue.vendor') ? await overdueVendorBalances(db, a, today) : [], view: can(a, 'settlement.view'), prepare: can(a, 'settlement.prepare'), fin: can(a, 'settlement.month_close'), onboard: can(a, 'vendor.onboarding_advance'),
+    rows: await listSettlements(db, a, { asOf: today, history: sp.history === '1' }), overdue: can(a, 'overdue.vendor') ? await overdueVendorBalances(db, a, today) : [], view: can(a, 'settlement.view'), prepare: can(a, 'settlement.prepare'), fin: can(a, 'settlement.month_close'), onboard: can(a, 'vendor.onboarding_advance'), onbOk: can(a, 'vendor.onboarding_advance.approve'),
+    pendingOnb: (await db.query(`select o.id, o.amount_paise::text amount_paise, o.reference, v.name from vendor_onboarding_advances o join vendors v on v.id=o.vendor_id where o.status='pending' order by o.created_at`)).rows,
     vendors: (await db.query(`select id, name from vendors where status='active' order by name`)).rows,
     preview: sp.vendor && sp.month ? await previewSettlement(db, a, sp.vendor, sp.month, sp.onb).catch((e) => ({ failed: String(e.message) })) : null }));
   if (!d) return <Denied />;
@@ -51,8 +52,10 @@ export default async function Settlements({ searchParams }: { searchParams: Prom
     <Panel title={holds ? 'Settlements on hold' : 'Settlements'} sub={holds ? 'Finance placed a hold; no payment is released until it is lifted. ' : 'Prepared by Billing → approved by Finance → non-GST paid → GSTR-2B verified → GST paid.'}><div className="scrollx"><table className="stacked cardrows"><thead><tr><th>Settlement</th><th>Vendor (GST billing)</th><th>Beneficiary</th><th>Month</th><th className="num">LRs</th><th className="num">Non-GST</th><th className="num">GST</th><th className="num">Outstanding</th><th>Due</th><th>Status</th></tr></thead><tbody>
       {pg.rows.map((r) => <tr key={r.id}><td data-label="Settlement"><Link href={`/settlements/${r.id}`}>{r.settlement_no}</Link></td><td data-label="Vendor">{r.vendor_name}</td><td data-label="Beneficiary">{r.beneficiary_name}</td><td data-label="Month">{r.month}</td><td data-label="LRs" className="num">{r.lr_count}</td><td data-label="Non-GST" className="num">{formatInr(r.base_payable_paise)}</td><td data-label="GST" className="num">{formatInr(r.gst_paise)}</td><td data-label="Outstanding" className="num">{r.status === 'approved' ? formatInr(r.outstanding_paise) : '—'}</td><td data-label="Due">{r.due_date ? String(r.due_date).slice(0, 10) : '—'}</td><td data-label="Status"><Pill tone={r.payment_status === 'paid' ? 'good' : r.hold_reason ? 'bad' : 'warn'}>{r.hold_reason ? 'On hold' : r.payment_status.replaceAll('_', ' ').replace('gst', 'GST')}</Pill></td></tr>)}
       {!rows.length && <tr><td colSpan={10} className="muted">{holds ? 'No settlement is on hold.' : step ? 'Nothing at this stage.' : 'No settlements yet.'}</td></tr>}</tbody></table></div><Pager of={pg} path="/settlements" sp={sp} /></Panel>
-    {(d.fin || d.onboard) && <div className="card"><h3 style={{ marginTop: 0 }}>Finance</h3>
+    {(d.fin || d.onboard || d.onbOk) && <div className="card"><h3 style={{ marginTop: 0 }}>Finance</h3>
       {d.fin && <ActionForm action={closeMonthAction} label="Close settlement month"><label className="f"><Must>Month (ended)</Must><input name="month" type="month" /></label></ActionForm>}
+      {(d.onboard || d.onbOk) && d.pendingOnb.map((o: any) => <div key={o.id}><p className="next" role="status">{o.name}: onboarding advance {formatInr(o.amount_paise)} ({o.reference}) is waiting for the Finance Head or Administrator. It is not recovered from settlements until approved.</p>
+        {d.onbOk && <><ActionForm action={onboardingDecisionAction.bind(null, o.id, 'approve')} label="Approve advance" primary /><ActionForm action={onboardingDecisionAction.bind(null, o.id, 'reject')} label="Reject advance" danger /></>}</div>)}
       {d.onboard && <ActionForm action={onboardingAction} label="Record onboarding advance"><label className="f"><Must>Vendor</Must><select name="vendor_id">{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f"><Must>Amount ₹</Must><input name="amount" /></label><label className="f"><Must>Reference</Must><input name="reference" /></label></ActionForm>}</div>}
   </>);
 }

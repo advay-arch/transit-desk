@@ -3,7 +3,7 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
 import { setReportingManager, escalateReview, approveCapException, approveFixedAmount, createMissingTrip, reviewMissingTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip, cancelDraft } from '@/lib/trips';
-import { setAdvancePayee, linkExistingUtr, adminDecide, createBatch, financeDecide, managerDecide, recordPayment, returnPayment, reviewReimbursable, saveAdvance, submitAdvance, verifyBatch } from '@/lib/advances';
+import { setAdvancePayee, linkExistingUtr, adminDecide, createBatch, financeDecide, managerDecide, recordPayment, returnPayment, decideReturn, reviewReimbursable, saveAdvance, submitAdvance, verifyBatch } from '@/lib/advances';
 import { correctReading, recordReading } from '@/lib/readings';
 import { closeTrip, confirmZeroAdvance } from '@/lib/trips';
 
@@ -127,7 +127,7 @@ export async function paymentAction(batchId: string, vendorId: string, _p: FormS
   try { await run((db, a) => recordPayment(db, a, batchId, { vendorId, utr: str(fd, 'utr'), paidOn: str(fd, 'paid_on'), amount: str(fd, 'amount') })); revalidatePath(`/advances/${batchId}`); return { ok: true, message: 'Payment recorded (synthetic; no money moved)' }; } catch (e) { return toState(e, plain(fd)); }
 }
 export async function paymentReturnAction(batchId: string, paymentId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => returnPayment(db, a, paymentId, str(fd, 'reason'))); revalidatePath(`/advances/${batchId}`); return { ok: true, message: 'Payment marked returned' }; } catch (e) { return toState(e); }
+  try { await run((db, a) => returnPayment(db, a, paymentId, str(fd, 'reason'))); revalidatePath(`/advances/${batchId}`); return { ok: true, message: 'Return saved' }; } catch (e) { return toState(e); }
 }
 
 export async function readingAction(_p: FormState, fd: FormData): Promise<FormState> {
@@ -145,4 +145,8 @@ export async function readingCorrectAction(id: string, _p: FormState, fd: FormDa
 
 export async function reportingManagerAction(add: boolean, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => setReportingManager(db, a, str(fd, 'employee_id'), str(fd, 'manager_id'), add)); revalidatePath('/admin/access'); return { ok: true, message: add ? 'Reporting manager added' : 'Reporting manager removed' }; } catch (e) { return toState(e, plain(fd)); }
+}
+
+export async function returnDecisionAction(batchId: string, paymentId: string, decision: 'approve' | 'reject', _p: FormState, _fd: FormData): Promise<FormState> {
+  try { await run((db, a) => decideReturn(db, a, paymentId, decision)); revalidatePath(`/advances/${batchId}`); return { ok: true, message: decision === 'approve' ? 'Return approved: record the payment again' : 'Kept as paid' }; } catch (e) { return toState(e); }
 }

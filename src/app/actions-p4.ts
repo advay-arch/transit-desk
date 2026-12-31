@@ -5,7 +5,7 @@ import { run, toState, type FormState } from '@/lib/server';
 import { acknowledgeOverdueItem } from '@/lib/overdue';
 import { proposeResolution, decideResolution, reverseResolution } from '@/lib/resolutions';
 import { prepareArchive, verifyArchive, approveRemoval, cleanupDryRun, retrieveLr } from '@/lib/archive';
-import { prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, recordOnboardingAdvance } from '@/lib/settlements';
+import { prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, decideOnboardingAdvance, recordOnboardingAdvance } from '@/lib/settlements';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const plain = (fd: FormData) => Object.fromEntries([...fd.entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
@@ -72,4 +72,8 @@ export async function archiveRetrieveAction(id: string, _p: FormState, fd: FormD
     const r = await run((db, a) => retrieveLr(db, a, id, str(fd, 'lr'), which));
     return { ok: true, message: `Found LR ${r.trip.lr_no} (FY ${r.archive.fy}) in the ${which} copy: ${r.proofs.length} proof file(s), POD ${r.pod ? 'on file' : 'not on file'}. Nothing was changed.` };
   } catch (e) { return toState(e, plain(fd)); }
+}
+export async function onboardingDecisionAction(id: string, decision: 'approve' | 'reject', _p: FormState, _fd: FormData): Promise<FormState> {
+  try { await run((db, a) => decideOnboardingAdvance(db, a, id, decision)); revalidatePath('/settlements'); return ok('Saved'); }
+  catch (e) { return toState(e); }
 }

@@ -1,5 +1,6 @@
 import type { Db } from './db';
 import { AppError, forbidden } from './errors';
+import { OPENS } from './access-matrix';
 
 export const ROLES = ['administrator', 'operations_executive', 'operations_manager', 'operations_head', 'finance_head', 'finance_executive', 'invoicing'] as const;
 export type Role = (typeof ROLES)[number];
@@ -43,13 +44,14 @@ export const ABILITIES = {
   'diesel.submit': ['operations_executive', 'operations_manager', 'operations_head'], // Q5: Operations Executive enters daily pump rates
   'diesel.review': ['finance_head', 'administrator'], // Finance approves; Admin when Finance entered it (submitter never reviews own)
   // Phase 2 (from "Rules used by later phases" in the baseline; anything not listed stays denied, see decisions D-P2-*)
-  'trip.create': ['operations_executive', 'operations_head', 'administrator'], // Q1: Executives, Operations Head and Admin create trips
-  'trip.submit': ['operations_executive', 'operations_head', 'administrator'],
+  'trip.create': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], // Q1: Executives, Operations Head and Admin create trips
+  'trip.submit': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'],
   'trip.review': ['operations_manager', 'operations_head', 'administrator'], // plus scope (managerInScope) and maker/reviewer separation
   'trip.missing.head': ['operations_head'],
   'trip.missing.final': ['finance_head'],
+  'trip.payments.view': ['operations_manager', 'operations_head', 'finance_head', 'finance_executive', 'invoicing', 'administrator'], // trip price, UTR and vendor balance on the trip
   'trip.financials.view': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'finance_executive'],
-  'trip.evidence': ['operations_executive', 'operations_head', 'administrator', 'invoicing'],
+  'trip.evidence': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'],
   'advance.request': ['operations_executive', 'operations_head'],
   'advance.view': ['finance_head', 'administrator', 'operations_manager', 'operations_head', 'finance_executive'],
   'advance.finance': ['finance_head'],
@@ -57,8 +59,8 @@ export const ABILITIES = {
   'advance.admin': ['administrator'],
   'advance.prepare': ['finance_head', 'finance_executive'],
   'advance.verify': ['finance_head'],
-  'advance.utr': ['finance_head'],
-  'advance.payee': ['finance_head'], // D-P2-02: Finance chooses the advance beneficiary
+  'advance.utr': ['finance_head', 'finance_executive'],
+  'advance.payee': ['finance_head', 'finance_executive'], // D-P2-02: Finance chooses the advance beneficiary
   'fixed.amount': ['finance_head'], // P2-02: Finance approves the vendor amount of a fixed LR
   'trip.cap.exception': ['administrator'], // D-P2-03: only Admin approves cost above the base-freight cap
   'fy.close': ['finance_head'], // invoice and note numbering restart after Finance closes the year
@@ -72,9 +74,9 @@ export const ABILITIES = {
   'adjustment.propose': ['invoicing', 'administrator'], // P3-05: Billing enters adjustments
   'adjustment.review': ['finance_head'], // Finance verifies against contract or client approval
   'adjustment.admin': ['administrator'], // Admin approves extras the client will not reimburse
-  'adjustment.pay': ['finance_head'],
+  'adjustment.pay': ['finance_head', 'finance_executive'],
   'client.gst.set': ['finance_head', 'administrator'],
-  'invoice.view': ['invoicing', 'finance_head', 'administrator', 'operations_head', 'finance_executive'],
+  'invoice.view': ['invoicing', 'finance_head', 'administrator', 'finance_executive'],
   'invoice.create': ['invoicing'],
   'invoice.approve': ['finance_head', 'administrator'],
   'invoice.submit': ['invoicing'],
@@ -86,20 +88,21 @@ export const ABILITIES = {
   'note.review': ['finance_head', 'administrator'],
   'followup.write': ['invoicing', 'finance_head', 'finance_executive'],
   'report.counts': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'operations_manager', 'finance_executive'],
-  'report.money': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'finance_executive'],
+  'report.money': ['finance_head', 'administrator', 'invoicing', 'finance_executive'],
   'report.export': ['finance_head', 'administrator', 'invoicing', 'finance_executive'], // viewing and exporting are granted separately
   'report.vendor_payments': ['finance_head', 'administrator', 'finance_executive'],
   // Phase 4A vendor settlement: Billing prepares, Finance approves, pays and verifies GST. Administrator may view.
   'settlement.view': ['invoicing', 'finance_head', 'administrator', 'finance_executive'],
-  'settlement.prepare': ['invoicing'],
+  'settlement.prepare': ['invoicing', 'finance_head', 'finance_executive'],
   'settlement.approve': ['finance_head'],
-  'settlement.pay': ['finance_head'],
+  'settlement.pay': ['finance_head', 'finance_executive'],
   'settlement.hold': ['finance_head'],
   'settlement.month_close': ['finance_head'],
-  'vendor.onboarding_advance': ['finance_head'],
+  'vendor.onboarding_advance': ['finance_head', 'finance_executive'],
+  'vendor.onboarding_advance.approve': ['finance_head', 'administrator'],
   // Phase 4B: overdue alerts and the archive workflow
   // Phase 4C: file generation is Finance only; Admin can view batches and exports but never downloads account numbers.
-  'bank.view': ['finance_head', 'administrator', 'finance_executive'], 'bank.prepare': ['finance_head', 'finance_executive'], 'bank.approve': ['finance_head'], 'bank.download': ['finance_head'], 'tally.view': ['finance_head', 'administrator', 'finance_executive'], 'tally.export': ['finance_head'],
+  'bank.view': ['finance_head', 'administrator', 'finance_executive'], 'bank.prepare': ['finance_head', 'finance_executive'], 'bank.approve': ['finance_head'], 'bank.download': ['finance_head', 'finance_executive'], 'tally.approve': ['finance_head', 'administrator'], 'tally.view': ['finance_head', 'administrator', 'finance_executive'], 'tally.export': ['finance_head', 'finance_executive'],
   'overdue.vendor': ['finance_head', 'administrator', 'finance_executive'], // the vendor overdue queue (popup, counts, list, API, export); Billing keeps settlement.view/prepare for the settlement itself
   'overdue.acknowledge': ['finance_head', 'administrator'], // acknowledging keeps the item visible as overdue; only a linked resolution clears it
   'resolution.propose': ['finance_head'],
@@ -157,15 +160,6 @@ export function can(actor: Actor, ability: Ability): boolean {
   // A switched-on action also opens the screen it lives on: nobody can approve what they cannot see. Job-type defaults are unchanged.
   return (ABILITIES[ability] as readonly Role[]).includes(actor.role) || (OPENS[ability] ?? []).some((k) => actor.overrides?.[k] === true);
 }
-const OPENS: Partial<Record<Ability, Ability[]>> = {
-  'advance.view': ['advance.finance', 'advance.manager', 'advance.admin', 'advance.prepare', 'advance.verify', 'advance.utr', 'advance.payee'],
-  'invoice.view': ['invoice.create', 'invoice.approve', 'invoice.submit', 'invoice.duedate', 'note.propose', 'note.review', 'followup.write'],
-  'report.money': ['receipt.record', 'receipt.reverse.request', 'receipt.reverse.approve', 'overdue.acknowledge', 'resolution.propose', 'resolution.approve'],
-  'settlement.view': ['settlement.prepare', 'settlement.approve', 'settlement.pay', 'settlement.hold', 'settlement.month_close', 'vendor.onboarding_advance'],
-  'bank.view': ['bank.prepare', 'bank.approve', 'bank.download'],
-  'tally.view': ['tally.export'],
-  'reading.view': ['reading.record'],
-};
 export const isAdmin = (actor: Actor) => actor.status === 'active' && actor.role === 'administrator';
 /** "You cannot approve your own work": true when the actor is that person and is not the Administrator. */
 export const isSelf = (actor: Actor, employeeId: string | null | undefined) => employeeId === actor.employeeId && !isAdmin(actor);

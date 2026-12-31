@@ -121,7 +121,7 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   // lock every LR in a fixed order so simultaneous invoices serialise instead of interleaving
   const trips = (await db.query('select * from trips where id = any($1) order by id for update', [ids])).rows;
   if (trips.length !== ids.length) throw notFound('One or more LRs were not found');
-  const format: string = input.format || client.bill_format || 'standard'; // the client's layout unless the preparer picks another
+  const format: string = input.format || client.bill_format || 'gmi'; // the client's layout (General Mills when none is chosen) unless the preparer picks another
   if (!BILL_FORMATS.some((f) => f.value === format)) throw invalid({ format: 'Choose an invoice format from the list' });
   const letterhead = (await effectiveSettings(db, now)).letterhead;
   const lines: { t: Row; adj: Row[]; base: bigint; adjTotal: bigint }[] = [];

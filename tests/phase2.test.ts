@@ -9,7 +9,7 @@ import { saveSettings } from '../src/lib/workflow';
 import { istLocalToUtc } from '../src/lib/time';
 import { buildQuote } from '../src/lib/pricing';
 import { cleanTripInput, saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, createMissingTrip, reviewMissingTrip, approveFixedAmount, approveCapException, getTrip, listTrips, tripQuote, nextSeq } from '../src/lib/trips';
-import { allocateByPercent, saveAdvance, submitAdvance, financeDecide, managerDecide, adminDecide, createBatch, verifyBatch, recordPayment, returnPayment, batchWorkbook, getBatch, recoveryInfo, getAdvance } from '../src/lib/advances';
+import { allocateByPercent, saveAdvance, submitAdvance, financeDecide, managerDecide, adminDecide, createBatch, verifyBatch, recordPayment, returnPayment, decideReturn, batchWorkbook, getBatch, recoveryInfo, getAdvance } from '../src/lib/advances';
 import { recordReading, correctReading, listReadings } from '../src/lib/readings';
 import { readAttachment } from '../src/lib/files';
 import { FIX, inOrg, expectAppError } from './helpers';
@@ -144,14 +144,14 @@ describe('requisition validation and pre-loading checks', () => {
       expect(row).toEqual({ primary_vendor_id: FIX.vendor.unregFleet, allocating_vendor_id: FIX.vendor.roadFleet, billing_vendor_id: FIX.vendor.roadFleet });
     });
   });
-  it('the lane follows origin and destination; Executive, Head and Admin create (Invoicing cannot); client scope is enforced', async () => {
+  it('the lane follows origin and destination; everyone except Finance creates; client scope is enforced', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       const t = await saveRequisition(db, a.omar, BASE({ origin_place_id: FIX.place.ludhiana }));
       expect(t.route_id).not.toBe(FIX.route.r1); // Ludhiana → Jaipur found or created its own lane; no Route is chosen
       expect((await saveRequisition(db, a.hari, BASE({ hard_lr_ref: `HEAD-${Date.now()}` }))).created_by).toBe(E.hari); // Q1: Operations Head and Admin may create trips too
       expect((await saveRequisition(db, a.asha, BASE({ hard_lr_ref: `ADM-${Date.now()}` }))).created_by).toBe(E.asha);
-      await expectAppError(saveRequisition(db, a.ines, BASE()), 'forbidden');
+      await expectAppError(saveRequisition(db, a.finch, BASE()), 'forbidden');
     });
   });
 });
@@ -181,7 +181,10 @@ describe('approvals, separation, return and issue', () => {
       await expectAppError(reviewRequisition(db, a.finch, t.id, 'approve'), 'forbidden');
       await expectAppError(reviewRequisition(db, a.south, t.id, 'approve'), 'not_found'); // outside South's region/client scope
       await db.query('update trips set created_by=$2 where id=$1', [t.id, E.hari]); // head prepared it, so head cannot review it
-      await expectAppError(reviewRequisition(db, a.hari, t.id, 'approve'), 'forbidden', 'different people');
+      await expectAppError(reviewRequisition(db, a.hari, t.id, 'approve'), 'forbidden'); // the first approval is the Manager's
+      await db.query('update trips set created_by=$2 where id=$1', [t.id, E.north]);
+      await expectAppError(reviewRequisition(db, a.north, t.id, 'approve'), 'forbidden', 'different people');
+      await db.query('update trips set created_by=$2 where id=$1', [t.id, E.omar]);
       await reviewRequisition(db, a.north, t.id, 'approve');
     });
   });
@@ -474,7 +477,10 @@ describe('batch, checker, UTR', () => {
       await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, utr: 'OTHERUTR0002', amount: '10800' }, new Date()), 'conflict'); // duplicate bank payment on a paid sheet
       expect((await db.query('select status from advance_batches where id=$1', [batch.id])).rows[0].status).toBe('paid');
       // a failed transfer is returned, then retried with a new UTR
-      await returnPayment(db, a.finch, p.id, 'Bank rejected the transfer');
+      const exec = { ...a.finch, role: 'finance_executive' as const, employeeId: a.casey.employeeId, overrides: {} };
+      expect((await returnPayment(db, exec, p.id, 'Bank rejected the transfer')).status).toBe('recorded'); // only asked
+      await expectAppError(decideReturn(db, exec, p.id, 'approve'), 'forbidden');
+      expect((await decideReturn(db, a.finch, p.id, 'approve')).status).toBe('returned');
       const retry = await recordPayment(db, a.finch, batch.id, { ...pay, utr: 'RETRYUTR0003', amount: '10800' }, new Date());
       expect(retry.utr).toBe('RETRYUTR0003');
     });

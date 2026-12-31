@@ -2,7 +2,7 @@
 import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
 import { prepareBankBatch, approveBankBatch, cancelBankBatch } from '@/lib/bank';
-import { generateTally, cancelTally, recordTallyOutcome } from '@/lib/tally';
+import { generateTally, approveTally, cancelTally, recordTallyOutcome } from '@/lib/tally';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const plain = (fd: FormData) => Object.fromEntries([...fd.entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
@@ -18,6 +18,9 @@ export async function bankCancelAction(id: string, _p: FormState, fd: FormData):
 }
 export async function tallyGenerateAction(_p: FormState, fd: FormData): Promise<FormState> {
   try { const t = await run((db, a) => generateTally(db, a, str(fd, 'from'), str(fd, 'to'))); revalidatePath('/tally'); return { ok: true, message: `Export ${t.export_no} generated (synthetic file): ${t.voucher_count} voucher(s)` }; } catch (e) { return toState(e, plain(fd)); }
+}
+export async function tallyApproveAction(id: string, _p: FormState, _fd: FormData): Promise<FormState> {
+  try { await run((db, a) => approveTally(db, a, id)); revalidatePath('/tally'); revalidatePath(`/tally/${id}`); return { ok: true, message: 'Approved: the file can be downloaded' }; } catch (e) { return toState(e, {}); }
 }
 export async function tallyCancelAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => cancelTally(db, a, id, str(fd, 'reason'))); revalidatePath('/tally'); revalidatePath(`/tally/${id}`); return { ok: true, message: 'Export cancelled; its entries can be exported again' }; } catch (e) { return toState(e, plain(fd)); }

@@ -6,7 +6,7 @@ import { recordDelivery, recordPod, reviewPod } from '../src/lib/delivery';
 import { proposeAdjustment, reviewAdjustment, payExtra } from '../src/lib/adjustments';
 import { tripSettlementInputs } from '../src/lib/settlement-inputs';
 import { listLedger } from '../src/lib/ledger';
-import { previewSettlement, prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, recordOnboardingAdvance, getSettlement, overdueVendorBalances } from '../src/lib/settlements';
+import { previewSettlement, prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, recordOnboardingAdvance, decideOnboardingAdvance, getSettlement, overdueVendorBalances } from '../src/lib/settlements';
 import { FIX, inOrg, expectAppError } from './helpers';
 import { V, D_, TODAY, actors, settings, issue, advanced, pod, prep, invoiceLr } from './settlement-helpers';
 
@@ -51,7 +51,9 @@ describe('RECONUTR0001: the ₹7,000 advance and the ₹2,700 balance before oth
       const dm = await proposeAdjustment(db, a.ines, t.id, { category: 'damage', client_effect: 'none', vendor_effect: 'recovery', vendor_amount: '500', reason: 'Damaged', evidence_ref: 'D-1', request_key: 'st-2' });
       await reviewAdjustment(db, a.finch, dm.id, 'approve');
       await payExtra(db, a.finch, ex.id, { amount: '100', channel: 'final_settlement', reference: 'UTR-X', request_key: 'st-pay' });
-      await recordOnboardingAdvance(db, a.finch, V.roadFleet, '1000', 'ONB-1');
+      const onb = await recordOnboardingAdvance(db, { ...a.finch, role: 'finance_executive' as const, employeeId: a.casey.employeeId, overrides: {} }, V.roadFleet, '1000', 'ONB-1');
+      await expectAppError(prep(db, a, '2027-01', { onboarding_recovery: '500' }), 'validation'); // not recoverable until approved
+      await decideOnboardingAdvance(db, a.finch, onb.id, 'approve');
       await expectAppError(prep(db, a, '2027-01', { onboarding_recovery: '1500' }), 'validation', /exceeds the outstanding onboarding/);
       const st = await prep(db, a, '2027-01', { onboarding_recovery: '500' });
       expect(st).toMatchObject({ vendor_id: V.roadFleet, beneficiary_id: V.fixedFleet, lr_count: 1, status: 'prepared' });
@@ -64,7 +66,7 @@ describe('RECONUTR0001: the ₹7,000 advance and the ₹2,700 balance before oth
       expect(s).toMatchObject({ gross_base_paise: '980000', balance_before_deductions_paise: '270000', tds_pct: '2.00', tds_paise: '19600', onboarding_recovery_paise: '50000', base_payable_paise: '200400', gst_pct: '18', gst_paise: '176400' });
       // maker-checker and the right role
       await expectAppError(approveSettlement(db, a.ines, st.id), 'forbidden');
-      await expectAppError(prepareSettlement(db, a.finch, { vendor_id: V.roadFleet, month: '2027-01' }), 'forbidden');
+      await expectAppError(prepareSettlement(db, a.north, { vendor_id: V.roadFleet, month: '2027-01' }), 'forbidden');
       const ap = await approveSettlement(db, a.finch, st.id, {}, D_('2027-02-02'));
       expect(ap).toMatchObject({ status: 'approved', beneficiary_id: V.fixedFleet, vendor_id: V.roadFleet, frozen_hash: st.calc_hash }); expect(String(ap.due_date).slice(0, 10)).toBe('2027-02-09');
       // duplicate approval, duplicate settlement and a second live line for the same LR are all refused

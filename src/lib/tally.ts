@@ -2,9 +2,9 @@
 // A ledger entry can be exported once (unique while its export is live); cancelling an export frees its entries. Nothing is sent to Tally.
 import { createHash } from 'node:crypto';
 import type { Db } from './db';
-import { type Actor, requireAbility } from './access';
+import { type Actor, requireAbility, can, isSelf } from './access';
 import { audit } from './audit';
-import { conflict, invalid, notFound } from './errors';
+import { conflict, forbidden, invalid, notFound } from './errors';
 import { paiseToRupees } from './money';
 import { putObject, getObject } from './objectstore';
 import { istDate, isValidDate } from './time';
@@ -71,8 +71,8 @@ export async function generateTally(db: Db, actor: Actor, from: string, to: stri
   for (const { v, no: vno } of vn) out.push([vno, v.date, v.voucher_type, v.debit, v.credit, paiseToRupees(v.amount_paise), v.narration, v.source_key].map(csv).join(','));
   out.push(`# TOTAL,${vn.length} voucher(s),Dr ${paiseToRupees(debit)},Cr ${paiseToRupees(credit)}`);
   const body = out.join('\n') + '\n'; const file = `tally/${actor.orgId}/${no}.csv`; await putObject(file, Buffer.from(body));
-  const e = (await db.query(`insert into tally_exports (org_id, export_no, mapping_label, period_from, period_to, voucher_count, total_paise, file_name, file_path, file_sha256, generated_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning *`,
-    [actor.orgId, no, TALLY_MAPPING_LABEL, from, to, vn.length, debit, `${no}.csv`, file, sha(body), actor.employeeId])).rows[0];
+  const e = (await db.query(`insert into tally_exports (org_id, export_no, mapping_label, period_from, period_to, voucher_count, total_paise, file_name, file_path, file_sha256, generated_by, approved_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
+    [actor.orgId, no, TALLY_MAPPING_LABEL, from, to, vn.length, debit, `${no}.csv`, file, sha(body), actor.employeeId, can(actor, 'tally.approve') ? actor.employeeId : null])).rows[0];
   for (const { v, no: vno } of vn) await db.query(`insert into tally_export_entries (org_id, export_id, ledger_entry_id, voucher_no, voucher_type, debit_ledger, credit_ledger, amount_paise) values ($1,$2,$3,$4,$5,$6,$7,$8)`, [actor.orgId, e.id, v.entry_id, vno, v.voucher_type, v.debit, v.credit, v.amount_paise]);
   await audit(db, actor, { entityType: 'tally_export', entityId: e.id, action: 'generate', detail: { export_no: no, from, to, vouchers: vn.length, total: debit.toString(), sha256: e.file_sha256, mapping: 'synthetic' } });
   return e;
@@ -80,14 +80,24 @@ export async function generateTally(db: Db, actor: Actor, from: string, to: stri
 
 export async function listTallyExports(db: Db, actor: Actor) {
   requireAbility(actor, 'tally.view');
-  return (await db.query(`select t.id, t.export_no, t.status, t.period_from::text period_from, t.period_to::text period_to, t.voucher_count, t.total_paise::text total_paise, t.mapping_label, t.generated_at, t.file_sha256, t.cancelled_at, t.cancel_reason, ce.full_name cancelled_by_name, t.import_company,
+  return (await db.query(`select t.id, t.export_no, t.status, t.approved_by, t.generated_by, t.period_from::text period_from, t.period_to::text period_to, t.voucher_count, t.total_paise::text total_paise, t.mapping_label, t.generated_at, t.file_sha256, t.cancelled_at, t.cancel_reason, ce.full_name cancelled_by_name, t.import_company,
       (select count(*)::int from audit_events a where a.entity_type='tally_export' and a.entity_id=t.id::text and a.action='download') downloads,
       (select count(*)::int from tally_export_entries e where e.export_id=t.id and e.outcome='accepted') accepted, (select count(*)::int from tally_export_entries e where e.export_id=t.id and e.outcome='rejected') rejected
     from tally_exports t left join employees ce on ce.id=t.cancelled_by order by t.generated_at desc`)).rows;
 }
+/** An export made without approval rights is released here; "Cancel export" is the way to refuse it. */
+export async function approveTally(db: Db, actor: Actor, id: string) {
+  requireAbility(actor, 'tally.approve');
+  const t = (await db.query('select * from tally_exports where id=$1 for update', [id])).rows[0]; if (!t) throw notFound('Export not found');
+  if (t.status !== 'generated' || t.approved_by) throw conflict('This export is not waiting for approval');
+  if (isSelf(actor, t.generated_by)) throw forbidden('A different person must approve an export you generated');
+  await db.query('update tally_exports set approved_by=$2 where id=$1', [id, actor.employeeId]);
+  await audit(db, actor, { entityType: 'tally_export', entityId: id, action: 'approve', detail: { export_no: t.export_no } });
+}
 /** The status TripPe can actually verify. A downloaded file is "exported"; only a recorded test-company result says anything about Tally accepting it. */
-export function tallyStatusLabel(e: { status: string; downloads: number; accepted: number; rejected: number; voucher_count: number }): { label: string; tone: 'good' | 'warn' | 'bad' | 'due' } {
+export function tallyStatusLabel(e: { status: string; approved_by?: string | null; downloads: number; accepted: number; rejected: number; voucher_count: number }): { label: string; tone: 'good' | 'warn' | 'bad' | 'due' } {
   if (e.status === 'cancelled') return { label: 'Cancelled', tone: 'bad' };
+  if (e.approved_by === null) return { label: 'Waiting for Finance Head approval', tone: 'due' };
   if (e.accepted || e.rejected) return { label: `Tally result recorded: ${e.accepted} accepted, ${e.rejected} rejected`, tone: e.rejected ? 'warn' : 'good' };
   if (e.downloads > 0) return { label: 'Exported · Tally acceptance unverified', tone: 'warn' };
   return { label: 'File generated · not downloaded', tone: 'due' };
@@ -98,6 +108,7 @@ export async function downloadTally(db: Db, actor: Actor, id: string) {
   requireAbility(actor, 'tally.export');
   const t = (await db.query('select * from tally_exports where id=$1', [id])).rows[0]; if (!t) throw notFound('Export not found');
   if (t.status === 'cancelled') throw conflict('This export was cancelled');
+  if (!t.approved_by) throw conflict('The Finance Head has not approved this export yet');
   const body = await getObject(t.file_path); if (sha(body) !== t.file_sha256) throw conflict('The stored export file no longer matches its checksum');
   await audit(db, actor, { entityType: 'tally_export', entityId: id, action: 'download', detail: { export_no: t.export_no, sha256: t.file_sha256 } });
   return { name: t.file_name as string, body };
@@ -111,6 +122,7 @@ export async function recordTallyOutcome(db: Db, actor: Actor, id: string, i: { 
   const e: Record<string, string> = {}; if (!(i.company ?? '').trim()) e.company = 'Name the Tally test company the file was imported into'; if (!(i.evidence_ref ?? '').trim()) e.evidence_ref = 'Give the import log or screenshot reference';
   if (!i.results?.length) e.results = 'Record at least one voucher result'; if (Object.keys(e).length) throw invalid(e);
   const t = (await db.query('select * from tally_exports where id=$1 for update', [id])).rows[0]; if (!t) throw notFound('Export not found'); if (t.status === 'cancelled') throw conflict('This export was cancelled');
+  if (!t.approved_by) throw conflict('The Finance Head has not approved this export yet');
   const rows = new Map((await db.query('select * from tally_export_entries where export_id=$1 for update', [id])).rows.map((r) => [r.voucher_no as string, r]));
   let changed = 0;
   for (const r of i.results!) {

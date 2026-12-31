@@ -14,8 +14,8 @@ describe('editable access', () => {
       const e = await createEmployee(db, a, { work_email: 'fexec@example.test', full_name: 'Fin Exec', role: 'finance_executive' });
       const f = await loadActor(db, e.id);
       expect(f.role).toBe('finance_executive');
-      for (const k of ['bank.prepare', 'advance.prepare', 'receipt.record', 'report.money'] as const) expect(can(f, k), k).toBe(true);
-      for (const k of ['bank.approve', 'bank.download', 'settlement.pay', 'invoice.approve', 'rate.approve', 'vendor.kyc.set', 'employee.manage'] as const) expect(can(f, k), k).toBe(false);
+      for (const k of ['bank.prepare', 'bank.download', 'advance.prepare', 'advance.utr', 'settlement.prepare', 'settlement.pay', 'receipt.record', 'report.money'] as const) expect(can(f, k), k).toBe(true);
+      for (const k of ['bank.approve', 'settlement.approve', 'advance.finance', 'advance.verify', 'invoice.approve', 'rate.approve', 'vendor.kyc.set', 'employee.manage'] as const) expect(can(f, k), k).toBe(false);
     });
   });
 

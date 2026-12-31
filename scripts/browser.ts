@@ -74,7 +74,7 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
 async function issued(hard: string, over: Record<string, string> = {}) {
   const omar = await as('omar'), hari = await as('hari');
   const id = await newTrip(omar, hard, over);
-  await go(hari, `/trips/${id}`); await act(hari, 'Approve into trip draft');
+  const north = await as('north'); await go(north, `/trips/${id}`); await act(north, 'Approve into trip draft');
   await go(omar, `/trips/${id}`); await act(omar, 'Submit trip for final review');
   await go(hari, `/trips/${id}`); await act(hari, 'Approve and issue LR'); await hari.getByRole('link', { name: 'Print LR' }).waitFor();
   const lr = (await hari.locator('main h2').first().innerText()).match(/TD-\d+/)![0];
@@ -96,7 +96,8 @@ async function sheet(code: string, lrs: string[]) {
 }
 
 /** Finance confirms the LR needs no advance (the invoicing gate needs an advance record or this confirmation). */
-async function zero(id: string) { const finch = await as('finch'); await go(finch, `/trips/${id}`); await act(finch, 'Confirm no advance needed', { reason: 'Owner vehicle, no advance (synthetic)' }); }
+async function zero(id: string) { const head = await as('hari'); await go(head, `/trips/${id}`); assert(!(await btn(head, 'Approve into trip draft').count()), 'the Head was offered the Manager\u2019s approval');
+    const finch = await as('finch'); await go(finch, `/trips/${id}`); await act(finch, 'Confirm no advance needed', { reason: 'Owner vehicle, no advance (synthetic)' }); }
 /** Billing prepares and Finance approves a client invoice for one LR: vendor F&F needs it issued and ledger-posted. */
 async function invoiceFor(lr: string) {
   const ines = await as('ines'), finch = await as('finch');
@@ -173,13 +174,51 @@ journey('Out-of-scope Manager: UI shows nothing, direct URLs and downloads are r
   assert(!/Vendor cost|Margin/.test(await body(north)), 'Manager sees vendor cost or margin');
 });
 
+journey('Every role: the dashboard shows only its own steps, and a requisition reaches the manager, the Head and the Administrator even with no reporting manager or a mismatched region', async () => {
+  const link = (sql: string, v: string[]) => withOrg(FIX.orgA, (db) => db.query(sql, v));
+  const unlink = () => link('delete from reporting_managers where employee_id=$1', [FIX.emp.omar]);
+  const linkTo = (m: string) => link('insert into reporting_managers (org_id, employee_id, manager_id) values ($1,$2,$3)', [FIX.orgA, FIX.emp.omar, m]);
+  const rows = async (code: string) => { const p = await as(code); await go(p, '/'); return (await p.locator('.flow li span:not(.sr-only)').allInnerTexts()).map((x) => x.trim()); };
+  const waiting = async (code: string, id: string, status: string) => { const p = await as(code); await go(p, `/trips?status=${status}&forme=1`); const listed = await p.locator(`main a[href^="/trips/${id}"]`).count() > 0;
+    await go(p, '/approvals'); await p.locator('details.later').evaluateAll((els) => els.forEach((el) => ((el as HTMLDetailsElement).open = true))); return { listed, approvals: await body(p) }; };
+
+  const mine = { omar: ['Your requisitions to finish', 'Your trips to submit'], north: ['Requisitions to review', 'Advances to decide'], finch: ['Advances to decide', 'Invoices to approve'], ines: ['Waiting for POD', 'Ready to invoice', 'Blocked from invoicing'], hari: ['Requisitions to review', 'Trips to approve and issue LR'] };
+  const never: Record<string, RegExp> = { omar: /to review|to approve|Advances|invoice|POD|Bank|F&F/i, north: /invoice|POD|Bank|F&F|Trips to approve/i, hari: /Advances to decide|Invoices to approve|Ready to invoice|POD|Bank|F&F/i, finch: /Requisitions|Trips to|POD|Ready to invoice/i, ines: /Requisitions to review|Trips to approve|Advances to decide|Invoices to approve|Bank/i };
+  const seen: string[] = [];
+  for (const [code, want] of Object.entries(mine)) { const got = await rows(code); seen.push(`${code}: ${got.join(', ')}`);
+    for (const w of want) assert(got.includes(w), `${code} dashboard is missing "${w}": ${got}`); assert(!got.some((g) => never[code].test(g)), `${code} dashboard shows another role's step: ${got}`); }
+
+  await unlink(); // nobody set as the executive's reporting manager
+  try {
+    const omar = await as('omar'); const id = await newTrip(omar, `B-POOL-${U()}`);
+    for (const code of ['north', 'asha']) { const w = await waiting(code, id, 'requisition_submitted'); assert(w.listed && /Requisitions awaiting review/.test(w.approvals), `${code} cannot find the submitted requisition (listed ${w.listed})`); }
+    const finch = await as('finch'); await go(finch, `/trips/${id}`); assert(!(await btn(finch, 'Approve into trip draft').count()), 'Finance was offered the requisition approval');
+    const north = await as('north'); await go(north, `/trips/${id}`); await act(north, 'Approve into trip draft');
+    await go(omar, `/trips/${id}`); await act(omar, 'Submit trip for final review');
+    assert((await waiting('hari', id, 'trip_submitted')).listed, 'the Head does not see the trip for final approval');
+    await go(north, `/trips/${id}`); assert(!(await btn(north, 'Approve and issue LR').count()), 'the Manager was offered the Head\u2019s approval');
+    const asha = await as('asha'); await go(asha, `/trips/${id}`); await act(asha, 'Approve and issue LR'); // the Administrator can decide at any step
+    await asha.getByRole('link', { name: 'Print LR' }).waitFor();
+
+    await linkTo(FIX.emp.manager_south); // a reporting manager whose region does not match this lane still gets their team's requisition
+    const second = await newTrip(omar, `B-SOUTH-${U()}`);
+    const w = await waiting('south', second, 'requisition_submitted'); assert(w.listed && /Requisitions awaiting review/.test(w.approvals), 'the named reporting manager cannot see the requisition');
+    const south = await as('south'); await go(south, `/trips/${second}`); await act(south, 'Approve into trip draft');
+    // a route made by the screens (no region typed) takes the state and city of where the load starts
+    const lane = (await withOrg(FIX.orgA, (db) => db.query(`insert into routes (org_id, name, origin_place_id, destination_place_id, created_by, updated_by) values ($1,$2,$3,$4,$5,$5) returning approval_region, approval_location`, [FIX.orgA, `Scope ${U()}`, FIX.place.jaipur, FIX.place.delhi, FIX.emp.asha]))).rows[0];
+    assert(lane.approval_region === 'Rajasthan' && lane.approval_location === 'Jaipur', `a new route got no approval scope: ${JSON.stringify(lane)}`);
+    const third = await newTrip(omar, `B-ADMIN-${U()}`); await go(asha, `/trips/${third}`); await act(asha, 'Approve into trip draft');
+  } finally { await unlink(); await linkTo(FIX.emp.north); }
+  return seen.join(' | ');
+});
+
 journey('Return and resubmit: Head returns with a reason, the Executive fixes and resubmits, then it is approved', async () => {
-  const omar = await as('omar'), hari = await as('hari'); const id = await newTrip(omar, `B-RET-${U()}`);
-  await go(hari, `/trips/${id}`); await act(hari, 'Return', { reason: 'Consignee address unclear' });
+  const omar = await as('omar'); const id = await newTrip(omar, `B-RET-${U()}`);
+  const north = await as('north'); await go(north, `/trips/${id}`); await act(north, 'Return', { reason: 'Consignee address unclear' });
   await go(omar, `/trips/${id}`); assert(/Consignee address unclear/.test(await body(omar)), 'return reason not shown');
   await omar.getByRole('link', { name: 'Edit requisition' }).click(); await omar.locator('[name=consignee]').waitFor();
   await omar.locator('[name=consignee]').fill('BuildCo Site, corrected'); await omar.getByRole('button', { name: 'Save and submit requisition', exact: true }).click();
-  await omar.waitForURL(/\/trips\/[0-9a-f-]{36}$/); await go(hari, `/trips/${id}`); await act(hari, 'Approve into trip draft');
+  await omar.waitForURL(/\/trips\/[0-9a-f-]{36}$/); await go(north, `/trips/${id}`); await act(north, 'Approve into trip draft');
   await go(omar, `/trips/${id}`); const t = await body(omar); assert(/corrected/.test(t) && /requisition returned/i.test(t), 'timeline lost the return or the correction');
 });
 
@@ -386,7 +425,7 @@ journey('Whole chain, one record: advance returned â†’ same-LR re-confirmation â
   await go(hari, `/trips/${id}`); assert(await btn(hari, 'Re-confirm (LR stays)').count() === 1 && !(await btn(hari, 'Approve and issue LR').count()), 'Trip Approval was not reopened with the LR kept');
   assert((await hari.locator('main h2').first().innerText()).includes(lr), 'the reopened trip lost its LR');
   const south = await as('south'); await south.goto(`/trips/${id}`, { waitUntil: 'domcontentloaded' }); assert(!(await south.locator('body').innerText()).includes(lr) && !(await btn(south, 'Re-confirm (LR stays)').count()), 'an out-of-scope manager can see the reopened trip');
-  await go(north, `/trips/${id}`); assert(await btn(north, 'Re-confirm (LR stays)').count() === 1 || /routed to/.test(await body(north)), 'the in-scope manager neither sees the reopened trip nor the reason'); // the routed reviewer is offered it; others see it read-only
+  await go(north, `/trips/${id}`); assert(await btn(north, 'Re-confirm (LR stays)').count() === 1 || /waiting for|routed to/.test(await body(north)), 'the in-scope manager neither sees the reopened trip nor the reason'); // the routed reviewer is offered it; others see it read-only
   assert(/advance was returned|Trip Approval was reopened/i.test(await fin()), 'Finance does not see why the LR is not clear');
   // 2. while reopened, nothing downstream can proceed
   await go(ines, `/trips/${id}`); assert(await btn(ines, 'Save delivery').count() === 0 || /reopened|Trip Approval/i.test(await body(ines)), 'delivery was open on a reopened trip');
@@ -531,7 +570,7 @@ journey('Overdue popup: red until resolved, dismiss keeps the indicator, returns
   await fin.reload(); await fin.getByRole('alertdialog').waitFor(); // returns on the next dashboard visit
   const ihead = await as('ines'); await go(ihead, '/'); await ihead.getByRole('alertdialog').waitFor(); // Billing sees it too
   await go(omar, '/'); assert((await omar.getByTestId('overdue-indicator').count()) === 0, 'Operations saw the overdue indicator');
-  await go(hari, '/'); const hd = hari.getByRole('alertdialog'); await hd.waitFor(); assert(!/Approved vendor payables/.test(await hd.innerText()), 'Operations Head saw the vendor payables section');
+  await go(hari, '/'); assert((await hari.getByTestId('overdue-indicator').count()) === 0, 'Operations Head saw the money alerts');
   // pay it in full: the item leaves the popup
   await go(finch, `/collections?client=${FIX.client.buildco}`);
   const out = money(await finch.locator('tr', { hasText: no }).first().locator('td').nth(2).innerText());
@@ -605,6 +644,36 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   await go(finch, `/tally?from=${day(0)}&to=${day(0)}`); assert(/Nothing new|Exportable now/.test(await body(finch)), 'preview broken after outcomes'); // the rejected voucher is offered again, the accepted one is not
 });
 
+journey('Finance Executive hand-offs: onboarding advance, Tally export and returned payment each wait for the Finance Head', async () => {
+  const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); const exec = `fx${U()}`.toLowerCase();
+  const asha = await as('asha'); await go(asha, '/admin/access'); await asha.getByRole('link', { name: 'Add person' }).click(); await asha.waitForURL(/\/admin\/access\/new/);
+  await asha.locator('[name=full_name]').fill(`Executive ${exec}`); await asha.locator('[name=work_email]').fill(FIX.email(exec)); await asha.locator('[name=role]').selectOption('finance_executive');
+  await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/saved=1/);
+  const fx = await as(exec), finch = await as('finch');
+  // onboarding advance
+  const ref = `ONB-${U()}`; await go(fx, '/settlements'); const amount = fx.locator('[name=reference]').last();
+  if (!(await amount.isVisible())) await fx.getByText('Record onboarding advance').first().click();
+  const form = amount.locator('xpath=ancestor::form[1]'); await form.locator('[name=vendor_id]').selectOption(FIX.vendor.roadFleet); await form.locator('[name=amount]').fill('100'); await amount.fill(ref); await form.getByRole('button').click();
+  await fx.locator('main .next', { hasText: ref }).waitFor(); assert(!(await btn(fx, 'Approve advance').count()), 'the Executive can approve an onboarding advance');
+  await go(finch, '/settlements'); await act(finch, 'Approve advance'); assert(!(await body(finch)).includes(ref), 'the advance is still waiting');
+  // Tally: the voucher rejected in the previous journey is free again
+  await go(fx, `/tally?from=${day}&to=${day}`); await actStay(fx, 'Generate synthetic export'); await go(fx, '/tally?tab=exports');
+  const link = fx.locator('table').last().locator('a').first(); await Promise.all([fx.waitForURL(/\/tally\/[0-9a-f-]{36}$/), link.click()]); await fx.locator('main h2').first().waitFor();
+  const eurl = fx.url().replace(BASE, ''); const file = `${BASE}/api/tally/${eurl.split('/').pop()}/download`;
+  assert((await fx.request.get(file)).status() === 409, 'the Tally file was released before approval'); assert(!(await btn(fx, 'Approve export').count()) && /Waiting for the Finance Head/.test(await body(fx)), 'the Executive can approve a Tally export');
+  await go(finch, '/approvals'); assert(/Tally exports to approve/.test(await body(finch)), 'the export is not in the Head\u2019s approvals');
+  await go(finch, eurl); await act(finch, 'Approve export'); assert((await fx.request.get(file)).status() === 200, 'the approved file cannot be downloaded');
+  // returned payment
+  const t = await issued(`B-RET-${U()}`); await requestAdvance(t.id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', diesel_litres: '20.00', pump_id: FIX.pump.sample, cash_trf: '2300' });
+  await go(finch, `/trips/${t.id}`); await act(finch, 'Accept'); const batch = await sheet('finch', [t.lr]);
+  const casey = await as('casey'); await go(casey, `/advances/${batch}`); await act(casey, 'Verify sheet');
+  const pay = casey.locator('form', { has: casey.locator('[name=utr]') }).first(); const total = money((await pay.locator('[name=amount]').getAttribute('placeholder'))!.replace(/^.*\(/, ''));
+  const utr = `SYNRET${U()}`; await pay.locator('[name=utr]').fill(utr); await pay.locator('[name=amount]').fill(String(total)); await pay.getByRole('button').click(); await casey.getByText(`UTR ${utr}`).first().waitFor();
+  await go(fx, `/advances/${batch}`); await actStay(fx, 'Mark returned', { reason: 'Bank sent it back' }); await go(fx, `/advances/${batch}`);
+  assert(/Return reported/.test(await body(fx)) && !(await btn(fx, 'Approve return').count()), 'the Executive can approve their own return');
+  await go(finch, `/advances/${batch}`); await act(finch, 'Approve return'); assert(!/Return reported/.test(await body(finch)) && (await finch.locator('[name=utr]').count()) > 0, 'the payment did not reopen');
+});
+
 journey('CSV import: old trips (bad file blocked, good file committed, replay safe, shows in Old trips) and opening balance; Operations denied', async () => {
   const finch = await as('finch'); await go(finch, '/imports');
   const up = async (master: string, name: string, text: string) => {
@@ -643,7 +712,7 @@ journey('Daily trip CSV: bad file blocked with row errors, good file becomes dra
   await go(omar, `/trips?q=${tag}`); assert(/Requisition draft/.test(await body(omar)) && !/TD-\d{6}/.test(await body(omar)), 'imported trips are not drafts without an LR');
   await go(omar, '/imports'); await up('again.csv', [line({ ...base, hard_lr_ref: `${tag}-9`, consignee: `Site 1 ${tag}` })]);
   assert(/already exists/.test(await body(omar)), 'edited re-upload not caught');
-  const ines = await as('ines'); await go(ines, '/imports'); assert(!(await ines.locator('a[href*="master=daily_trips"]').count()), 'Invoicing is offered daily trips');
+  const fin = await as('finch'); await go(fin, '/imports'); assert(!(await fin.locator('a[href*="master=daily_trips"]').count()), 'Finance is offered daily trips');
 });
 
 journey('Admin people: add with name, email and role only; auto code; search; switch off and on; Finance cannot open it', async () => {
@@ -792,8 +861,8 @@ journey('Dashboard: every card opens the exact list it counts; blockers, overdue
       if (shown !== c.n) bad.push(`${who}: "${c.label}" says ${c.n}, ${c.href} lists ${shown}`);
     }
   }
-  assert(!bad.length, bad.join(' | ')); assert(compared > 10, `only ${compared} cards were compared`);
-  const fin = await as('finch'); await go(fin, '/approvals'); const t = await body(fin); assert(/Overdue client receipts|Vendor settlements on hold|Awaiting Finance approval|Pending POD|POD pending/i.test(t), 'Finance dashboard lacks its summary cards');
+  assert(!bad.length, bad.join(' | ')); assert(compared >= 8, `only ${compared} cards were compared`); // each role now gets only the queues it can act on
+  const fin = await as('finch'); await go(fin, '/approvals'); await fin.locator('details.later').evaluateAll((els) => els.forEach((el) => ((el as HTMLDetailsElement).open = true))); const t = await body(fin); assert(/Overdue client receipts|Vendor settlements on hold|Awaiting Finance approval|Pending POD|POD pending/i.test(t), 'Finance dashboard lacks its summary cards');
   const omar = await as('omar'); await go(omar, '/approvals'); assert(!/Overdue client receipts|Vendor settlements on hold/.test(await body(omar)), 'Operations Executive was shown finance cards');
   return `${cardsSeen} cards, ${compared} drill-downs compared`;
 });
@@ -904,7 +973,7 @@ journey('A second record and a second edit through the same form are both saved;
 });
 
 journey('Non-cement: the rate asks only for revenue, the requisition takes no cost, and the manager keys it while approving', async () => {
-  const asha = await as('asha'); const hari = await as('hari'); const tag = String(Date.now() % 100000);
+  const asha = await as('asha'); const tag = String(Date.now() % 100000);
   await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Non Cement ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
   await go(asha, '/masters/rate_line/new');
   await asha.locator('[name=client_id]').selectOption(FIX.client.buildco); await asha.locator('[name=business_type]').selectOption(`Non Cement ${tag}`);
@@ -912,8 +981,8 @@ journey('Non-cement: the rate asks only for revenue, the requisition takes no co
   await asha.locator('[name="lane.0.origin_place_id"]').selectOption(FIX.place.delhi); await asha.locator('[name="lane.0.destination_place_id"]').selectOption(FIX.place.jaipur); await asha.locator('[name="lane.0.revenue_paise"]').fill('50000');
   await btn(asha, 'Save').click(); await asha.waitForURL((u) => !u.pathname.endsWith('/new'));
   const omar = await as('omar'); const id = await newTrip(omar, `NC-${tag}`, { category: 'non_cement' });
-  await go(hari, `/trips/${id}`); await hari.locator('[name=vendor_cost]').fill('40000'); await btn(hari, 'Approve into trip draft').click();
-  await hari.getByText('Submit the trip for final review').first().waitFor();
+  const boss = await as('north'); await go(boss, `/trips/${id}`); await boss.locator('[name=vendor_cost]').fill('40000'); await btn(boss, 'Approve into trip draft').click();
+  await boss.getByText('Submit the trip for final review').first().waitFor();
   const [t] = await withOrg(FIX.orgA, async (db) => (await db.query('select status, manual_vendor_cost_paise from trips where id=$1', [id])).rows);
   assert(t.status === 'trip_draft' && String(t.manual_vendor_cost_paise) === '4000000', `the manager's cost was not saved: ${JSON.stringify(t)}`);
 });
@@ -937,6 +1006,12 @@ journey('Access Control Levels: one grid, people across and permissions down, no
     await go(asha, '/admin/access-control');
     for (const name of ['Ines', 'Omar']) assert(await sw('See bank batches and Tally exports', name).getAttribute('aria-pressed') === String(want), `${name}'s saved switch is not there after reload`);
   };
+  await go(asha, '/admin/access-control');
+  await sw('Prepare and send client invoices', 'Omar').click();
+  assert(await sw('See client invoices', 'Omar').getAttribute('aria-pressed') === 'true', 'allowing invoicing did not tick the screen it needs');
+  await sw('See client invoices', 'Omar').click();
+  assert(await sw('Prepare and send client invoices', 'Omar').getAttribute('aria-pressed') === 'false', 'removing the screen left its actions ticked');
+  assert(/No unsaved changes/.test(await asha.locator('.acl-save').innerText()), 'on then off should leave nothing to save');
   try {
     await setBoth(true); assert(await sees(), 'the granted permission did not reach the person\u2019s menu');
   } finally {

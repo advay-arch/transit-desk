@@ -14,7 +14,7 @@ import { categoryOf, isNonCement } from '@/lib/business';
 export default async function NewTrip({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
   const { id } = await searchParams;
   const d = await runOrDenied(async (db, a) => {
-    if (!can(a, 'trip.create')) throw forbidden('Only an Operations Executive enters requisitions');
+    if (!can(a, 'trip.create')) throw forbidden('Finance does not raise requisitions');
     const clients = (await listRecords(db, a, 'client', { limit: 200 })).rows;
     const q = async (sql: string) => (await db.query(sql)).rows;
     const t = id ? (await getTrip(db, a, id)).trip : null;

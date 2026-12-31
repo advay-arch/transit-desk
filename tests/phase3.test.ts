@@ -283,15 +283,16 @@ describe('queues, bands, ageing and reporting', () => {
   it('queue rows, band cards and the list share one predicate: counts and pre-tax value reconcile; scope and money visibility hold', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await clearFixtureAdvances(db, a); const asOf = '2027-02-20';
-      const pod = await queueRows(db, a.hari, 'pod', asOf);
+      const pod = await queueRows(db, a.finch, 'pod', asOf);
       expect(pod.map((r) => r.ref).sort()).toEqual(['TD-000001', 'TD-000002', 'TD-000003']);
       expect(pod.find((r) => r.ref === 'TD-000001')).toMatchObject({ age: 19, basis: 'actual delivery date' });
       const s = summarize(pod, true);
       expect(s.reduce((n, b) => n + b.records, 0)).toBe(pod.length); expect(s.reduce((n, b) => n + BigInt(b.revenue!), 0n)).toBe(sum(pod)); expect(sum(pod)).toBe(2850000n);
       expect(s.find((b) => b.key === 'b1')!.records).toBe(3);
-      expect((await queueRows(db, a.hari, 'delivery', asOf))).toHaveLength(0);
+      expect((await queueRows(db, a.finch, 'delivery', asOf))).toHaveLength(0);
       expect(pod.find((r) => r.ref === 'TD-000001')!.overdue).toBe(true); // due 4 Feb, not accepted by 20 Feb
       expect((await queueRows(db, a.north, 'pod', asOf)).every((r) => r.revenue === null)).toBe(true); // Manager: counts without money
+      expect((await queueRows(db, a.hari, 'pod', asOf)).every((r) => r.revenue === null)).toBe(true); // Head: no money queues either
       expect((await queueRows(db, a.rohan, 'pod', asOf)).map((r) => r.ref)).toEqual(['TD-000003']); // Invoicing scoped to Client B
       expect(await queueRows(db, a.south, 'pod', asOf)).toHaveLength(0); // region South sees none of these North routes
       await expectAppError(queueRows(db, a.omar, 'pod', asOf), 'forbidden');
@@ -336,7 +337,7 @@ describe('queues, bands, ageing and reporting', () => {
   });
   it('Excel export matches the source rows, keeps identifiers as text and neutralises formulas', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); const rows = await queueRows(db, a.hari, 'pod', '2027-02-20');
+      const a = await actors(db); const rows = await queueRows(db, a.finch, 'pod', '2027-02-20');
       const buf = await buildWorkbook('POD pending', '2027-02-20', [{ name: 'POD pending', columns: [{ header: 'LR', key: 'ref', kind: 'id' }, { header: 'Hard-copy', key: 'sub', kind: 'id' }, { header: 'Age', key: 'age', kind: 'int' }, { header: 'Pre-GST revenue', key: 'revenue', kind: 'money' }, { header: 'Id', key: 'id', kind: 'id' }], rows: [...rows, { ...rows[0], ref: '=HYPERLINK("x")', id: 'x' }] as unknown as Record<string, unknown>[] }]);
       const wb = new ExcelJS.Workbook(); await wb.xlsx.load(buf as unknown as ArrayBuffer); const ws = wb.getWorksheet('POD pending')!;
       expect(ws.rowCount).toBe(rows.length + 2);

@@ -13,7 +13,7 @@ export const GMI_EDIT: [keyof GmiLine, string][] = [['goods', 'Goods'], ['party_
 /** An empty field on a General Mills invoice. `name` says where it is saved: company.*, client.* or line.<id>.*.
  * `optional` ones may simply not apply: left empty they print as a dash and do not hold up approval. */
 export interface Blank { name: string; label: string; date?: boolean; optional?: boolean }
-const OPTIONAL = new Set(['client.gstin', 'client.site_code', 'line.eway_bill', 'line.packages', 'line.party_invoice_no']);
+const OPTIONAL = new Set(['company.sac', 'client.gstin', 'client.site_code', 'line.eway_bill', 'line.packages', 'line.party_invoice_no']);
 const COMPANY_FIELDS = [['company_name', 'Company name'], ['address', 'Company address'], ['phone', 'Mobile'], ['email', 'E-mail'], ['gstin', 'Company GSTIN'], ['pan', 'PAN'], ['sac', 'SAC code'], ['bank_account_name', 'Bank account name'], ['bank_name', 'Bank'], ['bank_account_no', 'Bank account number'], ['bank_ifsc', 'IFSC'], ['bank_branch', 'Branch'], ['terms', 'Invoice terms']];
 const CLIENT_FIELDS = [['address', 'Client address'], ['gstin', 'Client GSTIN'], ['site_code', 'Site code']];
 export function gmiBlanks(company: object, client: object, lines: { id: string; lr_no: string; bill: object }[]): Blank[] {

@@ -65,7 +65,7 @@ export const CHARGES = [
 ];
 export const MANDATORY = [
   ['driver', 'Driver'], ['consignor_address', 'Consignor address'], ['consignor_gstin', 'Consignor GSTIN'],
-  ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], ['portal_lr_ref', 'Portal LR reference'],
+  ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], ['portal_lr_ref', 'Load number on the client\u2019s booking portal'],
   ['goods_invoice_number', 'Goods invoice number'], ['goods_invoice_date', 'Goods invoice date'], ['eway_bill', 'E-way bill number'],
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
@@ -94,7 +94,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'pod_days', label: 'POD turnaround (days)', type: 'int', help: 'Days after actual delivery to receive the POD. Blank means 7. The maximum is 7.' },
       { key: 'gst_pct', label: 'GST treatment (%)', type: 'pct', hidden: true, import: false, help: 'Blank = default 18%. Set only by Finance, on the client page.' },
       { key: 'default_advance_pct', label: 'Default advance (%)', type: 'pct' },
-      { key: 'bill_format', label: 'Bill format', type: 'enum', options: BILL_FORMATS, list: true, help: 'The layout this client is billed in. Empty means the standard invoice.' },
+      { key: 'bill_format', label: 'Bill format', type: 'enum', options: BILL_FORMATS, list: true, help: 'The layout this client is billed in. Empty means the General Mills layout.' },
       { key: 'vendor_code', label: 'Our transporter code at this client', type: 'text', maxLen: 30, help: 'Printed on the freight bill.' },
       { key: 'site_code', label: 'Site code', type: 'text', maxLen: 30, help: 'Printed on the General Mills invoice.' },
       { key: 'bill_prefix', label: 'Own bill-number prefix', type: 'text', pattern: /^[A-Za-z0-9 /-]+$/, patternMsg: 'Letters, digits, spaces, - or / only', help: 'JSW gives numbers like JSW/0001/26-27. Empty uses the company series.' },

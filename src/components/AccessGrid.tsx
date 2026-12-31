@@ -1,6 +1,6 @@
 'use client';
 import { useActionState, useEffect, useState } from 'react';
-import { TASKS, type Task } from '@/lib/access-matrix';
+import { TASKS, withViews, type Task } from '@/lib/access-matrix';
 import { CATALOGUE } from '@/lib/ability-catalogue';
 import type { Ability, Role } from '@/lib/access';
 import type { FormState } from '@/lib/server';
@@ -51,12 +51,13 @@ export function AccessGrid({ people, roles, action }: Props) {
     for (const p of targets) for (const k of keys) { const v = to(p, k); if (v === saved(p, k)) delete next[p.id + SEP + k]; else next[p.id + SEP + k] = v; }
     return next;
   });
-  const setRow = (task: Task, v: boolean) => put(shownPeople, task.keys, () => v);
+  const setRow = (task: Task, v: boolean) => put(shownPeople, withViews(task.keys, v), () => v);
   const state_ = (p: Person, task: Task) => { const n = task.keys.filter((k) => value(p, k)).length; return n === 0 ? 'none' : n === task.keys.length ? 'all' : 'part'; };
   /** Off → on → off. A cell that was saved partly on can also be put back that way. */
   const tick = (p: Person, task: Task) => {
     const now = state_(p, task); const wasPart = task.keys.some((k) => saved(p, k)) && !task.keys.every((k) => saved(p, k));
-    if (now === 'none' && wasPart) put([p], task.keys, saved); else put([p], task.keys, () => now !== 'all');
+    if (now === 'none' && wasPart) put([p], task.keys, saved);
+    else put([p], withViews(task.keys, now !== 'all'), () => now !== 'all'); // the boxes it depends on move with it, where you can see them
   };
   // a new Operations Manager must be told which trips they approve; nothing is assumed
   const needsScope = (id: string) => roleChanges[id] === 'operations_manager' && !scopes[id];

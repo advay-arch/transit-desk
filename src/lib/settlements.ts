@@ -3,7 +3,7 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import { createHash } from 'node:crypto';
 import type { Db } from './db';
-import { type Actor, requireAbility, isSelf, isLimited } from './access';
+import { type Actor, requireAbility, can, isSelf, isLimited } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { effectiveSettings } from './workflow';
@@ -82,7 +82,7 @@ async function collect(db: Db, vendorId: string, month: string, selfId: string |
 }
 
 async function onboardingOutstanding(db: Db, vendorId: string, exceptSettlement: string | null) {
-  const a = big((await db.query('select coalesce(sum(amount_paise),0)::text v from vendor_onboarding_advances where vendor_id=$1', [vendorId])).rows[0].v);
+  const a = big((await db.query('select coalesce(sum(amount_paise),0)::text v from vendor_onboarding_advances where vendor_id=$1 and status=\'approved\'', [vendorId])).rows[0].v);
   const r = big((await db.query(`select coalesce(sum(onboarding_recovery_paise),0)::text v from vendor_settlements where vendor_id=$1 and status in ('prepared','approved') and id is distinct from $2`, [vendorId, exceptSettlement])).rows[0].v);
   return { advanced: a, recovered: r, outstanding: a - r };
 }
@@ -245,7 +245,7 @@ export async function recordBasePayment(db: Db, actor: Actor, id: string, i: { u
 
 /** Finance records that the vendor invoice appears in GSTR-2B. This is a typed attestation; nothing is fetched from the GST portal. */
 export async function verifyVendorGst(db: Db, actor: Actor, id: string, i: { vendor_invoice_no?: string; vendor_invoice_date?: string; vendor_gstin?: string; gstr2b_period?: string; gst_amount?: string; note?: string }) {
-  requireAbility(actor, 'settlement.pay'); wholeOrg(actor);
+  requireAbility(actor, 'settlement.approve' /* releases the GST payment: an approval, not the payment */); wholeOrg(actor);
   const st = (await db.query('select * from vendor_settlements where id=$1 for update', [id])).rows[0];
   if (!st) throw notFound('Settlement not found'); if (st.status !== 'approved') throw conflict('Only an approved settlement has a GST portion to verify');
   if (big(st.gst_paise) === 0n) throw conflict('This settlement has no GST portion');
@@ -309,9 +309,19 @@ export async function recordOnboardingAdvance(db: Db, actor: Actor, vendorId: st
   requireAbility(actor, 'vendor.onboarding_advance');
   const a = rupeesToPaise(amount); if (a === null || a <= 0n) throw invalid({ amount: 'Enter rupees above zero' });
   if (!(await db.query('select 1 from vendors where id=$1', [vendorId])).rowCount) throw notFound('Vendor not found');
-  const r = (await db.query(`insert into vendor_onboarding_advances (org_id, vendor_id, amount_paise, reference, recorded_by) values ($1,$2,$3,$4,$5) returning *`, [actor.orgId, vendorId, a, reference.trim() || null, actor.employeeId])).rows[0];
+  const r = (await db.query(`insert into vendor_onboarding_advances (org_id, vendor_id, amount_paise, reference, recorded_by, status) values ($1,$2,$3,$4,$5,$6) returning *`, [actor.orgId, vendorId, a, reference.trim() || null, actor.employeeId, can(actor, 'vendor.onboarding_advance.approve') ? 'approved' : 'pending'])).rows[0];
   await audit(db, actor, { entityType: 'vendor', entityId: vendorId, action: 'onboarding_advance', detail: { amount: s(a) } });
   return r;
+}
+
+export async function decideOnboardingAdvance(db: Db, actor: Actor, id: string, decision: 'approve' | 'reject') {
+  requireAbility(actor, 'vendor.onboarding_advance.approve');
+  const r = (await db.query(`select * from vendor_onboarding_advances where id=$1 for update`, [id])).rows[0];
+  if (!r || r.status !== 'pending') throw conflict('This onboarding advance is not waiting for approval');
+  if (isSelf(actor, r.recorded_by)) throw forbidden('A different person must approve an advance you recorded');
+  const u = (await db.query('update vendor_onboarding_advances set status=$2, decided_by=$3 where id=$1 returning *', [id, decision === 'approve' ? 'approved' : 'rejected', actor.employeeId])).rows[0];
+  await audit(db, actor, { entityType: 'vendor', entityId: r.vendor_id, action: `onboarding_advance_${u.status}`, detail: { amount: String(r.amount_paise) } });
+  return u;
 }
 
 function status(st: Row, pays: Row[], ver: Row | null) {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ABILITIES, can, loadActor, type Actor } from '../src/lib/access';
 import type { Db } from '../src/lib/db';
 import { CATALOGUE } from '../src/lib/ability-catalogue';
-import { TASKS } from '../src/lib/access-matrix';
+import { TASKS, withViews } from '../src/lib/access-matrix';
 import { accessSnapshot, saveAccessChanges } from '../src/lib/access-admin';
 import { createRecord, deleteRecord, updateRecord } from '../src/lib/masters/service';
 import { FIX, as, expectAppError } from './helpers';
@@ -23,8 +23,39 @@ describe('access control levels', () => {
   it('never groups permissions that job types get differently, so ticking one box does not quietly widen access', () => {
     const roles = (k: string) => [...ABILITIES[k as keyof typeof ABILITIES]].filter((r) => r !== 'administrator').sort().join();
     const mixed = TASKS.flatMap((g) => g.tasks).filter((t) => new Set(t.keys.map(roles)).size > 1).map((t) => t.label);
-    expect(mixed).toEqual(['Raise requisitions']); // agreed with the owner: Invoicing shows it as partly allowed (files only)
+    expect(mixed).toEqual([]);
   });
+
+  // Flip each box exactly as the screen does (only the changed switches are sent), save, and read the grid again.
+  it('every box stays the way it was saved, for every person and task', () => admin(async ({ db, admin: a, save }) => {
+    const bad: string[] = [];
+    for (const person of (await accessSnapshot(db, a)).people) {
+      for (const task of TASKS.flatMap((g) => g.tasks)) {
+        const now = (await accessSnapshot(db, a)).people.find((p) => p.id === person.id)!;
+        const to = !task.keys.every((k) => now.on.includes(k));
+        const moved = withViews(task.keys, to); // what the screen ticks for this click
+        const sent = moved.filter((k) => now.on.includes(k) !== to);
+        await db.query('savepoint box');
+        await save({ people: [{ id: person.id, set: Object.fromEntries(sent.map((k) => [k, to])) }] });
+        const after = (await accessSnapshot(db, a)).people.find((p) => p.id === person.id)!;
+        const wrong = moved.filter((k) => after.on.includes(k) !== to);
+        if (wrong.length) bad.push(`${person.name}: "${task.label}" turned ${to ? 'on' : 'off'} came back ${to ? 'off' : 'on'} (${wrong.join()})`);
+        const spill = [...after.on.filter((k) => !now.on.includes(k)), ...now.on.filter((k) => !after.on.includes(k))].filter((k) => !moved.includes(k));
+        if (spill.length) bad.push(`${person.name}: "${task.label}" also changed ${spill.join()}`);
+        await db.query('rollback to savepoint box');
+      }
+    }
+    expect(bad).toEqual([]);
+  }), 120_000);
+
+  it('a screen switched off stays off, and its actions go with it', () => admin(async ({ who, save }) => {
+    const set = (keys: string[], to: boolean) => save({ people: [{ id: FIX.emp.omar, set: Object.fromEntries(withViews(keys as any, to).map((k) => [k, to])) }] });
+    await set(['invoice.create', 'invoice.submit'], true);
+    expect(can(await who(FIX.emp.omar), 'invoice.view')).toBe(true);
+    await set(['invoice.view'], false);
+    const a = await who(FIX.emp.omar);
+    expect([can(a, 'invoice.view'), can(a, 'invoice.create')]).toEqual([false, false]);
+  }));
 
   it('a job type change with every switch sent leaves the person exactly as shown', () => admin(async ({ who, save }) => {
     const all = Object.keys(CATALOGUE); const keep = ['report.counts', 'trip.create'];

@@ -52,7 +52,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
         gst: entity === 'vendor' ? await gstHistory(db, actor, id) : [],
         discounts: entity === 'petrol_pump' ? await listPumpDiscounts(db, id) : [],
         canGst: can(actor, 'client.gst.set'), defaultGst: entity === 'client' ? (await effectiveSettings(db)).pod_invoicing.default_client_gst_pct : null, defaultPod: entity === 'route' ? (await effectiveSettings(db)).pod_invoicing.default_pod_days : null,
-        clientRates: entity === 'client' ? await (async () => {
+        clientRates: entity === 'client' && (can(actor, 'rate.write') || can(actor, 'rate.approve') || can(actor, 'trip.financials.view')) ? await (async () => {
           const rates = await ratesForClient(db, actor, id, true);
           const ids = [...new Set(rates.flatMap((r: any) => [r.origin_place_id, r.destination_place_id]).filter(Boolean))];
           const places = Object.fromEntries((await db.query('select id, name from places where id = any($1::uuid[])', [ids])).rows.map((x: any) => [x.id, x.name]));

@@ -330,9 +330,14 @@ function redact(ch: Record<string, { from: unknown; to: unknown }>) {
   return out;
 }
 
+/** Rates carry client revenue and vendor cost: not for people who have no business with money. */
+function requireRates(actor: Actor) {
+  if (!can(actor, 'rate.write') && !can(actor, 'rate.approve') && !can(actor, 'trip.financials.view')) throw forbidden('Your role does not see client rates');
+}
 export async function getRecord(db: Db, actor: Actor, entity: string, id: string): Promise<Row> {
   const def = masterDef(entity);
   requireAbility(actor, 'master.read');
+  if (entity === 'rate_line') requireRates(actor);
   const row = await loadRow(db, def, id);
   if (!row) throw notFound();
   if (def.clientScoped === 'self' && !clientInScope(actor, row.id)) throw notFound(); // out-of-scope looks absent
@@ -352,6 +357,7 @@ export interface ListOpts { byName?: boolean; filter?: string; q?: string; statu
 export async function listRecords(db: Db, actor: Actor, entity: string, o: ListOpts = {}): Promise<{ rows: Row[]; total: number }> {
   const def = masterDef(entity);
   requireAbility(actor, 'master.read');
+  if (entity === 'rate_line') requireRates(actor);
   const where: string[] = []; const p: any[] = [];
   if (o.status !== 'all') { p.push(o.status ?? 'active'); where.push(`status = $${p.length}`); }
   const nameCol = def.fields.find((f) => f.key === def.nameField)?.type === 'ref' ? undefined : def.nameField;

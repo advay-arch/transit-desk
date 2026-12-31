@@ -103,9 +103,8 @@ describe('reporting-manager route, creation rights and the pump-rate gate', () =
       expect((await escalateReview(db, a.hari, t.id, 'Head unavailable')).review_level).toBe('administrator');
       await expectAppError(reviewRequisition(db, a.hari, t.id, 'approve'), 'forbidden');
       expect((await reviewRequisition(db, a.asha, t.id, 'approve')).status).toBe('trip_draft');
-      // a Head's own trip starts at the Administrator; an Admin's trip starts at the Operations Head
-      const h = await saveRequisition(db, a.hari, BASE()); expect((await submitRequisition(db, a.hari, h.id)).review_level).toBe('administrator');
-      const d = await saveRequisition(db, a.asha, BASE()); expect((await submitRequisition(db, a.asha, d.id)).review_level).toBe('operations_head');
+      // every requisition goes to the Operations Manager first, whoever raised it
+      for (const who of [a.hari, a.asha, a.north]) { const h = await saveRequisition(db, who, BASE()); expect((await submitRequisition(db, who, h.id)).review_level).toBe('manager'); }
     });
   });
   it('no trip is created until every active pump location has an approved rate for today; the Executive enters it, Finance (not the submitter) approves', async () => {
@@ -129,7 +128,7 @@ describe('Access Levels: viewing, exporting, margin, vendor payments and data sc
       const a = await actors(db);
       const { can } = await import('../src/lib/access');
       // view (report.money) vs export (report.export): the Operations Head views but cannot export
-      expect([can(a.hari, 'report.money'), can(a.hari, 'report.export')]).toEqual([true, false]);
+      expect([can(a.hari, 'report.money'), can(a.hari, 'report.export')]).toEqual([false, false]); // Operations gets no Finance screens
       expect([can(a.ines, 'report.money'), can(a.ines, 'report.export'), can(a.ines, 'report.vendor_payments'), can(a.ines, 'report.margin')]).toEqual([true, true, false, false]);
       expect([can(a.finch, 'report.vendor_payments'), can(a.finch, 'report.margin'), can(a.asha, 'report.margin')]).toEqual([true, true, true]);
       expect([can(a.north, 'report.money'), can(a.north, 'report.export'), can(a.omar, 'report.money')]).toEqual([false, false, false]);

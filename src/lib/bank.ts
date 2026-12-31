@@ -188,6 +188,7 @@ export async function cancelBankBatch(db: Db, actor: Actor, id: string, reason: 
   if (!reason.trim()) throw invalid({ reason: 'Give the reason' });
   const b = (await db.query('select * from bank_batches where id=$1 for update', [id])).rows[0]; if (!b) throw notFound('Batch not found');
   if (b.status === 'cancelled') throw conflict('This batch is already cancelled');
+  if (b.status !== 'prepared') requireAbility(actor, 'bank.approve'); // undoing an approved file is the approver's call
   if ((await reconcileBatch(db, actor, id)).rows.some((r) => r.state !== 'awaiting_payment')) throw conflict('A payment is already recorded against a line of this batch; it cannot be cancelled');
   await db.query(`update bank_batches set status='cancelled', cancelled_by=$2, cancelled_at=now(), cancel_reason=$3 where id=$1`, [id, actor.employeeId, reason.trim()]);
   await db.query('update bank_batch_lines set active=false where batch_id=$1', [id]);

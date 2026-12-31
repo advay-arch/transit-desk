@@ -1,6 +1,7 @@
 import { notify, RECIPIENT_ROLES } from './notify';
 import type { Db } from './db';
 import { type Actor, can, loadActor, clientInScope, managerInScope, requireAbility, ROLE_LABEL, isSelf, notOwner, isLimited, isAdmin } from './access';
+import { tripScope } from './scope';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from './errors';
 import { audit } from './audit';
 import { consumeEditAuthorisation } from './work';
@@ -107,7 +108,7 @@ async function ev(db: Db, actor: Actor, tripId: string, kind: string, from: stri
 
 export function tripVisible(actor: Actor, t: Row, route?: Row | null): boolean {
   if (actor.status !== 'active' || !clientInScope(actor, t.client_id)) return false;
-  if (actor.role === 'operations_manager') return managerInScope(actor, { clientId: t.client_id, region: route?.approval_region, location: route?.approval_location });
+  if (actor.role === 'operations_manager') return t.review_manager_id === actor.employeeId || managerInScope(actor, { clientId: t.client_id, region: route?.approval_region, location: route?.approval_location });
   return true;
 }
 async function load(db: Db, actor: Actor, id: string, lock = false): Promise<Row> {
@@ -234,24 +235,27 @@ export async function submitRequisition(db: Db, actor: Actor, id: string, now = 
   return transition(db, actor, t, 'requisition_submitted', 'requisition_submitted', { requisition_submitted_by: actor.employeeId, ...route }, null, route);
 }
 
-/** Q1: the requisition goes to the creator's reporting manager (the creator picks when there are several). With none it starts at the Operations Head; a Head's own trip starts at the Administrator. */
+/** Owner decision: every requisition goes to the Operations Manager first (the creator's reporting manager, else any manager in scope), whoever raised it. */
 export async function managersOf(db: Db, employeeId: string): Promise<{ id: string; name: string }[]> {
-  return (await db.query(`select e.id, e.full_name name from reporting_managers r join employees e on e.id=r.manager_id where r.employee_id=$1 order by e.full_name`, [employeeId])).rows;
+  const all = (await db.query(`select e.id, e.full_name name from reporting_managers r join employees e on e.id=r.manager_id where r.employee_id=$1 order by e.full_name`, [employeeId])).rows as { id: string; name: string }[];
+  const able: typeof all = [];
+  for (const m of all) { const a = await loadActor(db, m.id).catch(() => null); if (a && can(a, 'trip.review')) able.push(m); } // never route to someone who cannot decide
+  return able;
 }
 async function reviewRoute(db: Db, actor: Actor, managerId?: string | null): Promise<{ review_manager_id: string | null; review_level: string }> {
   const ms = await managersOf(db, actor.employeeId);
-  if (!ms.length) return { review_manager_id: null, review_level: actor.role === 'operations_head' ? 'administrator' : 'operations_head' };
+  if (!ms.length) return { review_manager_id: null, review_level: 'manager' };
   if (ms.length === 1 && !managerId) return { review_manager_id: ms[0].id, review_level: 'manager' };
   if (!managerId) throw invalid({ manager_id: 'Choose which reporting manager should review this' });
   if (!ms.some((m) => m.id === managerId)) throw invalid({ manager_id: 'Choose one of your reporting managers' });
   return { review_manager_id: managerId, review_level: 'manager' };
 }
-/** The reviewer must be the chosen manager at the manager level, the Operations Head at the head level (or any level below it), and the Administrator at every level. */
+/** Two approvals: the Operations Manager on the requisition, then the Operations Head on the trip (or whatever level a review was escalated to). The Administrator can give either. */
 function assignedReviewer(actor: Actor, t: Row) {
   if (actor.role === 'administrator') return;
-  if (actor.role === 'operations_head' && t.review_level !== 'administrator') return;
-  if (can(actor, 'trip.review') && t.review_level === 'manager' && t.review_manager_id === actor.employeeId) return;
-  throw forbidden(`This trip is routed to ${t.review_level === 'manager' ? 'its reporting manager' : t.review_level === 'operations_head' ? 'the Operations Head' : 'the Administrator'}, not to your role`);
+  if (actor.role === 'operations_head' && t.review_level === 'operations_head') return;
+  if (can(actor, 'trip.review') && t.review_level === 'manager' && (t.review_manager_id === actor.employeeId || (!t.review_manager_id && actor.role === 'operations_manager'))) return;
+  throw forbidden(`This trip is waiting for ${t.review_level === 'manager' ? (t.review_manager_id ? 'its reporting manager' : 'an Operations Manager') : t.review_level === 'operations_head' ? 'the Operations Head' : 'the Administrator'}, not for your role`);
 }
 /** Why this person cannot decide the trip at its current step, in words for the screen. Null when they can (the Administrator always can). Same guards as the actions. */
 export function decisionBlock(actor: Actor, t: Row): string | null {
@@ -344,7 +348,7 @@ export async function reviewRequisition(db: Db, actor: Actor, id: string, decisi
       row = await apply(db, row.id, { cap_exception_by: actor.employeeId, cap_exception_at: now, cap_exception_reason: reason?.trim() || 'Negative margin approved with the requisition' });
       await ev(db, actor, row.id, 'cap_exception_approved', row.status, row.status, 'Negative margin');
       // the Administrator has decided the money; the trip goes back to its usual reviewer for the LR
-      back.review_level = row.review_manager_id ? 'manager' : 'operations_head';
+      back.review_level = 'manager'; // the named manager, or any manager in scope
     }
   }
   return transition(db, actor, row, 'trip_draft', 'requisition_approved', { requisition_reviewed_by: actor.employeeId, ...back });
@@ -354,7 +358,8 @@ export async function submitTrip(db: Db, actor: Actor, id: string, now = new Dat
   const t = await load(db, actor, id, true);
   if (t.status !== 'trip_draft') throw conflict('This trip is not at the trip-draft stage');
   await validateForSubmit(db, actor, t, now);
-  return transition(db, actor, t, 'trip_submitted', 'trip_submitted', { trip_submitted_by: actor.employeeId });
+  const route = { review_level: 'operations_head', review_manager_id: null }; // second approval is the Operations Head's
+  return transition(db, actor, t, 'trip_submitted', 'trip_submitted', { trip_submitted_by: actor.employeeId, ...route }, null, route);
 }
 
 export async function nextSeq(db: Db, orgId: string, scope: string, start: number): Promise<number> {
@@ -426,7 +431,8 @@ export async function confirmZeroAdvance(db: Db, actor: Actor, id: string, reaso
 /** A returned advance reopens Trip Approval on the same record: the LR, quote and history are kept, nothing is paid or issued twice, and no delivery, POD or invoice can proceed until the trip is re-confirmed. */
 export async function reopenTripApproval(db: Db, actor: Actor, t: Row, reason?: string | null): Promise<Row> {
   if (t.status !== 'issued') return t;
-  return transition(db, actor, t, 'trip_submitted', 'advance_returned_reopened', {}, reason ?? null);
+  const route = { review_level: 'operations_head', review_manager_id: null }; // re-confirming the trip is the Head's approval
+  return transition(db, actor, t, 'trip_submitted', 'advance_returned_reopened', route, reason ?? null);
 }
 
 /** Missing trip: reason -> Operations Head -> Finance final. No regular reviewer is involved and no step can be skipped. */
@@ -465,7 +471,7 @@ export async function reviewMissingTrip(db: Db, actor: Actor, id: string, decisi
 const SORTS: Record<string, string> = { newest: 't.created_at desc', trip_date: 't.trip_date desc, t.created_at desc', status: 't.status, t.trip_date desc', client: 'c.name, t.trip_date desc', lr: 't.lr_no desc nulls last' };
 export interface TripFilter { q?: string; status?: string; clientId?: string; stage?: string; sort?: string; page?: number; limit?: number; mine?: boolean; forMe?: boolean; vendorId?: string; from?: string; to?: string; window?: HistoryWindow }
 const STAGES: Record<string, string[]> = {
-  requisition: ['draft', 'requisition_submitted', 'requisition_returned'], trip: ['trip_draft', 'trip_submitted'],
+  requisition: ['draft', 'requisition_submitted', 'requisition_returned'], requisition_open: ['draft', 'requisition_returned'], trip: ['trip_draft', 'trip_submitted'],
   missing: ['missing_head_review', 'missing_finance_review'], issued: ['issued'],
   todo: ['draft', 'requisition_returned'], requisition_review: ['requisition_submitted'], trip_draft: ['trip_draft'], final_review: ['trip_submitted'],
 };
@@ -473,15 +479,7 @@ export async function listTrips(db: Db, actor: Actor, f: TripFilter = {}) {
   requireAbility(actor, 'master.read');
   const w: string[] = []; const p: any[] = [];
   const add = (sql: string, v: any) => { p.push(v); w.push(sql.replace('?', `$${p.length}`)); };
-  if (actor.assignedClientIds.length) add('t.client_id = any(?)', actor.assignedClientIds);
-  if (actor.role === 'operations_manager') {
-    const t = actor.managerScopeType, val = actor.managerScopeValue;
-    if (t === 'all') { /* all within client scope */ }
-    else if (t === 'client' && val) add('t.client_id = ?', val);
-    else if (t === 'region' && val) add('lower(r.approval_region) = lower(?)', val);
-    else if (t === 'location' && val) add('lower(r.approval_location) = lower(?)', val);
-    else w.push('false');
-  }
+  w.push(...tripScope(actor, p));
   if (f.q?.trim()) { p.push(`%${f.q.trim().toLowerCase()}%`); w.push(`(lower(t.hard_lr_ref) like $${p.length} or lower(coalesce(t.lr_no,'')) like $${p.length} or lower(coalesce(t.trip_no,'')) like $${p.length} or lower(c.name) like $${p.length} or lower(v.number) like $${p.length} or lower(r.name) like $${p.length} or lower(t.consignee) like $${p.length})`); }
   if (f.status) add('t.status = ?', f.status);
   if (f.stage && STAGES[f.stage]) add('t.status = any(?)', STAGES[f.stage]);
@@ -490,8 +488,9 @@ export async function listTrips(db: Db, actor: Actor, f: TripFilter = {}) {
   if (f.forMe && !isAdmin(actor)) { // only what decisionBlock would let this person decide
     p.push(actor.employeeId); const me = `$${p.length}`;
     w.push(`not coalesce(${me}::uuid in (t.created_by, t.requisition_submitted_by, t.trip_submitted_by), false)`);
-    if (actor.role === 'operations_head') w.push(`(t.status not in ('requisition_submitted','trip_submitted') or t.review_level is distinct from 'administrator')`);
-    else w.push(`(t.status not in ('requisition_submitted','trip_submitted') or (t.review_level = 'manager' and t.review_manager_id = ${me}))`);
+    const level = actor.role === 'operations_head' ? `t.review_level = 'operations_head' or (t.review_level = 'manager' and t.review_manager_id = ${me})`
+      : `t.review_level = 'manager' and (t.review_manager_id = ${me}${actor.role === 'operations_manager' ? ' or t.review_manager_id is null' : ''})`;
+    w.push(`(t.status not in ('requisition_submitted','trip_submitted') or ${level})`);
     w.push(`(t.status <> 'missing_finance_review' or t.requisition_reviewed_by is distinct from ${me})`);
   }
   if (f.vendorId) add('t.billing_vendor_id = ?', f.vendorId);
@@ -530,7 +529,7 @@ export async function tripBlockers(db: Db, actor: Actor, id: string, at = new Da
   const quote: Quote | null = t.quote ?? (live ? await buildQuote(db, actor, t, { at }) : null);
   return { fields, quote };
 }
-export async function closeTrip(db: Db, actor: Actor, id: string): Promise<Row> { requireAbility(actor, 'settlement.pay'); const t = await load(db, actor, id, true); if (t.status !== 'issued') throw conflict('Only issued trips can be closed'); const p = (await postIssueProgress(db, actor, [id])).get(id); if (!p || p.delivery === 'failed' || p.deliveryException || p.pod !== 'accepted' || (p.advance && p.advance !== 'paid') || p.invoice !== 'approved' || !p.vendorPaid) throw conflict('Complete advance, POD, invoice and vendor settlement before closing'); if (p.closed) return t; await ev(db, actor, id, 'closed', t.status, t.status, null); await audit(db, actor, { entityType: 'trip', entityId: id, action: 'close' }); return t; }
+export async function closeTrip(db: Db, actor: Actor, id: string): Promise<Row> { requireAbility(actor, 'settlement.approve'); const t = await load(db, actor, id, true); if (t.status !== 'issued') throw conflict('Only issued trips can be closed'); const p = (await postIssueProgress(db, actor, [id])).get(id); if (!p || p.delivery === 'failed' || p.deliveryException || p.pod !== 'accepted' || (p.advance && p.advance !== 'paid') || p.invoice !== 'approved' || !p.vendorPaid) throw conflict('Complete advance, POD, invoice and vendor settlement before closing'); if (p.closed) return t; await ev(db, actor, id, 'closed', t.status, t.status, null); await audit(db, actor, { entityType: 'trip', entityId: id, action: 'close' }); return t; }
 export async function cancelDraft(db: Db, actor: Actor, id: string): Promise<Row> {
   requireAbility(actor, 'trip.create');
   const t = await load(db, actor, id, true);
@@ -582,4 +581,14 @@ export async function correctTrip(db: Db, actor: Actor, id: string, raw: { drive
   }
   await ev(db, actor, id, 'edited', t.status, t.status, null, changes);
   await audit(db, actor, { entityType: 'trip', entityId: id, action: 'correct', scope: { clientId: t.client_id }, detail: { changes } });
+}
+
+/** Price, bank references and the vendor's F&F balance for one trip: what managers and the Head may read without the Finance screens. Call after getTrip (scope). */
+export async function tripPayments(db: Db, actor: Actor, t: Row) {
+  if (!can(actor, 'trip.payments.view')) return null;
+  const utrs = (await db.query(`select p.utr, p.paid_on::text on_date, p.status, 'Advance' as what from advance_batch_rows br join advances a on a.id = br.advance_id join advance_payments p on p.batch_id = br.batch_id and p.vendor_id = br.vendor_id where a.trip_id = $1 and p.utr is not null
+    union all select sp.utr, sp.paid_on::text, 'recorded', 'F&F' from settlement_lrs sl join settlement_payments sp on sp.settlement_id = sl.settlement_id where sl.trip_id = $1 and sl.active order by 2`, [t.id])).rows as { utr: string; on_date: string; status: string; what: string }[];
+  const f = (await db.query(`select s.id, s.settlement_no, s.status, (sl.vendor_cost_paise + sl.extras_paise - sl.recoveries_paise - sl.advance_bank_paise - sl.advance_diesel_paise - sl.extras_paid_paise)::text balance,
+      exists (select 1 from settlement_payments p where p.settlement_id = s.id and p.leg = 'base') paid from settlement_lrs sl join vendor_settlements s on s.id = sl.settlement_id where sl.trip_id = $1 and sl.active`, [t.id])).rows[0] ?? null;
+  return { price: (t.quote?.components?.revenue ?? null) as string | null, utrs, fnf: f as { id: string; settlement_no: string | null; status: string; balance: string; paid: boolean } | null };
 }

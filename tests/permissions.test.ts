@@ -14,9 +14,9 @@ const WHO: Record<string, string> = {
 
 // Expected matrix straight from PHASE_01_PERMISSIONS_BASELINE.md. Anything not listed is denied.
 const EXPECT: Partial<Record<Ability, Role[]>> = {
-  'bank.view': ['finance_head', 'administrator'], 'bank.prepare': ['finance_head'], 'bank.approve': ['finance_head'], 'bank.download': ['finance_head'], 'tally.view': ['finance_head', 'administrator'], 'tally.export': ['finance_head'], 'overdue.vendor': ['finance_head', 'administrator'], 'overdue.acknowledge': ['finance_head', 'administrator'], 'resolution.propose': ['finance_head'], 'resolution.approve': ['administrator'], 'archive.prepare': ['finance_head', 'administrator'], 'archive.verify': ['finance_head'], 'archive.approve_removal': ['administrator'],
-  'settlement.view': ['invoicing', 'finance_head', 'administrator'], 'settlement.prepare': ['invoicing'], 'settlement.approve': ['finance_head'], 'settlement.pay': ['finance_head'],
-  'settlement.hold': ['finance_head'], 'settlement.month_close': ['finance_head'], 'vendor.onboarding_advance': ['finance_head'],
+  'bank.view': ['finance_head', 'administrator'], 'bank.prepare': ['finance_head'], 'bank.approve': ['finance_head'], 'bank.download': ['finance_head'], 'tally.view': ['finance_head', 'administrator'], 'tally.approve': ['finance_head', 'administrator'], 'tally.export': ['finance_head'], 'overdue.vendor': ['finance_head', 'administrator'], 'overdue.acknowledge': ['finance_head', 'administrator'], 'resolution.propose': ['finance_head'], 'resolution.approve': ['administrator'], 'archive.prepare': ['finance_head', 'administrator'], 'archive.verify': ['finance_head'], 'archive.approve_removal': ['administrator'],
+  'settlement.view': ['invoicing', 'finance_head', 'administrator'], 'settlement.prepare': ['invoicing', 'finance_head'], 'settlement.approve': ['finance_head'], 'settlement.pay': ['finance_head'],
+  'settlement.hold': ['finance_head'], 'settlement.month_close': ['finance_head'], 'vendor.onboarding_advance': ['finance_head'], 'vendor.onboarding_advance.approve': ['finance_head', 'administrator'],
   'client.write': ['invoicing'], 'vendor.write': ['invoicing'], 'rate.write': ['invoicing'],
   'client.add': ['invoicing'], 'vendor.add': ['invoicing'], 'rate.add': ['invoicing'], 'place.add': ['operations_head'], 'driver.add': ['operations_head'], 'vehicle.add': ['operations_head'], 'petrol_pump.add': ['finance_head'],
   'client.delete': [], 'vendor.delete': [], 'rate.delete': [], 'place.delete': [], 'driver.delete': [], 'vehicle.delete': [], 'petrol_pump.delete': [],
@@ -26,19 +26,19 @@ const EXPECT: Partial<Record<Ability, Role[]>> = {
   'vendor.bank.write': ['finance_head'], 'employee.manage': ['administrator'], 'workflow.write': ['administrator'],
   'work.assign': ['operations_head', 'administrator'], 'diesel.submit': ['operations_executive', 'operations_manager', 'operations_head'], 'diesel.review': ['finance_head', 'administrator'],
   // Phase 2 (baseline "Rules used by later phases")
-  'trip.create': ['operations_executive', 'operations_head', 'administrator'], 'trip.submit': ['operations_executive', 'operations_head', 'administrator'], 'trip.review': ['operations_manager', 'operations_head', 'administrator'],
+  'trip.payments.view': ['operations_manager', 'operations_head', 'finance_head', 'invoicing', 'administrator'], 'trip.create': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'trip.submit': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'trip.review': ['operations_manager', 'operations_head', 'administrator'],
   'trip.missing.head': ['operations_head'], 'trip.missing.final': ['finance_head'], 'trip.financials.view': ['finance_head', 'administrator', 'invoicing', 'operations_head'],
-  'trip.evidence': ['operations_executive', 'operations_head', 'administrator', 'invoicing'], 'advance.request': ['operations_executive', 'operations_head'],
+  'trip.evidence': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'advance.request': ['operations_executive', 'operations_head'],
   'advance.view': ['finance_head', 'administrator', 'operations_manager', 'operations_head'], 'advance.finance': ['finance_head'], 'advance.manager': ['operations_manager'],
   'advance.admin': ['administrator'], 'advance.prepare': ['finance_head'], 'advance.verify': ['finance_head'], 'advance.utr': ['finance_head'],
   // Phase 3 (D-P3-01: inside the existing scoped ceiling until the owner grants more)
   'delivery.record': ['invoicing', 'administrator'], 'pod.record': ['invoicing', 'administrator'], 'pod.review': ['invoicing', 'administrator'],
   'correction.request': ['invoicing', 'administrator'], 'correction.decide': ['finance_head', 'administrator'],
   'adjustment.propose': ['invoicing', 'administrator'], 'adjustment.review': ['finance_head'], 'adjustment.admin': ['administrator'], 'adjustment.pay': ['finance_head'], 'client.gst.set': ['finance_head', 'administrator'], 'report.margin': ['finance_head', 'administrator'], 'report.export': ['finance_head', 'administrator', 'invoicing'], 'report.vendor_payments': ['finance_head', 'administrator'], 'advance.payee': ['finance_head'], 'fixed.amount': ['finance_head'], 'trip.cap.exception': ['administrator'], 'fy.close': ['finance_head'],
-  'invoice.view': ['invoicing', 'finance_head', 'administrator', 'operations_head'], 'invoice.create': ['invoicing'], 'invoice.approve': ['finance_head', 'administrator'], 'invoice.submit': ['invoicing'], 'invoice.duedate': ['finance_head', 'administrator'],
+  'invoice.view': ['invoicing', 'finance_head', 'administrator'], 'invoice.create': ['invoicing'], 'invoice.approve': ['finance_head', 'administrator'], 'invoice.submit': ['invoicing'], 'invoice.duedate': ['finance_head', 'administrator'],
   'receipt.record': ['finance_head'], 'receipt.reverse.request': ['finance_head'], 'receipt.reverse.approve': ['administrator'],
   'note.propose': ['invoicing'], 'note.review': ['finance_head', 'administrator'], 'followup.write': ['invoicing', 'finance_head'],
-  'report.counts': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'operations_manager'], 'report.money': ['finance_head', 'administrator', 'invoicing', 'operations_head'],
+  'report.counts': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'operations_manager'], 'report.money': ['finance_head', 'administrator', 'invoicing'],
   'reading.record': ['operations_executive', 'operations_head'], 'reading.view': ['operations_executive', 'operations_manager', 'operations_head', 'administrator', 'finance_head'],
 };
 

@@ -7,7 +7,7 @@ import { istDate } from '@/lib/time';
 import { PageHead } from '@/components/ui';
 import { Icon } from '@/components/Icons';
 import { TimeBoard } from '@/components/TimeBoard';
-import { can } from '@/lib/access';
+import { can, isAdmin, type Ability } from '@/lib/access';
 import { listTrips } from '@/lib/trips';
 import { listAdvances } from '@/lib/advances';
 import { queueRows, type QueueKey } from '@/lib/reports';
@@ -23,19 +23,23 @@ export default async function TimeDashboard({ searchParams }: { searchParams: Pr
   const sp = await searchParams; const today = istDate(new Date());
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? '') ? sp.month! : today.slice(0, 7);
   const view = sp.view === 'grid' || sp.view === 'agenda' ? sp.view : 'auto';
-  const d = await runOrDenied(async (db, a) => ({ ...(await calendarMonth(db, a, month, today)), near: await calendarEvents(db, a, addDays(today, -90), addDays(today, 7), today),
+  const d = await runOrDenied(async (db, a) => ({ hide: [...(can(a, 'report.money') ? [] : ['client_due']), ...(can(a, 'settlement.view') ? [] : ['vendor_due'])], ...(await calendarMonth(db, a, month, today)), near: await calendarEvents(db, a, addDays(today, -90), addDays(today, 7), today),
     // The same scoped counts as the lists they open, in the order the work moves.
     archive: await archivePrompt(db, a, today),
     alerts: await (async () => (await overdueAlerts(db, a, today)))(),
     flow: await (async () => {
-      const f: { label: string; href: string; n: number | null }[] = []; const trips = async (label: string, status: string) => f.push({ label, href: `/trips?status=${status}`, n: (await listTrips(db, a, { status, limit: 1 })).total });
+      // Each role sees only the steps it can act on, counting only what is waiting for this person.
+      const f: { label: string; href: string; n: number | null }[] = []; const may = (...x: Ability[]) => x.some((k) => can(a, k));
+      const trips = async (label: string, qs: string, filter: Parameters<typeof listTrips>[2]) => f.push({ label, href: `/trips?${qs}`, n: (await listTrips(db, a, { ...filter, limit: 1 })).total });
       const q = async (k: QueueKey, label: string) => f.push({ label, href: `/billing?view=${k}`, n: (await queueRows(db, a, k, today)).length });
-      await trips('Requisitions to review', 'requisition_submitted'); await trips('Trips to approve and issue LR', 'trip_submitted');
-      if (can(a, 'advance.view')) { let n = 0, first = ''; for (const s of ['finance_review', 'pending_manager', 'pending_admin', 'pending_finance']) { const k = (await listAdvances(db, a, { status: s })).length; n += k; if (k && !first) first = s; } f.push({ label: 'Advances to decide', href: first ? `/advances?status=${first}` : '/advances', n }); }
-      if (can(a, 'report.counts')) { await q('pod', 'Waiting for POD'); await q('ready', 'Ready to invoice'); await q('blocked', 'Blocked from invoicing'); await q('approval', 'Invoices to approve'); }
-      if (can(a, 'settlement.view')) f.push({ label: 'Vendor F&F to approve or pay', href: '/settlements', n: (await listSettlements(db, a)).filter((r) => r.status === 'prepared' || (r.status === 'approved' && r.payment_status !== 'paid')).length });
-      if (can(a, 'bank.view')) f.push({ label: 'Bank batches to finish', href: '/bank', n: (await listBankBatches(db, a)).filter((b: { status: string }) => b.status === 'prepared' || b.status === 'approved').length });
-      const al = await overdueAlerts(db, a, today);  if (al.sections.receipts) f.push({ label: 'Overdue receipts', href: '/overdue', n: al.receipts.length });
+      if (may('trip.create') && !isAdmin(a)) { await trips('Your requisitions to finish', 'stage=requisition_open&mine=1', { stage: 'requisition_open', mine: true }); await trips('Your trips to submit', 'status=trip_draft&mine=1', { status: 'trip_draft', mine: true }); }
+      if (may('trip.review')) { await trips('Requisitions to review', 'status=requisition_submitted&forme=1', { status: 'requisition_submitted', forMe: true }); if (a.role !== 'operations_manager') await trips('Trips to approve and issue LR', 'status=trip_submitted&forme=1', { status: 'trip_submitted', forMe: true }); } // the second approval is the Head's
+      const steps = ([['advance.finance', ['finance_review', 'pending_finance']], ['advance.manager', ['pending_manager']], ['advance.admin', ['pending_admin']]] as [Ability, string[]][]).filter(([k]) => can(a, k)).flatMap(([, s]) => s);
+      if (steps.length) { let n = 0, first = ''; for (const s of steps) { const k = (await listAdvances(db, a, { status: s })).length; n += k; if (k && !first) first = s; } f.push({ label: 'Advances to decide', href: `/advances?status=${first || steps[0]}`, n }); }
+      if (can(a, 'report.counts')) { if (may('pod.record', 'pod.review')) await q('pod', 'Waiting for POD'); if (may('invoice.create')) { await q('ready', 'Ready to invoice'); await q('blocked', 'Blocked from invoicing'); } if (may('invoice.approve')) await q('approval', 'Invoices to approve'); }
+      if (may('settlement.approve', 'settlement.pay', 'settlement.prepare') && can(a, 'settlement.view')) f.push({ label: 'Vendor F&F to approve or pay', href: '/settlements', n: (await listSettlements(db, a)).filter((r) => r.status === 'prepared' || (r.status === 'approved' && r.payment_status !== 'paid')).length });
+      if (may('bank.prepare', 'bank.approve', 'bank.download') && can(a, 'bank.view')) f.push({ label: 'Bank batches to finish', href: '/bank', n: (await listBankBatches(db, a)).filter((b: { status: string }) => b.status === 'prepared' || b.status === 'approved').length });
+      const al = await overdueAlerts(db, a, today); if (al.sections.receipts && may('receipt.record', 'followup.write')) f.push({ label: 'Overdue receipts', href: '/overdue', n: al.receipts.length });
       return f;
     })() }));
   if (!d) return <Denied />;
@@ -46,7 +50,7 @@ export default async function TimeDashboard({ searchParams }: { searchParams: Pr
     <PageHead title="Dashboard" />
     {d.flow.length > 0 && <section aria-labelledby="flow-h" className="flow"><h3 id="flow-h" className="sectionhead">Where work stands</h3>
       <ol>{d.flow.map((x) => <li key={x.label} className={x.n ? 'todo' : 'done'}><Link href={x.href}>{x.n ? <strong>{x.n}</strong> : <><Icon name="check" /><span className="sr-only">0</span></>}<span>{x.label}</span></Link></li>)}</ol></section>}
-    <TimeBoard key={month} month={month} today={today} view={view} events={d.events} near={d.near}>
+    <TimeBoard key={month} hide={d.hide} month={month} today={today} view={view} events={d.events} near={d.near}>
       <div className="toolbar timebar" role="navigation" aria-label="Month and view"><div className="seg"><Link href={q(shift(month, -1))} aria-label="Previous month">←</Link><strong aria-live="polite">{title}</strong><Link href={q(shift(month, 1))} aria-label="Next month">→</Link></div><Link className="btn secondary" href={q(today.slice(0, 7))}>Today</Link>
         <div className="seg views" aria-label="View">{[['auto', 'Automatic'], ['grid', 'Month'], ['agenda', 'Agenda']].map(([k, l]) => <Link key={k} href={q(month, k === 'auto' ? undefined : k)} aria-current={view === k ? 'page' : undefined}>{l}</Link>)}</div></div>
     </TimeBoard>
