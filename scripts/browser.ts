@@ -254,6 +254,33 @@ journey('Trip issue, consignment-note print, quote hidden from Executive; ₹7,0
   return lr;
 });
 
+journey('New vendor: three tabs save everything at once, a wrong box says so as it is typed, and approval waits for KYC', async () => {
+  const p = await as('asha'); const name = `Tabbed ${U()}`; await go(p, '/masters/vendor/new');
+  const note = p.locator('small.err.live'); const value = (n: string) => p.locator(`[name="${n}"]`).inputValue();
+  await p.locator('[name=name]').fill(name); await p.locator('[name=mobile]').fill('12'); await note.filter({ hasText: '10-digit' }).waitFor();
+  await p.locator('[name=mobile]').fill('9876543210'); await note.first().waitFor({ state: 'detached' });
+  await p.getByRole('tab', { name: 'KYC & Proofs' }).click(); await p.locator('[name=pan]').fill('abc'); await note.filter({ hasText: 'PAN' }).waitFor(); await p.locator('[name=pan]').fill('ABCDE1234F');
+  await p.locator('[name="file.kyc_pan"]').setInputFiles({ name: 'pan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') });
+  await p.getByRole('tab', { name: 'Bank Details' }).click(); await p.locator('[name="bank.account_holder"]').fill('Holder'); await p.locator('[name="bank.account_number"]').fill('000099990001'); await p.locator('[name="bank.ifsc"]').fill('BAD'); await note.filter({ hasText: 'IFSC' }).waitFor();
+  await p.locator('[name="bank.bank_name"]').fill('Test Bank'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.getByText('Bank details were refused').waitFor();
+  assert(await value('name') === name && await value('bank.account_number') === '000099990001', 'typing was lost on refusal');
+  assert(await p.locator('[name="file.kyc_pan"]').evaluate((i) => (i as HTMLInputElement).files?.[0]?.name) === 'pan.pdf', 'the chosen file was lost on refusal');
+  await p.locator('[name="bank.ifsc"]').fill('TEST0000001'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForURL(/\/masters\/vendor\/[0-9a-f-]{36}/);
+  const t = await body(p); assert(/Test Bank/.test(t) && /pan\.pdf/.test(t) && /KYC comes first/.test(t), 'bank or PAN not saved, or approval not held for KYC'); assert(!(await btn(p, 'Save approval').count()), 'approval offered before KYC');
+});
+
+journey('Vehicle: each validity date needs its document before it saves; business types list their sub type', async () => {
+  const p = await as('asha'); const no = `MH12ZZ${String(Date.now()).slice(-4)}`; const pdf = { name: 'doc.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') };
+  await go(p, '/masters/vehicle/new'); await p.locator('[name=number]').fill(no); await p.locator('[name=primary_vendor_id]').selectOption({ label: 'RoadFleet' });
+  for (const f of ['insurance_valid_to', 'permit_valid_to', 'fitness_valid_to']) await p.locator(`[name=${f}]`).fill('2030-01-01');
+  await p.locator('[name="file.vehicle_insurance"]').setInputFiles(pdf); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.getByText('Attach the permit copy').waitFor();
+  assert(await p.locator('[name="file.vehicle_insurance"]').evaluate((i) => (i as HTMLInputElement).files?.length) === 1, 'the chosen file was lost');
+  for (const k of ['vehicle_permit', 'vehicle_fitness']) await p.locator(`[name="file.${k}"]`).setInputFiles(pdf);
+  await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForURL(/\/masters\/vehicle\/[0-9a-f-]{36}/);
+  const type = `Kind ${U()}`; await go(p, '/masters/business_type/new'); await p.locator('[name=name]').fill(type); await p.locator('[name=sub_type]').fill('Sub listed'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForURL(/\/masters\/business_type\/[0-9a-f-]{36}/);
+  await go(p, `/masters/business_type?q=${encodeURIComponent(type)}`); assert(/Sub listed/.test(await body(p)), 'sub type is not in the list');
+});
+
 journey('Independent batch: preparer cannot verify; mismatch refused; one UTR for a grouped vendor payment; duplicate UTR refused', async () => {
   const a = (globalThis as any).J4; assert(a, 'needs the advance journey');
   const t2 = await issued(`B-GRP-${U()}`, {}, { vendor_cost: '4100', 'charges.unloading': '', diesel_litres: '20.00' });

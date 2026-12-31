@@ -12,6 +12,20 @@ import { nonCementSkipped } from '@/lib/masters/registry';
 
 export type RefOptions = Record<string, PlaceOpt[]>;
 
+/** A phone photo of a document is several MB and one save carries about 4 MB, so large pictures are scaled down as they are chosen. */
+async function shrink(input: HTMLInputElement) {
+  const file = input.files?.[0];
+  if (!file || !/^image\/(png|jpeg)$/.test(file.type) || file.size < 700 * 1024) return;
+  try {
+    const img = await createImageBitmap(file); const k = Math.min(1, 2000 / Math.max(img.width, img.height));
+    const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
+    const g = c.getContext('2d')!; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.82));
+    if (!blob || blob.size >= file.size || input.files?.[0] !== file) return;
+    const dt = new DataTransfer(); dt.items.add(new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })); input.files = dt.files;
+  } catch { /* unreadable picture: it goes as chosen and the server says what is wrong */ }
+}
+
 function Err({ m }: { m?: string }) { return m ? <div className="err" role="alert">{m}</div> : null; }
 
 function sections(fields: PublicDef['fields']) {
@@ -20,12 +34,14 @@ function sections(fields: PublicDef['fields']) {
   return out;
 }
 
-export function MasterForm({ def, values, action, refOptions, revision, editing, submitLabel, extraButton, readOnly, hiddenFields, multiLane, files, extraField }: {
+export function MasterForm({ def, values, action, refOptions, revision, editing, submitLabel, extraButton, readOnly, hiddenFields, multiLane, files, extraField, vendorTabs }: {
   def: PublicDef; values: Record<string, any>; action: (s: FormState, fd: FormData) => Promise<FormState>; refOptions: RefOptions;
   revision?: number; editing?: boolean; submitLabel?: string; extraButton?: { name: string; value: string; label: string }; readOnly?: boolean; hiddenFields?: Record<string, string>; multiLane?: boolean;
   files?: { id: string; kind: string; original_name: string }[];
   /** One box shown with the record's own fields but saved by the action, e.g. a business type's sub type. */
   extraField?: { name: string; label: string; value: string };
+  /** A new vendor is entered in three tabs, bank details included; canBank is who may type them. */
+  vendorTabs?: { canBank: boolean };
 }) {
   const [tooBig, setTooBig] = useState('');
   const [state, formAction, pending, ref] = useFormAction(action);
@@ -33,14 +49,23 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
   const [requestId, setRequestId] = useState('');
   useEffect(() => setRequestId(`${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`), [state, revision]);
   const e = state?.errors ?? {};
+  const [tab, setTab] = useState(0);
   const [st, setSt] = useState<string>(String((values as any).state ?? '')); // the chosen State drives the City and District suggestions
   const [cl, setCl] = useState<string>(String(hiddenFields?.client_id ?? (values as any).client_id ?? ''));
   const [bt, setBt] = useState<string>(String((values as any).business_type ?? '')); // the chosen business type narrows the sub types
   const skip = def.entity === 'rate_line' && isNonCement(bt) ? nonCementSkipped(def) : new Set<string>();
   // whole sections are dropped, heading and all
   const fields = def.fields.filter((f) => !skip.has(f.key) && !(multiLane && LANE_KEYS.includes(f.key)));
+  const groups = sections(fields);
+  // which tab each refused box sits on, so the first one with a problem is opened and marked
+  const tabOf = (key: string): number => key.startsWith('bank.') || key === 'file.bank_proof' ? 2
+    : /^file\.(kyc_|contract|other)/.test(key) || groups.some((s) => s.title === 'Tax' && s.fields.some((f) => f.key === key)) ? 1 : 0;
+  const bad = vendorTabs ? Object.keys(e).map(tabOf) : [];
+  useEffect(() => { if (bad.length) setTab(Math.min(...bad)); }, [state]);
+  const upload = (kind: string, label: string) => <div className="field" key={kind}><label htmlFor={`file-${kind}`}>{label} (PDF or photo)</label><input id={`file-${kind}`} type="file" name={`file.${kind}`} accept=".pdf,.png,.jpg,.jpeg" /><Err m={e[`file.${kind}`]} /></div>;
+  const panel = (n: number) => ({ role: 'tabpanel', hidden: !!vendorTabs && tab !== n });
   return (
-    <form ref={ref} action={formAction} onSubmit={(ev) => {
+    <form ref={ref} data-master={def.entity} action={formAction} onChange={(ev) => { const t = ev.target as unknown as HTMLInputElement; if (t.type === 'file') void shrink(t); }} onSubmit={(ev) => {
       // shortcut: the host accepts about 4 MB per save; larger files need the direct uploader on the saved record.
       const bytes = [...ev.currentTarget.querySelectorAll<HTMLInputElement>('input[type=file]')].reduce((n, i) => n + (i.files?.[0]?.size ?? 0), 0);
       const big = bytes > 4 * 1024 * 1024;
@@ -51,8 +76,8 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
       {hiddenFields && Object.entries(hiddenFields).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
       {revision ? <input type="hidden" name="expected_revision" value={revision} /> : null}
       {state?.message && <div className={state.ok ? 'ok' : 'err'} role="status">{state.message}</div>}
-      {state?.errors && fields.some((f) => f.attach) && <div className="err">Chosen files are not kept after an error: choose them again before saving.</div>}
-      {sections(fields).map((s, si) => <Fragment key={s.title}><fieldset key={s.title} className="fsec">{s.title && <legend>{s.title}</legend>}<div className="grid">
+      {vendorTabs && <div className="tabs" role="tablist">{['Vendor Details', 'KYC & Proofs', 'Bank Details'].map((t, i) => <button type="button" role="tab" key={t} aria-selected={tab === i} onClick={() => setTab(i)}>{t}{bad.includes(i) && <small className="err">!</small>}</button>)}</div>}
+      {groups.map((s, si) => <Fragment key={s.title}><fieldset key={s.title} className="fsec" {...(vendorTabs ? panel(s.title === 'Tax' ? 1 : 0) : {})}>{s.title && <legend>{s.title}</legend>}<div className="grid">
         {s.fields.map((f) => {
           const dis = readOnly || (editing && f.readOnlyOnEdit);
           const v = (state?.values ?? values)[f.key];
@@ -82,12 +107,21 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
               <Err m={e[f.key]} />
               {f.attach && <div className="attach">
                 {(files ?? []).filter((x) => x.kind === f.attach!.kind).map((x) => <a key={x.id} href={`/api/attachments/${x.id}`}>{x.original_name}</a>)}
-                {!readOnly && <label>{f.attach.label} (PDF or photo)<input type="file" name={`file.${f.attach.kind}`} accept=".pdf,.png,.jpg,.jpeg" /></label>}
+                {!readOnly && <label>{f.attach.label} (PDF or photo{f.type === 'date' && !(files ?? []).some((x) => x.kind === f.attach!.kind) ? ', required' : ''})<input type="file" name={`file.${f.attach.kind}`} accept=".pdf,.png,.jpg,.jpeg" /></label>}
                 <Err m={e[`file.${f.attach.kind}`]} />
               </div>}
             </div>);
         })}
       </div></fieldset>{multiLane && si === 0 && <RateRows options={refOptions.place ?? []} clientId={cl} initial={(state?.values as any)?.lanes ?? []} errors={e} />}</Fragment>)}
+      {vendorTabs && <fieldset className="fsec" {...panel(1)}><legend>Other proofs</legend><div className="grid">{upload('contract', 'Contract')}{upload('other', 'Other document')}</div></fieldset>}
+      {vendorTabs && <fieldset className="fsec" {...panel(2)}><legend>Bank details</legend>
+        {vendorTabs.canBank ? <div className="grid">
+          {[['account_holder', 'Account holder'], ['account_number', 'Account number'], ['ifsc', 'IFSC code'], ['bank_name', 'Bank name']].map(([k, label]) => <div key={k} className={`field ${e[`bank.${k}`] ? 'has-err' : ''}`}><label htmlFor={`bank-${k}`}>{label}</label><input id={`bank-${k}`} name={`bank.${k}`} autoComplete="off" /><Err m={e[`bank.${k}`]} /></div>)}
+          <div className="field"><label htmlFor="bank-account_type">Type of account</label><select id="bank-account_type" name="bank.account_type" defaultValue="current"><option value="current">Current</option><option value="savings">Savings</option><option value="cash_credit">Cash credit</option><option value="overdraft">Overdraft</option><option value="other">Other</option></select><Err m={e['bank.account_type']} /></div>
+          {upload('bank_proof', 'Cancelled cheque or bank proof')}
+          <p className="muted wide">Optional now. If you fill any of these, fill them all.</p>
+        </div> : <p className="muted">Your role cannot enter bank details. Finance adds them on the vendor’s page after you save.</p>}
+      </fieldset>}
       {editing && !readOnly && <div className="field"><label htmlFor="reason">Reason for change (optional, recorded in the audit trail)</label><input id="reason" name="reason" /></div>}
       {extraField && <fieldset className="fsec"><div className="grid"><div className={`field ${e[extraField.name] ? 'has-err' : ''}`}><label htmlFor={`f-${extraField.name}`}>{extraField.label}</label><input id={`f-${extraField.name}`} name={extraField.name} defaultValue={(state?.values as any)?.[extraField.name] ?? extraField.value} disabled={readOnly} maxLength={80} /><Err m={e[extraField.name]} /></div></div></fieldset>}
       {tooBig && <div className="err" role="alert">{tooBig}</div>}

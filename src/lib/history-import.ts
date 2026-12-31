@@ -13,9 +13,10 @@ import { rupeesToPaise } from './money';
 import { isValidDate, istDate } from './time';
 import { CHARGES, IMPORT_ORDER, MASTERS, addAbility } from './masters/registry';
 import { cleanTripInput, saveRequisition, type TripInput } from './trips';
-import { assertNoPodHold } from './podhold';
+import { holdMessage, holdsFor, podRevenueHold } from './podhold';
+import { effectiveBillingVendorId } from './eligibility';
 
-const EXTRA_COLS = ['consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'portal_lr_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number', 'gate_in', 'gate_out'];
+const EXTRA_COLS = ['consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number', 'gate_in', 'gate_out'];
 interface Col { h: string; req?: boolean; note: string }
 export const HISTORY = {
   historic_trips: {
@@ -95,14 +96,13 @@ export async function previewAny(db: Db, actor: Actor, p: { master: string; file
   if (!isHistoryKind(p.master)) return previewImport(db, actor, p);
   const kind = p.master; const def = HISTORY[kind];
   requireAbility(actor, kindAbility(kind));
-  if (kind === 'daily_trips') await assertNoPodHold(db, actor); // the same hold as the manual form
   const hash = sha256(p.bytes);
   const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [kind, hash])).rows[0];
   if (prior) return summarise(db, prior, true);
   const t = await readTable(p.bytes);
   t.headers = canonicalHeaders(t.headers, titled(kind));
   const known = new Set(def.cols.map((c) => c.h));
-  const unknown = t.headers.filter((h) => h && !known.has(h));
+  const unknown = t.headers.filter((h) => h && !known.has(h) && h !== 'portal_lr_ref'); // an old template may still carry the removed load number
   if (unknown.length) throw invalid({ file: `Unknown columns: ${unknown.join(', ')}` });
   const missing = def.cols.filter((c) => c.req && !t.headers.includes(c.h)).map((c) => c.h);
   if (missing.length) throw invalid({ file: `Missing required columns: ${missing.join(', ')}` });
@@ -166,7 +166,6 @@ export async function commitAny(db: Db, actor: Actor, batchId: string, opts: { s
   if (!isHistoryKind(b.master)) return commitImport(db, actor, batchId, opts);
   requireAbility(actor, kindAbility(b.master));
   if (b.master === 'daily_trips' && notOwner(actor, b.created_by)) throw conflict('Only the person who uploaded this file can create its requisitions');
-  if (b.master === 'daily_trips' && b.status !== 'committed') await assertNoPodHold(db, actor); // the whole batch is refused, nothing is created
   if (b.master === 'opening_balances') requireAbility(actor, 'import.approve'); // posting money: Finance Head only
   if (b.status === 'committed') return summarise(db, b, true);
   const skip = opts.skipBad && b.master === 'daily_trips' && b.valid_rows > 0; // money and history files stay all-or-nothing
@@ -208,6 +207,8 @@ async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: 
   const client = await ref('client', 'client_name', raw.client_name); const vehicle = await ref('vehicle', 'vehicle_no', raw.vehicle_no);
   const from = await ref('place', 'from_place', raw.from_place); const to = await ref('place', 'to_place', raw.to_place); const driver = await ref('driver', 'driver_name', raw.driver_name);
   if (client && !clientInScope(actor, client.id)) errors.push('client_name: this client is outside your assigned scope');
+  // the same POD hold as the manual form, shown on the row; saving checks it again, so a batch that crosses the limit later creates nothing
+  if (client && vehicle) for (const h of holdsFor(await podRevenueHold(db, actor.orgId), client.id, effectiveBillingVendorId(vehicle as any))) errors.push(holdMessage(h, actor));
   if (raw.trip_date && isValidDate(raw.trip_date) && raw.trip_date < '2000-01-01') errors.push('trip_date: enter the real trip date');
   const input: TripInput = {
     hard_lr_ref: raw.hard_lr_ref, trip_date: raw.trip_date, client_id: client?.id, vehicle_id: vehicle?.id, driver_id: driver?.id,

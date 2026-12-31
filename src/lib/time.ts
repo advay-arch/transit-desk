@@ -18,6 +18,12 @@ export function utcToIstParts(d: Date): { date: string; time: string } {
   return { date: t.slice(0, 10), time: t.slice(11, 16) };
 }
 export function istDate(d: Date): string { return utcToIstParts(d).date; }
+/** A requisition is for today. Earlier days belong to a missing trip (`saved` keeps an old draft editable); later days never. */
+export function tripDateProblem(date: string, today: string, missing: boolean, saved?: string | null): string {
+  if (!date) return '';
+  if (date > today) return 'The trip date cannot be in the future';
+  return date < today && !missing && date !== saved ? 'A past date is only allowed on a missing trip (tick \u201cMissing trip\u201d on a new requisition)' : '';
+}
 export function formatIst(d: Date | string | null | undefined): string {
   if (!d) return '';
   const p = utcToIstParts(new Date(d));

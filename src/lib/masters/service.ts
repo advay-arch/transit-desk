@@ -12,7 +12,7 @@ import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
 export type Row = Record<string, any>;
 
-const FROZEN_AFTER_ACTIVATION_EXCEPT = new Set(['signed_ref', 'order_type', 'onboarding_recovery_terms', 'supersedes_id', 'origin_address', 'destination_address']);
+const FROZEN_AFTER_ACTIVATION_EXCEPT = new Set(['signed_ref', 'order_type', 'onboarding_recovery_terms', 'supersedes_id', 'origin_address', 'destination_address', 'origin_gstin', 'destination_gstin']);
 
 function uniqueFieldError(def: MasterDef, e: any): FieldErrors {
   const c: string = e.constraint ?? '';

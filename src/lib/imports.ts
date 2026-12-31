@@ -5,7 +5,7 @@ import { AppError, conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
 import { saveAttachment, scanWorkbookZip, sniff } from './files';
-import { CHARGES, IMPORT_ORDER, MANDATORY, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
+import { CHARGES, IMPORT_ORDER, MANDATORY, NEVER_REQUIRED, MASTERS, masterDef, type Field, type MasterDef } from './masters/registry';
 import { createRecord, updateRecord, type Row, canImport } from './masters/service';
 import { paiseToRupees } from './money';
 
@@ -209,7 +209,7 @@ export async function previewImport(db: Db, actor: Actor, p: { master: string; f
     const known = legacy ? (await db.query(`select id, revision from ${def.table} where legacy_id=$1 limit 1`, [legacy])).rows[0] : undefined;
     let action: 'create' | 'update' | 'unchanged' | null = null;
     // A new client with no "require_" column filled starts with every trip field required, the same as the form.
-    if (!known && p.master === 'client') raw.mandatory_fields ??= Object.fromEntries(MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out'].includes(m.key)).map((m) => [m.key, true]));
+    if (!known && p.master === 'client') raw.mandatory_fields ??= Object.fromEntries(MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out', ...NEVER_REQUIRED].includes(m.key)).map((m) => [m.key, true]));
     if (!errs.length && !known && p.master === 'rate_line') {
       const lane = JSON.stringify(['client_id', 'business_type', 'business_sub_type', 'vehicle_type', 'origin_place_id', 'destination_place_id', 'vehicle_id', 'vendor_id', 'applicable_from'].map((k) => String(raw[k] ?? '').toLowerCase()));
       if (lanes.has(lane)) errs.push(`Same origin, destination and terms as row ${lanes.get(lane)}`); else lanes.set(lane, n);

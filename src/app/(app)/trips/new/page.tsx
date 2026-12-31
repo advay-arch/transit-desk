@@ -2,12 +2,13 @@ import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can, clientInScope } from '@/lib/access';
 import { listRecords } from '@/lib/masters/service';
-import { MANDATORY, CHARGES } from '@/lib/masters/registry';
+import { MANDATORY, NEVER_REQUIRED, CHARGES } from '@/lib/masters/registry';
 import { TripForm } from '@/components/TripForm';
 import { tripFormAction } from '@/app/actions-p2';
-import { getTrip } from '@/lib/trips';
+import { getTrip, tripDateRuleOn } from '@/lib/trips';
+import { istDate } from '@/lib/time';
 import { forbidden } from '@/lib/errors';
-import { podRevenueHold, holdMessage } from '@/lib/podhold';
+import { podRevenueHold, holdMessage, holdsSeen } from '@/lib/podhold';
 import { PageHead } from '@/components/ui';
 import { categoryOf, isNonCement } from '@/lib/business';
 
@@ -25,7 +26,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
         (select t.driver_id from trips t join drivers dr on dr.id = t.driver_id and dr.status = 'active' where t.vehicle_id = v.id order by t.created_at desc limit 1),
         (select case when count(*) = 1 then min(dr.id::text)::uuid end from drivers dr where dr.vendor_id = v.primary_vendor_id and dr.status = 'active')) driver
         from vehicles v where status='active' order by number`)) as any[],
-      addresses: ((await q(`select client_id, origin_place_id, destination_place_id, origin_address, destination_address from rate_lines where status='active' and approval_status <> 'rejected' and (origin_address is not null or destination_address is not null)`)) as any[]).filter((r) => clientInScope(a, r.client_id)),
+      addresses: ((await q(`select client_id, origin_place_id, destination_place_id, origin_address, destination_address, origin_gstin, destination_gstin from rate_lines where status='active' and approval_status <> 'rejected' and coalesce(origin_address, destination_address, origin_gstin, destination_gstin) is not null`)) as any[]).filter((r) => clientInScope(a, r.client_id)),
       places: ((await q(`select id, name, state, district, kind, client_id from places where status='active' order by name`)) as any[]).filter((p) => !p.client_id || clientInScope(a, p.client_id)),
       drivers: (await q(`select id, name from drivers where status='active' order by name`)) as any[],
       canMissing: true, actor: a, hold: id ? null : await podRevenueHold(db, a.orgId),
@@ -42,10 +43,11 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
   }
   const costByManager = (id: string) => { const mine = d.rateTypes.filter((r) => r.client_id === id); return mine.length > 0 && mine.every((r) => isNonCement(r.business_type)); };
-  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), adhoc: c.revenue_mode === 'adhoc_rate', costByManager: costByManager(c.id), category: categoryOf(d.rateTypes.filter((r) => r.client_id === c.id).map((r) => r.business_type)) }]));
+  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([k, v]) => v === true && !NEVER_REQUIRED.includes(k) && k !== 'portal_lr_ref').map(([k]) => k), adhoc: c.revenue_mode === 'adhoc_rate', costByManager: costByManager(c.id), category: categoryOf(d.rateTypes.filter((r) => r.client_id === c.id).map((r) => r.business_type)) }]));
   return (<><PageHead title={d.t ? 'Edit requisition' : 'New requisition'} desc="Ask for a trip. Save a draft any time and finish later. When you submit, your manager reviews it; the trip number and LR are issued only after approval." />
-    {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} You can still work on existing requisitions and trips.</div>}
+    {holdsSeen(d.hold, d.actor).map((h) => <div key={`${h.kind}-${h.id}`} className="blocker" role="alert">{holdMessage(h, d.actor)} You can still work on existing requisitions and trips.</div>)}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}
-      options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name })), vehicles: d.vehicles, places: d.places, drivers: d.drivers, addresses: d.addresses }}
+      today={tripDateRuleOn() ? istDate(new Date()) : undefined} savedDate={d.t?.trip_date} savedMissing={!!d.t?.missing_reason}
+      options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name, address: c.address, gstin: c.gstin })), vehicles: d.vehicles, places: d.places, drivers: d.drivers, addresses: d.addresses }}
       clientRules={clientRules} labels={{ mandatory: Object.fromEntries(MANDATORY.map((m) => [m.key, m.label])), charges: Object.fromEntries(CHARGES.map((c) => [c.key, c.label])) }} /></>);
 }

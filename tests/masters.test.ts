@@ -38,14 +38,14 @@ describe('money and IST time', () => {
 describe('client master', () => {
   const base = { name: 'RT Client', gstin: '07AAAAB0009C1Z5', address: 'Addr', client_type: 'Retail', billing_contact: 'Bill', whatsapp_number: '9000000555', credit_days: '45', credit_start: 'customer_acceptance',
     pod_mode: 'hard', pod_days: '4', default_advance_pct: '62.5', revenue_mode: 'adhoc_rate',
-    mandatory_fields: { driver: true, consignor_gstin: true, portal_lr_ref: true } };
+    mandatory_fields: { driver: true, consignor_gstin: true, goods_invoice_number: true } };
   it('round-trips every value', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const c = await createRecord(db, a, 'client', base);
       const back = toFormValues(MASTERS.client, await getRecord(db, a, 'client', c.id));
       expect(back).toMatchObject({ name: 'RT Client', gstin: '07AAAAB0009C1Z5', credit_days: 45, pod_mode: 'hard', pod_days: 4, default_advance_pct: '62.50', revenue_mode: 'adhoc_rate', whatsapp_number: '9000000555' });
 
-      expect(back.mandatory_fields.driver).toBe(true); expect(back.mandatory_fields.portal_lr_ref).toBe(true); expect(back.mandatory_fields.eway_bill).toBe(false);
+      expect(back.mandatory_fields.driver).toBe(true); expect(back.mandatory_fields.goods_invoice_number).toBe(true); expect(back.mandatory_fields.eway_bill).toBe(false);
     });
   });
   it('flags invalid percentages and other field errors', async () => {

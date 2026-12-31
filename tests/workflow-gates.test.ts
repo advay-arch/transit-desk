@@ -5,7 +5,7 @@ import { saveAdvance, submitAdvance, financeDecide, createBatch, verifyBatch, re
 import { createInvoice, approveInvoice, rejectInvoice, eligibleLrs, lrBlockers } from '../src/lib/invoices';
 import { previewSettlement, prepareSettlement, approveSettlement } from '../src/lib/settlements';
 import { queueRows } from '../src/lib/reports';
-import { podRevenueHold, holdMessage, POD_HOLD_LIMIT_PAISE } from '../src/lib/podhold';
+import { podRevenueHold, holdMessage, holdsFor, VENDOR_HOLD_LIMIT_PAISE, CLIENT_HOLD_LIMIT_PAISE } from '../src/lib/podhold';
 import { commitAny, previewAny, HISTORY } from '../src/lib/history-import';
 import { loadActor } from '../src/lib/access';
 import { FIX, inOrg, expectAppError } from './helpers';
@@ -99,28 +99,31 @@ describe('vendor F&F needs an issued, ledger-posted client invoice', () => {
   });
 });
 
-describe('the Rs 1,00,000 POD revenue hold', () => {
+describe('the POD revenue hold: Rs 1,00,000 per vendor, Rs 25,00,000 per client', () => {
   const REQ = (n: string) => ({ hard_lr_ref: `HOLD-${n}-${Date.now()}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: `Hold ${n}`, tonnes: '10', transit_days: '2', extra: EXTRA });
   /** An issued LR awaiting its POD with exactly `paise` of recorded ex-GST revenue: a copy of a real issued LR with the revenue replaced. */
-  async function lrWith(db: Db, paise: bigint, n: string) {
-    await db.query(`insert into trips select (jsonb_populate_record(null::trips, to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'hard_lr_ref', $2::text, 'lr_no', $3::text, 'trip_no', $4::text, 'quote', jsonb_set(t.quote, '{components,revenue}', to_jsonb($5::text))))).* from trips t where t.id=$1`,
-      [FIX.trip.lrA, `HOLDCLONE-${n}`, `HOLD-LR-${n}`, `HOLD-T-${n}`, paise.toString()]);
+  async function lrWith(db: Db, paise: bigint, n: string, vendorId?: string) {
+    await db.query(`insert into trips select (jsonb_populate_record(null::trips, to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'hard_lr_ref', $2::text, 'lr_no', $3::text, 'trip_no', $4::text, 'quote', jsonb_set(t.quote, '{components,revenue}', to_jsonb($5::text))) || case when $6::text is null then '{}'::jsonb else jsonb_build_object('billing_vendor_id', $6::text) end)).* from trips t where t.id=$1`,
+      [FIX.trip.lrA, `HOLDCLONE-${n}`, `HOLD-LR-${n}`, `HOLD-T-${n}`, paise.toString(), vendorId ?? null]);
   }
-  const held = async (db: Db) => (await podRevenueHold(db, FIX.orgA)).held;
+  const vendorOfV1 = async (db: Db) => (await db.query('select billing_vendor_id id from trips where id=$1', [FIX.trip.lrA])).rows[0].id as string;
+  const awaiting = async (db: Db) => { const v = await vendorOfV1(db); return (await podRevenueHold(db, FIX.orgA)).lrs.filter((l) => l.vendor_id === v).reduce((s, l) => s + l.revenue, 0n); };
+  const block = async (db: Db) => holdsFor(await podRevenueHold(db, FIX.orgA), FIX.client.buildco, await vendorOfV1(db))[0];
+  const held = async (db: Db) => !!(await block(db));
 
   it('is above the limit only: Rs 99,999.99 and Rs 1,00,000 pass, Rs 1,00,000.01 blocks manual creation; saving and submitting existing work still works', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
-      const base = (await podRevenueHold(db, FIX.orgA)).total; expect(base).toBeLessThan(POD_HOLD_LIMIT_PAISE - 100n);
+      const base = await awaiting(db); expect(base).toBeLessThan(VENDOR_HOLD_LIMIT_PAISE - 100n);
       const existing = await saveRequisition(db, a.omar, REQ('existing'));
       for (const [i, [delta, blocked]] of ([[-1n, false], [0n, false], [1n, true]] as const).entries()) {
         await db.query(`savepoint s${i}`);
-        await lrWith(db, POD_HOLD_LIMIT_PAISE + delta - base, String(i));
-        expect((await podRevenueHold(db, FIX.orgA)).total).toBe(POD_HOLD_LIMIT_PAISE + delta);
+        await lrWith(db, VENDOR_HOLD_LIMIT_PAISE + delta - base, String(i));
+        expect(await awaiting(db)).toBe(VENDOR_HOLD_LIMIT_PAISE + delta);
         if (blocked) {
           await expectAppError(saveRequisition(db, a.omar, REQ('new')), 'conflict', /New trips are on hold/);
-          expect(holdMessage(await podRevenueHold(db, FIX.orgA), a.omar)).not.toMatch(/₹/); // Operations sees no amounts
-          expect(holdMessage(await podRevenueHold(db, FIX.orgA), a.hari)).toMatch(/₹1,00,000\.01/); // the Operations Head does
+          expect(holdMessage((await block(db))!, a.omar)).not.toMatch(/₹/); // Operations sees no amounts
+          expect(holdMessage((await block(db))!, a.hari)).toMatch(/₹1,00,000\.01/); // the Operations Head does
           const e = await expectAppError(saveRequisition(db, a.omar, REQ('new2')), 'conflict', /HOLD-LR-2/); expect(e).toBeTruthy(); // names the blocking LR
           await saveRequisition(db, a.omar, { ...REQ('existing'), hard_lr_ref: existing.hard_lr_ref, consignee: 'Edited while on hold' }, { id: existing.id }); // existing records stay workable
           await submitRequisition(db, a.omar, existing.id);
@@ -130,21 +133,32 @@ describe('the Rs 1,00,000 POD revenue hold', () => {
     });
   });
 
+  it('a client is held only above Rs 25,00,000, and another vendor\u2019s LRs do not hold this vendor', async () => {
+    await inOrg(FIX.orgA, async (db) => {
+      const a = await actors(db); await settings(db, a);
+      const clientTotal = (await podRevenueHold(db, FIX.orgA)).lrs.filter((l) => l.client_id === FIX.client.buildco).reduce((s, l) => s + l.revenue, 0n);
+      await lrWith(db, CLIENT_HOLD_LIMIT_PAISE - clientTotal, 'other', FIX.vendor.unregFleet);
+      expect((await saveRequisition(db, a.omar, REQ('at-client-limit'))).status).toBe('draft');
+      await lrWith(db, 1n, 'over', FIX.vendor.unregFleet);
+      await expectAppError(saveRequisition(db, a.omar, REQ('over-client-limit')), 'conflict', /on hold for client/);
+    });
+  });
+
   it('lifts when PODs are accepted, not when an invoice is issued; the same hold stops a CSV batch before anything is created', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
       const real = await advanced(db, a, 'GATE0002'); // issued, advance paid, awaiting POD
       const revenue = BigInt((await tripRow(db, real.id)).quote.components.revenue);
-      const base = (await podRevenueHold(db, FIX.orgA)).total;
-      await lrWith(db, POD_HOLD_LIMIT_PAISE + 1n - base, 'csv'); // total is now Rs 1,00,000.01
+      const base = await awaiting(db);
+      await lrWith(db, VENDOR_HOLD_LIMIT_PAISE + 1n - base, 'csv'); // total is now Rs 1,00,000.01
       expect(await held(db)).toBe(true);
       const H = HISTORY.daily_trips.cols.map((c) => c.h);
       const csv = (n: string) => Buffer.from([H, H.map((h) => ({ hard_lr_ref: `DLYH-${n}-${Date.now()}`, trip_date: '2027-01-20', client_name: 'BuildCo', vehicle_no: 'DL01AB0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: `Hold site ${n}`, tonnes: '10', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', consignee_address: '9 Synthetic Site Rd' } as Record<string, string>)[h] ?? '')].map((r) => r.join(',')).join('\n'));
       const trips0 = (await db.query('select count(*)::int n from trips')).rows[0].n;
-      await expectAppError(previewAny(db, a.omar, { master: 'daily_trips', filename: 'h.csv', bytes: csv('1') }), 'conflict', /New trips are on hold/);
+      const blocked = await previewAny(db, a.omar, { master: 'daily_trips', filename: 'h.csv', bytes: csv('1') }); expect(blocked.errors).toBe(1); expect(JSON.stringify(blocked)).toMatch(/New trips are on hold for vendor/); // the row says why
       // a different invoice does not lift it: only the required POD does
       await accepted(db, a, real.id); // accepting this LR's POD removes its revenue
-      expect((await podRevenueHold(db, FIX.orgA)).total).toBe(POD_HOLD_LIMIT_PAISE + 1n - revenue); expect(await held(db)).toBe(false); // lifted automatically
+      expect(await awaiting(db)).toBe(VENDOR_HOLD_LIMIT_PAISE + 1n - revenue); expect(await held(db)).toBe(false); // lifted automatically
       const p = await previewAny(db, a.omar, { master: 'daily_trips', filename: 'h2.csv', bytes: csv('2') }); expect(p.errors).toBe(0);
       // the total crosses the limit between preview and commit: the whole batch is refused, nothing is created
       await lrWith(db, revenue + 5n, 'cross'); expect(await held(db)).toBe(true);

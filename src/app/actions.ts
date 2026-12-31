@@ -66,7 +66,9 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
       const row = id ? await updateRecord(db, actor, entity, id, raw, { expectedRevision: Number(fd.get('expected_revision')) || undefined, reason: String(fd.get('reason') ?? '') || undefined, requestId })
         : await createRecord(db, actor, entity, raw, { requestId, supersedes: String(fd.get('supersedes') ?? '') || undefined });
       if (!(row as { replayed?: boolean }).replayed) {
+        if (entity === 'vendor' && !id) await saveNewVendorBank(db, actor, String(row.id), fd, requestId); // same transaction: a refused bank box saves nothing
         await saveFormFiles(db, actor, def, String(row.id), fd);
+        await requireProofs(db, def, row);
         if (entity === 'business_type' && fd.has('sub_type')) await setSubType(db, actor, String(row.id), String(fd.get('sub_type') ?? '').trim(), requestId);
       }
       return row;
@@ -87,11 +89,33 @@ async function setSubType(db: Db, actor: Actor, typeId: string, name: string, re
   } catch (e) { if (!(e instanceof AppError)) throw e; throw invalid({ sub_type: Object.values(e.fields)[0] ?? e.message }, 'The sub type could not be saved, so nothing was saved.'); }
 }
 
+/** The Bank Details tab of a new vendor. Left empty, nothing is saved; partly filled, the whole save is refused. */
+async function saveNewVendorBank(db: Db, actor: Actor, vendorId: string, fd: FormData, requestId?: string) {
+  const g = (k: string) => String(fd.get(`bank.${k}`) ?? '').trim();
+  if (!['account_holder', 'account_number', 'ifsc', 'bank_name'].some(g)) return;
+  try {
+    await saveBank(db, actor, { vendor_id: vendorId, account_holder: g('account_holder'), account_number: g('account_number'), ifsc: g('ifsc'), bank_name: g('bank_name'), account_type: g('account_type') }, { requestId: requestId && `${requestId}-bank` });
+  } catch (e) {
+    if (!(e instanceof AppError)) throw e;
+    throw invalid(Object.fromEntries(Object.entries(e.fields ?? {}).map(([k, m]) => [`bank.${k}`, m])), 'Bank details were refused, so nothing was saved.');
+  }
+}
+
+/** A validity date is only as good as its document: the record is not saved until every one has its copy. (Bulk imports carry no files.) */
+async function requireProofs(db: Db, def: MasterDef, row: Record<string, any>) {
+  const need = def.fields.filter((f) => f.type === 'date' && f.attach && row[f.key]);
+  if (!need.length) return;
+  const have = new Set((await db.query('select kind from attachments where owner_type=$1 and owner_id=$2', [def.entity, row.id])).rows.map((r) => r.kind));
+  const missing = need.filter((f) => !have.has(f.attach!.kind));
+  if (missing.length) throw invalid(Object.fromEntries(missing.map((f) => [`file.${f.attach!.kind}`, `Attach the ${f.attach!.label.toLowerCase()}. It is needed to save`])), 'Attach the documents for the validity dates. Nothing was saved.');
+}
+
 /** Documents chosen beside a field are saved with the record: a refused file saves neither. */
 async function saveFormFiles(db: Db, actor: Actor, def: MasterDef, ownerId: string, fd: FormData) {
-  for (const { attach } of def.fields) {
-    const file = attach && fd.get(`file.${attach.kind}`);
-    if (!attach || !(file instanceof File) || !file.size) continue;
+  const extra = def.entity === 'vendor' ? [{ kind: 'bank_proof', label: 'Bank proof' }, { kind: 'contract', label: 'Contract' }, { kind: 'other', label: 'Other document' }] : [];
+  for (const attach of [...def.fields.flatMap((f) => f.attach ?? []), ...extra]) {
+    const file = fd.get(`file.${attach.kind}`);
+    if (!(file instanceof File) || !file.size) continue;
     try { await saveAttachment(db, actor, { ownerType: def.entity, ownerId, kind: attach.kind, filename: file.name, bytes: Buffer.from(await file.arrayBuffer()) }); }
     catch (e) {
       if (!(e instanceof AppError)) console.error('attachment not stored', e); // e.g. file storage not configured: say so instead of crashing the page

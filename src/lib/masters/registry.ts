@@ -63,10 +63,14 @@ export const CHARGES = [
 ];
 export const MANDATORY = [
   ['driver', 'Driver'], ['consignor_address', 'Consignor address'], ['consignor_gstin', 'Consignor GSTIN'],
-  ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], ['portal_lr_ref', 'Load number on the client\u2019s booking portal'],
+  ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], 
   ['goods_invoice_number', 'Goods invoice number'], ['goods_invoice_date', 'Goods invoice date'], ['eway_bill', 'E-way bill number'],
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
+/** Always optional on a requisition: no client can be set to require these. */
+export const NEVER_REQUIRED = ['shipment_ref'];
+/** Fields that no longer exist; old client records and files may still name them, so they are passed over. */
+const RETIRED_TRIP_FIELDS = ['portal_lr_ref'];
 /** Printed on the LR and compulsory on every requisition, whatever the client's switches say. */
 export const LR_REQUIRED = ['gate_in', 'gate_out'];
 /** Shown together in the requisition's container and gate box. */
@@ -104,7 +108,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'incentive_basis', section: 'Incentive', label: 'Incentive based on', type: 'enum', options: [{ value: 'fixed', label: 'Fixed amount per month' }, { value: 'tonnage', label: 'Tonnage delivered in the month' }], help: 'Empty means no incentive.' },
       { key: 'incentive_amount_paise', label: 'Incentive amount (₹)', type: 'money', help: 'Fixed: the amount for a month. Tonnage: rupees per tonne above the level below.' },
       { key: 'incentive_min_tonnes', label: 'Tonnes a month to cross', type: 'decimal', help: 'Tonnage pays only on tonnes above this. Fixed pays once it is reached. Empty means from the first tonne.' },
-      { key: 'mandatory_fields', section: 'Required trip fields', label: 'Required trip fields', type: 'group', group: MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out'].includes(m.key)) },
+      { key: 'mandatory_fields', section: 'Required trip fields', label: 'Required trip fields', type: 'group', group: MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out', ...NEVER_REQUIRED].includes(m.key)) },
     ],
   },
   place: {
@@ -161,7 +165,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'secondary_contact_name', label: 'Secondary contact name', type: 'text', maxLen: 120 },
       phone('secondary_contact_mobile', 'Secondary contact mobile'),
       { key: 'pan', section: 'Tax', label: 'PAN', type: 'text', attach: { kind: 'kyc_pan', label: 'PAN card copy' }, pattern: /^[A-Z]{5}\d{4}[A-Z]$/, patternMsg: 'Enter a valid PAN (e.g. ABCDE1234F)' },
-      { key: 'gst_registered', label: 'GST registered', type: 'bool', required: true, list: true },
+      { key: 'gst_registered', label: 'GST registered', type: 'bool', list: true },
       { ...gstin('gstin', 'GST registration number'), attach: { kind: 'kyc_gst', label: 'GST certificate' } },
       { key: 'gst_registration_date', label: 'GST registration date', type: 'date' },
       { key: 'trade_name', label: 'Trade name', type: 'text', maxLen: 200 },
@@ -245,6 +249,8 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any destination.' },
       { key: 'origin_address', label: 'Pickup (origin) address', type: 'text', maxLen: 200, help: 'Offered as the Consignor on a requisition.' },
       { key: 'destination_address', label: 'Delivery (destination) address', type: 'text', maxLen: 200, help: 'Offered as the Consignee on a requisition.' },
+      { ...gstin('origin_gstin', 'Consignor GSTIN'), help: 'Offered on a requisition from this origin.' },
+      { ...gstin('destination_gstin', 'Consignee GSTIN'), help: 'Offered on a requisition to this destination.' },
       { ...rateMoney('customer_rate_per_tonne_paise', 'Revenue per tonne (₹)', true), section: 'Revenue' },
       rateMoney('revenue_paise', 'Revenue per trip (₹)', true),
       { key: 'route_id', label: 'Kept automatically', type: 'ref', refEntity: 'route', hidden: true, import: false },
@@ -337,7 +343,7 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
         const sv = src[sub.key];
         g[sub.key] = sv === true || sv === 'true' || sv === 'on' || sv === 'yes' || sv === 'Yes';
       }
-      for (const k of Object.keys(src)) if (!f.group!.some((s) => s.key === k)) errors[`${f.key}.${k}`] = 'Unknown key';
+      for (const k of Object.keys(src)) if (!f.group!.some((s) => s.key === k) && ![...NEVER_REQUIRED, ...RETIRED_TRIP_FIELDS].includes(k)) errors[`${f.key}.${k}`] = 'Unknown key';
       values[f.key] = g; continue;
     }
     if (blank) {
@@ -350,8 +356,8 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
         const s = String(v);
         if (typeof raw[f.key] === 'number') { errors[f.key] = 'Enter as text (a numeric value may have lost leading zeros)'; break; }
         if (f.maxLen && s.length > f.maxLen) errors[f.key] = `At most ${f.maxLen} characters`;
-        else if (f.pattern && !f.pattern.test(f.key === 'gstin' || f.key === 'ifsc' || f.key === 'number' ? s.toUpperCase() : s)) errors[f.key] = f.patternMsg ?? 'Invalid format';
-        else values[f.key] = (f.key === 'gstin' || f.key === 'ifsc' || f.key === 'number') ? s.toUpperCase().replace(/\s+/g, '') : s;
+        else if (f.pattern && !f.pattern.test(f.key.endsWith('gstin') || f.key === 'ifsc' || f.key === 'number' ? s.toUpperCase() : s)) errors[f.key] = f.patternMsg ?? 'Invalid format';
+        else values[f.key] = (f.key.endsWith('gstin') || f.key === 'ifsc' || f.key === 'number') ? s.toUpperCase().replace(/\s+/g, '') : s;
         break;
       }
       case 'int': {

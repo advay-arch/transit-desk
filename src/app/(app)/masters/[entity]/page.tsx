@@ -37,18 +37,19 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     void listBanksMasked;
     const clients = entity === 'rate_line' ? (await db.query(`select id, name from clients where status='active' order by name`)).rows.filter((c: any) => clientInScope(actor, c.id)) : [];
     const loose = entity === 'business_type' ? (await db.query('select id, name from business_sub_types where business_type_id is null order by lower(name)')).rows : [];
+    const subs: Record<string, string> = entity === 'business_type' ? Object.fromEntries((await db.query(`select business_type_id id, string_agg(name, ', ' order by lower(name)) names from business_sub_types where status='active' and business_type_id is not null group by 1`)).rows.map((r: any) => [r.id, r.names])) : {};
     const queue = entity === 'vendor' && ['placement_pending', 'kyc_open', 'kyc_rejected'].includes(sp.filter);
     const docs = queue && (canWrite(actor, 'vendor') || can(actor, 'vendor.kyc.set'))
       ? (await db.query(`select id, owner_id, original_name from attachments where owner_type='vendor' and owner_id = any($1::uuid[]) and (kind <> 'bank_proof' or $2) order by captured_at`, [rows.map((r) => r.id), can(actor, 'vendor.bank.reveal')])).rows : [];
     const canAct = can(actor, sp.filter === 'placement_pending' ? 'vendor.placement.set' : 'vendor.kyc.set');
-    return { queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
+    return { subs, queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
   });
   const back = encodeURIComponent(`/masters/${entity}?${new URLSearchParams(Object.entries(sp).filter(([k]) => ['q', 'status', 'offset', 'filter'].includes(k))).toString()}`);
   const listed = def.fields.filter((f) => f.list);
   const of = (key: string) => (r: Record<string, any>) => cell(def.fields.find((f) => f.key === key)!, r, data.names);
   // A rate has too many columns for one screen, so related ones share a cell.
   const cols: { label: string; show: (r: Record<string, any>) => React.ReactNode }[] = entity !== 'rate_line'
-    ? listed.map((f) => ({ label: f.label, show: of(f.key) }))
+    ? [...listed.map((f) => ({ label: f.label, show: of(f.key) })), ...(entity === 'business_type' ? [{ label: 'Sub type', show: (r: Record<string, any>) => data.subs[r.id] ?? '—' }] : [])]
     : [{ label: 'Rate', show: of('line_ref') }, { label: 'Client', show: of('client_id') },
       { label: 'Applies to', show: (r) => [r.business_type, r.business_sub_type, r.vehicle_type].filter(Boolean).join(' · ') || 'All types' },
       { label: 'Route', show: (r) => `${r.origin_place_id ? of('origin_place_id')(r) : 'Any'} → ${r.destination_place_id ? of('destination_place_id')(r) : 'Any'}` },
@@ -75,7 +76,7 @@ export default async function MasterList({ params, searchParams }: { params: Pro
             {i === 0 && entity === 'client' && data.noRate.has(r.id) && <> <span className="badge warn">No current rate</span></>}</td>)}
           <td data-label="Status"><span className={`badge ${r.status === 'archived' ? 'bad' : 'good'}`}>{r.status}</span></td>
           {data.queue && <td data-label="What to do">{sp.filter === 'placement_pending'
-            ? (data.canAct ? <Link className="btn sm" href={href}>Review and approve</Link> : 'Ask an Operations Head, Finance Head or the Administrator to approve')
+            ? (r.kyc_status !== 'verified' ? <Link className="btn secondary sm" href={`${href}#kyc`}>Verify KYC first</Link> : data.canAct ? <Link className="btn sm" href={href}>Review and approve</Link> : 'Ask an Operations Head, Finance Head or the Administrator to approve')
             : sp.filter === 'kyc_rejected' ? <Link className="btn sm" href={`${href}#kyc`}>Upload a corrected document</Link>
               : <Link className="btn sm" href={`${href}#kyc`}>{!data.canAct ? 'Open (Finance verifies)' : data.docs.some((d: any) => d.owner_id === r.id) ? 'Check and verify KYC' : 'Upload document, then verify'}</Link>}
             <div className="muted">{data.docs.filter((d: any) => d.owner_id === r.id).map((d: any) => <span key={d.id}><a href={`/api/attachments/${d.id}`}>{d.original_name}</a> </span>)}</div></td>}

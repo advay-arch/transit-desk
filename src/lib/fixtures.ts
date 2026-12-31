@@ -114,7 +114,7 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     }, { fixedId: FIX.client.buildco });
     await createRecord(D, ines, 'client', {
       name: 'Client B', bill_format: 'standard', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', client_type: 'Retail', billing_contact: 'AP Team', whatsapp_number: '9000000102',
-      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate', mandatory_fields: { shipment_ref: true },
+      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate', mandatory_fields: {},
     }, { fixedId: FIX.client.clientB });
 
     // Manager North and Invoicing-scoped-to-Client-B (need clients to exist)
@@ -130,7 +130,10 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     await vendor('fixedFleet', 'FixedFleet', 'SUP-002', { ...gst(2), tds_pct: '2' });
     await vendor('suspendedFleet', 'SuspendedFleet', 'SUP-003', { ...gst(3), tds_pct: '1' });
     await vendor('unregFleet', 'WheelsUnreg', 'SUP-004', { gst_registered: false });
-    for (const v of [FIX.vendor.roadFleet, FIX.vendor.fixedFleet, FIX.vendor.suspendedFleet, FIX.vendor.unregFleet]) await setPlacement(D, hari, v, 'approved');
+    // approval needs verified KYC; the synthetic vendors have no documents, so the status is set for the approval and put back
+    for (const v of [FIX.vendor.roadFleet, FIX.vendor.fixedFleet, FIX.vendor.suspendedFleet, FIX.vendor.unregFleet]) {
+      await D.query(`update vendors set kyc_status='verified' where id=$1`, [v]); await setPlacement(D, hari, v, 'approved'); await D.query(`update vendors set kyc_status='pending' where id=$1`, [v]);
+    }
     await setPlacement(D, hari, FIX.vendor.suspendedFleet, 'suspended', 'Fixture: suspended for eligibility tests');
     for (const [v, n] of [[FIX.vendor.roadFleet, '000011110001'], [FIX.vendor.fixedFleet, '000011110002']] as const)
       await saveBank(D, finch, { vendor_id: v, account_holder: 'Placeholder Holder', account_number: n, ifsc: 'TEST0000001', bank_name: 'Placeholder Bank', account_type: 'current' });

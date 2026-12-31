@@ -2,11 +2,13 @@
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
-import { setReportingManager, escalateReview, approveCapException, approveFixedAmount, createMissingTrip, reviewMissingTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip, cancelDraft } from '@/lib/trips';
+import { setReportingManager, escalateReview, approveCapException, approveFixedAmount, createMissingTrip, reviewMissingTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip, cancelDraft, tripDateRuleOn } from '@/lib/trips';
 import { setAdvancePayee, linkExistingUtr, adminDecide, createBatch, financeDecide, managerDecide, recordPayment, returnPayment, decideReturn, reviewReimbursable, saveAdvance, submitAdvance, verifyBatch } from '@/lib/advances';
 import { correctReading, recordReading } from '@/lib/readings';
 import { closeTrip, confirmZeroAdvance } from '@/lib/trips';
 
+import { istDate, tripDateProblem } from '@/lib/time';
+import { invalid } from '@/lib/errors';
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const file = async (fd: FormData, k: string) => { const f = fd.get(k); return f instanceof File && f.size > 0 ? { filename: f.name, bytes: Buffer.from(await f.arrayBuffer()) } : undefined; };
 const plain = (fd: FormData) => Object.fromEntries([...fd.entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
@@ -27,6 +29,11 @@ export async function tripFormAction(_p: FormState, fd: FormData): Promise<FormS
   try {
     tripId = await run(async (db, a) => {
       const raw = tripInput(fd);
+      if (tripDateRuleOn()) {
+        const old = id ? (await db.query('select trip_date::text d, missing_reason from trips where id=$1', [id])).rows[0] : null;
+        const late = tripDateProblem(str(fd, 'trip_date'), istDate(new Date()), intent === 'missing' || !!old?.missing_reason, old?.d);
+        if (late) throw invalid({ trip_date: late });
+      }
       if (intent === 'missing') return (await createMissingTrip(db, a, raw, str(fd, 'missing_reason'))).id;
       const t = await saveRequisition(db, a, raw, { id });
       if (intent === 'submit') await submitRequisition(db, a, t.id, new Date(), str(fd, 'manager_id') || null);

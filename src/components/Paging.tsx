@@ -5,7 +5,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 export const PER_PAGE = 20;
 // Lists that page on the screen. The access grid, the consignment note and printed bills always show whole.
 const LISTS = 'main table tbody, main ul.inbox';
-const SKIP = '.lr, .print-sheet, .acl, [data-nopage], details.moregoods';
+const SKIP = '.lr, .print-sheet, .acl, [data-nopage]';
 
 /** On-screen paging for the lists the server sends whole: tick-box lists (hidden rows stay in their form, so ticks still submit)
  *  and the lines inside one record. Every other list is cut to 20 rows on the server by <Pager>, which leaves nothing to do here. */

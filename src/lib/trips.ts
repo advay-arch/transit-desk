@@ -7,7 +7,7 @@ import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } fr
 import { audit } from './audit';
 import { consumeEditAuthorisation } from './work';
 import { windowSql, TRIP_UNRESOLVED, type HistoryWindow } from './retention';
-import { CHARGES, LR_REQUIRED, MANDATORY } from './masters/registry';
+import { CHARGES, GSTIN_RE, LR_REQUIRED, MANDATORY, NEVER_REQUIRED } from './masters/registry';
 import { categoryOf } from './business';
 import { preLoadingCheck, effectiveBillingVendorId, type Issue } from './eligibility';
 import { ensureLane, checkPlaceClient } from './lanes';
@@ -17,6 +17,7 @@ import { isValidDate, istDate, fyOf } from './time';
 import { pumpRateGate } from './fuel';
 import { assertNoPodHold } from './podhold';
 import { rupeesToPaise } from './money';
+import { isLocalHost } from './db-target';
 
 export type Row = Record<string, any>;
 export const STATUS_LABEL: Record<string, string> = {
@@ -64,6 +65,9 @@ const EXTRA_KEYS = MANDATORY.filter((m) => m.key !== 'driver').map((m) => m.key)
 const DATE_EXTRA = new Set(['goods_invoice_date']);
 const FIELD_OF_ISSUE: [RegExp, string][] = [[/^(vehicle|insurance|permit|fitness)/, 'vehicle_id'], [/^vendor/, 'vehicle_id'], [/^client/, 'client_id'], [/^route/, 'route_id'], [/^driver/, 'driver_id']];
 
+/** Off only for the browser journeys, whose synthetic timeline is not today's; never off against a hosted database. */
+export const tripDateRuleOn = () => !(process.env.TD_ANY_TRIP_DATE && isLocalHost(process.env.DATABASE_URL ?? ''));
+
 export interface TripInput { [k: string]: any }
 
 /** Shape and format checks, no database reads. Returns clean values and field errors. */
@@ -93,6 +97,8 @@ export function cleanTripInput(raw: TripInput): { v: Row; e: Record<string, stri
   v.goods = goods;
   const tat = str('transit_days'); if (tat && !/^\d{1,2}$/.test(tat)) e.transit_days = 'Enter whole days, 0 to 99'; else v.transit_days = tat ? Number(tat) : null;
   const extra: Row = {}; for (const k of EXTRA_KEYS) { const s = String(raw.extra?.[k] ?? raw[`extra.${k}`] ?? '').trim(); if (s) { if (DATE_EXTRA.has(k) && !isValidDate(s)) e[`extra.${k}`] = 'Enter a valid date'; extra[k] = s; } }
+  for (const k of ['consignor_gstin', 'consignee_gstin']) if (extra[k]) { extra[k] = extra[k].toUpperCase(); if (!GSTIN_RE.test(extra[k])) e[`extra.${k}`] = 'Enter a valid 15-character GSTIN'; }
+  if (extra.gate_in && extra.gate_out && extra.gate_out < extra.gate_in) e['extra.gate_out'] = 'Gate-out cannot be before gate-in';
   v.extra = extra;
   const parsed = parseCharges((k) => raw.charges?.[k] ?? raw[`charges.${k}`]);
   Object.assign(e, parsed.errors); v.charges = parsed.charges;
@@ -149,7 +155,7 @@ async function validateForSubmit(db: Db, actor: Actor, t: Row, at: Date, requisi
   for (const k of ['origin_place_id', 'destination_place_id']) { const p = (await db.query('select status from places where id=$1', [t[k]])).rows[0]; if (!p || p.status !== 'active') e[k] = 'Select an active place'; }
   const veh = (await db.query('select status from vehicles where id=$1', [t.vehicle_id])).rows[0]; if (!veh) e.vehicle_id = 'Select a vehicle';
   if (client) for (const m of MANDATORY) {
-    if (client.mandatory_fields?.[m.key] !== true || m.key === 'consignee_address') continue; // the consignee picked on the requisition is the delivery address
+    if (client.mandatory_fields?.[m.key] !== true || m.key === 'consignee_address' || NEVER_REQUIRED.includes(m.key)) continue; // the consignee picked on the requisition is the delivery address
     if (m.key === 'driver' ? !t.driver_id : !String(t.extra?.[m.key] ?? '').trim()) e[m.key === 'driver' ? 'driver_id' : `extra.${m.key}`] = `${m.label} is required for this client`;
   }
   if (requisition) for (const m of MANDATORY) if (LR_REQUIRED.includes(m.key) && !String(t.extra?.[m.key] ?? '').trim()) e[`extra.${m.key}`] = `${m.label} is required`;
@@ -174,7 +180,7 @@ export async function saveRequisition(db: Db, actor: Actor, raw: TripInput, opts
   if (!clientInScope(actor, v.client_id)) throw forbidden('This client is outside your assigned scope');
   const vehicle = (await db.query('select * from vehicles where id=$1', [v.vehicle_id])).rows[0];
   if (!vehicle) throw invalid({ vehicle_id: 'Vehicle not found' });
-  if (!opts.id) { await pumpRateGate(db, new Date()); await assertNoPodHold(db, actor); } // Q5: no new trip until every daily pump rate is approved; then the POD revenue hold
+  if (!opts.id) { await pumpRateGate(db, new Date()); await assertNoPodHold(db, actor, v.client_id, effectiveBillingVendorId(vehicle)); } // Q5: no new trip until every daily pump rate is approved; then the POD revenue hold
   const sup = (await db.query('select name, supply_type from vendors where id=$1', [vehicle.primary_vendor_id])).rows[0];
   if (sup && sup.supply_type && sup.supply_type !== 'both' && (sup.supply_type === 'fixed') !== !!vehicle.fixed_vehicle) throw invalid({ vehicle_id: `${sup.name} supplies ${sup.supply_type === 'fixed' ? 'fixed' : 'ad hoc'} vehicles only, but this vehicle is ${vehicle.fixed_vehicle ? 'fixed' : 'ad hoc'}` });
   const billing = effectiveBillingVendorId(vehicle);

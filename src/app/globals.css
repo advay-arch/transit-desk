@@ -130,6 +130,9 @@ input:disabled, select:disabled, textarea:disabled { background: var(--surface-2
 input[type=checkbox], input[type=radio] { width: 16px; height: 16px; accent-color: var(--brand2); }
 .has-err input, .has-err select, .has-err textarea { border-color: var(--err); }
 .goods { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 8px; }
+.goods[hidden] { display: none; }
+.goods + .goods { margin-top: 8px; }
+.goods + button { margin-top: 8px; }
 .actions { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; align-items: center; }
 .inline-form { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
 .inline-form input, .inline-form select { width: auto; min-width: 140px; }
@@ -660,7 +663,6 @@ nav.flow ol { grid-template-columns: repeat(auto-fit, minmax(146px, 1fr)); }
 .stats strong { font-size: 22px; }
 .placesel .lbl { font-weight: 600; font-size: 12.5px; color: var(--muted); }
 .actions > .inline-form { margin: 0; }
-details.moregoods > summary { margin-top: 6px; }
 @media (max-width: 1100px) { table.stacked td { flex-wrap: wrap; justify-content: flex-end; } table.stacked td::before { margin-right: auto; } table.stacked td > div { flex: 1 0 100%; text-align: right; } }
 @media (prefers-reduced-motion: reduce) { .flow li.on, .stats > div:hover { transform: none; } .cardrows tbody tr { animation: none; } }
 
@@ -846,3 +848,12 @@ main p.muted:not(:has(button, a, input)) { padding: 14px 16px; border: 1px dashe
 .attach input[type=file] { display: block; max-width: 100%; }
 
 .must > .req { white-space: nowrap; }
+
+/* tabs that switch parts of one form, and the as-you-type message under a box */
+.tabs button[role=tab] { padding: 0 14px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-weight: 600; font-size: 13.5px; min-height: 36px; box-shadow: none; }
+.tabs button[role=tab][aria-selected=true] { color: #fff; background: var(--brand); border-color: var(--brand); }
+.tabs button[role=tab] small.err { margin-left: 6px; font-weight: 800; }
+.tabs button[role=tab][aria-selected=true] small.err { color: #fff; }
+.field.checked > div.err[role=alert] { display: none; }
+small.err.live { display: block; }
+.grid > p.wide { grid-column: 1 / -1; }

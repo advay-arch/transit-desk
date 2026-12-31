@@ -15,6 +15,8 @@ export async function setPlacement(db: Db, actor: Actor, vendorId: string, statu
   if (v.status === 'archived') throw conflict('Archived vendor');
   if (v.placement_status === status) throw conflict(`Placement is already ${status}`);
   await adminGuard(db, actor, 'vendor', vendorId, ['placement_status']);
+  // the order of the two steps, for every role: KYC first, then approval
+  if (status === 'approved' && v.kyc_status !== 'verified') throw invalid({ status: 'Verify this vendor\u2019s KYC first. A vendor can be approved only after KYC is verified' }, 'KYC is not verified yet');
   if ((status === 'suspended' || (status === 'pending' && v.placement_status === 'approved')) && !reason?.trim()) throw invalid({ reason: 'A reason is required' });
   const r = await db.query(
     `update vendors set placement_status=$2, placement_reason=$3, placement_by=$4, placement_at=now(), revision=revision+1, updated_by=$4, updated_at=now() where id=$1 returning *`,

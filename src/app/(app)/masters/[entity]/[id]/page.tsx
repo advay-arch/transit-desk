@@ -40,8 +40,8 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       const hist = (await db.query(`select e.at, e.action, e.reason, e.revision, e.from_state, e.to_state, emp.full_name from audit_events e left join employees emp on emp.id = e.actor_employee_id where e.entity_type=$1 and e.entity_id=$2 order by e.id desc limit 50`, [entity, id])).rows;
       return {
         next: entity === 'vendor' && sp.done ? await (async () => { // the next one waiting that this person can act on
-          for (const [ok, col, anchor] of [[can(actor, 'vendor.placement.set'), 'placement_status', ''], [can(actor, 'vendor.kyc.set'), 'kyc_status', '#kyc']] as const) {
-            const n = ok ? (await db.query(`select id, name from vendors where status='active' and ${col}='pending' and id<>$1 order by lower(name) limit 1`, [id])).rows[0] : null;
+          for (const [ok, cond, anchor] of [[can(actor, 'vendor.placement.set'), "placement_status='pending' and kyc_status='verified'", ''], [can(actor, 'vendor.kyc.set'), "kyc_status='pending'", '#kyc']] as const) {
+            const n = ok ? (await db.query(`select id, name from vendors where status='active' and ${cond} and id<>$1 order by lower(name) limit 1`, [id])).rows[0] : null;
             if (n) return { id: n.id as string, name: n.name as string, anchor };
           }
           return null;
@@ -82,7 +82,8 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
   if (entity === 'vendor') { if (row.placement_status !== 'approved') todo.push(row.placement_status === 'suspended' ? 'This vendor is suspended, so their vehicles cannot be used on trips.' : 'This vendor is not approved yet, so their vehicles cannot be used on trips.'); if (!d.bank) todo.push('Add bank details (bottom of this page) before this vendor can be paid.'); }
   if (entity === 'vehicle' && docs && docs <= soon) todo.push(`A document ${docs < istDate(new Date()) ? 'expired' : 'expires'} on ${docs}. Enter the renewed date under Documents below, attach the new copy and save.`);
   if (entity === 'rate_line' && row.approval_status !== 'approved') todo.push(`This rate is ${row.approval_status}, so trips cannot use it yet.${row.approval_status === 'rejected' ? ' Create a revision of this rate line to send it again.' : ''}`);
-  const approval = entity === 'vendor' && d.canPlace ? <ActionForm action={placementAction.bind(null, id)} label="Save approval">
+  const kycFirst = entity === 'vendor' && row.kyc_status !== 'verified' && row.placement_status !== 'approved';
+  const approval = entity === 'vendor' && d.canPlace && !kycFirst ? <ActionForm action={placementAction.bind(null, id)} label="Save approval">
     <select name="status" defaultValue={row.placement_status === 'pending' ? 'approved' : row.placement_status} aria-label="Vendor approval"><option value="pending">Pending</option><option value="approved">Approved</option><option value="suspended">Suspended</option></select>
     <input name="reason" placeholder="Reason (needed to suspend)" aria-label="Reason" /></ActionForm> : null;
   const notApproved = entity === 'vendor' && row.placement_status !== 'approved';
@@ -94,7 +95,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     <p><Link className="btn secondary sm" href={back}>← Back to list</Link></p>
     <h2>{title} {archived && <span className="badge bad">blocked</span>} {entity === 'vendor' && <span className={`badge ${row.placement_status === 'approved' ? 'good' : 'warn'}`}>vendor {row.placement_status}</span>}</h2>
     {todo.length > 0 && <div className="blocker" role="status"><strong>Before this is usable:</strong><ul>{todo.map((t) => <li key={t}>{t}</li>)}</ul>
-      {notApproved && (approval ?? <p>Ask an Operations Head, Finance Head or the Administrator to approve this vendor on this page.</p>)}
+      {notApproved && (approval ?? <p>{kycFirst ? <>KYC comes first. <a href="#kyc">Verify KYC below</a>, then the vendor can be approved.</> : 'Ask an Operations Head, Finance Head or the Administrator to approve this vendor on this page.'}</p>)}
       {rateApproval}</div>}
     {entity === 'vendor' && d.canKyc && row.kyc_status !== 'verified' && !archived && <p><a className="btn secondary sm" href="#kyc">{row.kyc_status === 'rejected' ? 'KYC was rejected: upload a corrected document ↓' : d.files.length ? 'KYC is pending: open the documents and verify ↓' : 'KYC is pending: upload the PAN card or GST certificate, then verify ↓'}</a></p>}
     {entity === 'vendor' && DONE[sp.done] && <div className="ok" role="status"><strong>{DONE[sp.done]}</strong>
@@ -122,7 +123,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       {notApproved ? null : approval}
       {row.placement_reason && <p className="muted">Last reason: {row.placement_reason}</p>}</div>}
     {entity === 'vendor' && <div className="card" id="kyc"><h3 style={{ marginTop: 0 }}>KYC <span className={`badge ${row.kyc_status === 'verified' ? 'good' : row.kyc_status === 'rejected' ? 'bad' : 'warn'}`}>{row.kyc_status}</span></h3>
-      <p className="muted">{row.kyc_status === 'verified' ? 'Verified.' : row.kyc_status === 'rejected' ? 'Rejected. Upload a corrected document under “Proof and documents” below; it then goes back to the KYC check.' : d.files.length ? `${d.files.length} document(s) attached. Uploading does not verify by itself: Finance or the Administrator opens them, then presses the button below.` : 'No document attached yet. Upload the PAN card or GST certificate under “Proof and documents” below, then verify.'} This does not stop trips.{row.kyc_note ? ` Last note: ${row.kyc_note}` : ''}</p>
+      <p className="muted">{row.kyc_status === 'verified' ? 'Verified.' : row.kyc_status === 'rejected' ? 'Rejected. Upload a corrected document under “Proof and documents” below; it then goes back to the KYC check.' : d.files.length ? `${d.files.length} document(s) attached. Uploading does not verify by itself: Finance or the Administrator opens them, then presses the button below.` : 'No document attached yet. Upload the PAN card or GST certificate under “Proof and documents” below, then verify.'} The vendor can be approved only after KYC is verified.{row.kyc_note ? ` Last note: ${row.kyc_note}` : ''}</p>
       {row.kyc_status !== 'verified' && d.files.length > 0 && <p>Documents: {d.files.map((x: any) => <span key={x.id}><a href={`/api/attachments/${x.id}`}>{x.original_name}</a> </span>)}</p>}
       {row.kyc_status !== 'verified' && !d.canKyc && <p className="muted">A Finance Head or the Administrator verifies KYC on this page.</p>}
       {d.canKyc ? <ActionForm action={kycAction.bind(null, id)} label="Save KYC status"><select name="status" defaultValue="verified" aria-label="KYC status"><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select><input name="reason" placeholder="Reason (required to reject)" aria-label="KYC reason" /></ActionForm> : null}</div>}

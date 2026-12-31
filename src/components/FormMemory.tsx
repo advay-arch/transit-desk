@@ -30,6 +30,7 @@ export function FormMemory({ user }: { user: string }) {
   const sent = useRef<{ form: HTMLFormElement; key: string; draft: string; from: string } | null>(null);
   const where = `${path}?${query}`;
   const filling = useRef(false); // our own restoring is not the person typing
+  const typedNow = useRef(new WeakSet<Element>()); // boxes typed in on this visit are never overwritten by an older draft
 
   const keyOf = (f: HTMLFormElement) => {
     const label = (x: HTMLFormElement) => x.querySelector('button[type=submit],button:not([type])')?.textContent?.trim() ?? '';
@@ -42,6 +43,7 @@ export function FormMemory({ user }: { user: string }) {
     const keep = (ev: Event) => {
       const e = ev.target as Field; const f = e.form;
       if (filling.current || !f || !posts(f) || !fields(f).includes(e)) return;
+      typedNow.current.add(e);
       const key = keyOf(f); const d = read(key) ?? { at: 0, values: {} };
       if (e.type === 'radio') for (const k of Object.keys(d.values)) if (k.startsWith(`${e.name}=`)) delete d.values[k];
       d.values[slot(e)] = isTick(e) ? e.checked : e.value; d.at = Date.now();
@@ -76,11 +78,12 @@ export function FormMemory({ user }: { user: string }) {
           if (done.has(f) || !posts(f) || !Object.keys(f).some((k) => k.startsWith('__react'))) continue;
           done.add(f);
           const key = keyOf(f); const d = read(key); if (!d) continue;
+          let back = 0;
           for (const slotName of Object.keys(d.values)) { // one at a time: a choice can change the list behind the next field
-            const e = fields(f).find((x) => slot(x) === slotName); if (!e) continue;
-            filling.current = true; fill(e, d.values[slotName]); filling.current = false; await wait(20);
+            const e = fields(f).find((x) => slot(x) === slotName); if (!e || typedNow.current.has(e)) continue;
+            filling.current = true; fill(e, d.values[slotName]); filling.current = false; back++; await wait(20);
           }
-          found.push(key); if (!gone) setRestored([...found]);
+          if (back) { found.push(key); if (!gone) setRestored([...found]); }
         }
       }
     })();

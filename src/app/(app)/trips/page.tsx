@@ -7,7 +7,7 @@ import { run } from '@/lib/server';
 import { listTrips, nextAction, STATUS_LABEL } from '@/lib/trips';
 import { can } from '@/lib/access';
 import { formatInr } from '@/lib/money';
-import { podRevenueHold, holdMessage } from '@/lib/podhold';
+import { podRevenueHold, holdMessage, holdsSeen } from '@/lib/podhold';
 
 /** The life of a trip, in order: each arrow counts the trips sitting there. */
 const FLOW: [string, string][] = [['todo', 'To complete'], ['requisition_review', 'Requisition review'], ['trip_draft', 'Trip draft'], ['final_review', 'Final review'], ['missing', 'Missing trips'], ['issued', 'LR issued']];
@@ -36,7 +36,7 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
     <Flow label="Trip stages" steps={FLOW.map(([k, label], i) => ({ label, n: d.counts[i], href: flowHref(k), on: sp.stage === k, info: k === 'issued' }))} />
     <div className="listbar"><FilterChips clear="/trips" chips={[(dateOk(sp.from) || dateOk(sp.to)) && `Trip date ${dateOk(sp.from) ?? 'start'} to ${dateOk(sp.to) ?? 'today'} (the complete period)`, !!sp.vendor && 'One vendor']} />
       <RangeSwitch path="/trips" full={sp.history === '1'} /></div>
-    {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} Existing requisitions and trips can still be worked. {d.podQueue && <Link href="/billing?view=pod">Open the POD queue →</Link>}</div>}
+    {holdsSeen(d.hold, d.actor).map((h) => <div key={`${h.kind}-${h.id}`} className="blocker" role="alert">{holdMessage(h, d.actor)} Existing requisitions and trips can still be worked. {d.podQueue && <Link href="/billing?view=pod">Open the POD queue →</Link>}</div>)}
     <form className="toolbar" role="search" action="/trips">
       <input name="q" defaultValue={sp.q} placeholder="LR, hard-copy ref, client, vehicle" aria-label="Search trips" />
       <select name="stage" defaultValue={sp.stage ?? ''} aria-label="Stage">{STAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
