@@ -18,9 +18,7 @@ export interface Field {
   options?: { value: string; label: string }[]; // enum
   refEntity?: string;         // ref
   lookupEntity?: string;      // lookup: stored as the list entry's name (spelled as in the list), picked from a managed list
-  group?: { key: string; label: string }[];     // group sub-keys (value validated against groupOptions)
-  groupOptions?: { value: string; label: string }[];
-  groupKind?: 'enum' | 'bool';
+  group?: { key: string; label: string }[];     // group of yes/no sub-keys
   pattern?: RegExp; patternMsg?: string;
   maxLen?: number;
   readOnlyOnEdit?: boolean;
@@ -103,11 +101,10 @@ export const MASTERS: Record<string, MasterDef> = {
         help: 'Contract rate: the price comes from this client\u2019s rate rows. Adhoc rate: the executive types the client price on each requisition.' },
       { key: 'vendor_cost_mode', label: 'Vendor cost method (retired)', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }], hidden: true, import: false },
       { key: 'vendor_share_pct', label: 'Vendor share of revenue (%)', type: 'pct', hidden: true, import: false },
-      { key: 'charge_rules', label: 'Client charge rules', type: 'group', group: CHARGES, groupKind: 'enum', groupOptions: [{ value: 'no', label: 'No' }, { value: 'record_only', label: 'Record only' }, { value: 'add_to_revenue', label: 'Add to revenue' }] },
       { key: 'incentive_basis', section: 'Incentive', label: 'Incentive based on', type: 'enum', options: [{ value: 'fixed', label: 'Fixed amount per month' }, { value: 'tonnage', label: 'Tonnage delivered in the month' }], help: 'Empty means no incentive.' },
       { key: 'incentive_amount_paise', label: 'Incentive amount (₹)', type: 'money', help: 'Fixed: the amount for a month. Tonnage: rupees per tonne above the level below.' },
       { key: 'incentive_min_tonnes', label: 'Tonnes a month to cross', type: 'decimal', help: 'Tonnage pays only on tonnes above this. Fixed pays once it is reached. Empty means from the first tonne.' },
-      { key: 'mandatory_fields', section: 'Required trip fields', label: 'Required trip fields', type: 'group', group: MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out'].includes(m.key)), groupKind: 'bool' },
+      { key: 'mandatory_fields', section: 'Required trip fields', label: 'Required trip fields', type: 'group', group: MANDATORY.filter((m) => !['container_number', 'seal_number', 'gate_in', 'gate_out'].includes(m.key)) },
     ],
   },
   place: {
@@ -338,11 +335,7 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
       const src = (blank ? {} : v) as Record<string, any>;
       for (const sub of f.group!) {
         const sv = src[sub.key];
-        if (f.groupKind === 'enum') {
-          const val = sv === undefined || sv === '' || sv === null ? 'no' : String(sv);
-          if (!f.groupOptions!.some((x) => x.value === val)) errors[`${f.key}.${sub.key}`] = `Invalid choice for ${sub.label}`;
-          g[sub.key] = val;
-        } else g[sub.key] = sv === true || sv === 'true' || sv === 'on' || sv === 'yes' || sv === 'Yes';
+        g[sub.key] = sv === true || sv === 'true' || sv === 'on' || sv === 'yes' || sv === 'Yes';
       }
       for (const k of Object.keys(src)) if (!f.group!.some((s) => s.key === k)) errors[`${f.key}.${k}`] = 'Unknown key';
       values[f.key] = g; continue;

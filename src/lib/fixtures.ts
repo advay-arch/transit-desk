@@ -110,12 +110,11 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     await createRecord(D, ines, 'client', {
       name: 'BuildCo', bill_format: 'standard', gstin: '07AAAAB0001C1Z5', address: '1 Synthetic Road, New Delhi', client_type: 'Infrastructure', billing_contact: 'Billing Desk', whatsapp_number: '9000000101',
       credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', revenue_mode: 'contract_rate',
-      charge_rules: { unloading: 'add_to_revenue', fastag: 'record_only' },
       mandatory_fields: { driver: true, consignee_address: true, goods_invoice_number: true, goods_invoice_date: true, eway_bill: true },
     }, { fixedId: FIX.client.buildco });
     await createRecord(D, ines, 'client', {
       name: 'Client B', bill_format: 'standard', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', client_type: 'Retail', billing_contact: 'AP Team', whatsapp_number: '9000000102',
-      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate', charge_rules: {}, mandatory_fields: { shipment_ref: true },
+      credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate', mandatory_fields: { shipment_ref: true },
     }, { fixedId: FIX.client.clientB });
 
     // Manager North and Invoicing-scoped-to-Client-B (need clients to exist)
@@ -201,7 +200,7 @@ async function seedPhase2(D: any) {
     await submitTrip(D, omar, fixedId); return reviewTrip(D, hari, fixedId, 'approve');
   };
   const buildco = { ...base, client_id: FIX.client.buildco, extra: { consignee_address: '9 Synthetic Site Rd, Jaipur', goods_invoice_number: 'INV-SYN-001', goods_invoice_date: '2027-01-28', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } };
-  await issueTrip(FIX.trip.lrA, { ...buildco, hard_lr_ref: FIX.hardLr.lrA, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, tonnes: '10', charges: { unloading: '500' }, goods: [{ description: 'Cement bags (synthetic)', packages: '200', gross_kg: '10200', net_kg: '10000' }] });
+  await issueTrip(FIX.trip.lrA, { ...buildco, hard_lr_ref: FIX.hardLr.lrA, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, tonnes: '10', charges: { unloading: '500', 'claim.unloading': '500' }, goods: [{ description: 'Cement bags (synthetic)', packages: '200', gross_kg: '10200', net_kg: '10000' }] });
   await issueTrip(FIX.trip.lrB, { ...buildco, hard_lr_ref: FIX.hardLr.lrB, route_id: FIX.route.r2, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi, tonnes: '10' });
   await issueTrip(FIX.trip.clientB, { ...base, client_id: FIX.client.clientB, hard_lr_ref: FIX.hardLr.clientB, route_id: FIX.route.r3, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, tonnes: '10', category: 'non_cement', extra: { shipment_ref: 'SHIP-SYN-9', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } }, asha); // Manager North is scoped to BuildCo, so the Operations Head reviews Client B
 

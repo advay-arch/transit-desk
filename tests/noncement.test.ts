@@ -48,13 +48,27 @@ describe('non-cement trips', () => {
       expect(ok).toMatchObject({ status: 'trip_draft', manual_vendor_cost_paise: '12450000' });
 
       const u = await saveRequisition(db, a.omar, req(tripDate)); await submitRequisition(db, a.omar, u.id);
-      const up = await reviewRequisition(db, a.north, u.id, 'approve', '', new Date(), { vendorCost: '124501' });
+      const up = await reviewRequisition(db, a.north, u.id, 'approve', '', new Date(), { vendorCost: '124501', charges: {} });
       expect(up).toMatchObject({ status: 'requisition_submitted', review_level: 'administrator' });
       await expectAppError(reviewRequisition(db, a.north, u.id, 'approve', '', new Date(), { vendorCost: '1' }), 'forbidden');
+      await expectAppError(reviewRequisition(db, a.asha, u.id, 'approve', '', new Date(), { vendorCost: '1' }), 'conflict', /closed/); // entered once
       const by = await reviewRequisition(db, a.asha, u.id, 'approve');
       expect(by.status).toBe('trip_draft'); expect(by.cap_exception_by).toBe(FIX.emp.asha); expect(by.review_level).not.toBe('administrator');
+      // raised before any LR is issued here, so the POD hold does not get in the way
+      const w = await saveRequisition(db, a.omar, req(tripDate)); await submitRequisition(db, a.omar, w.id);
+      const r = await saveRequisition(db, a.omar, req(tripDate)); await submitRequisition(db, a.omar, r.id);
       await submitTrip(db, a.omar, u.id);
       expect((await reviewTrip(db, a.hari, u.id, 'approve')).lr_no).toBeTruthy(); // one Administrator decision is enough
+
+      // if nobody has entered them by the final approval, the Head does, once
+      await reviewRequisition(db, a.north, w.id, 'approve', '', new Date(), { vendorCost: '100000' });
+      await db.query(`update trips set charges = charges - 'split' where id=$1`, [w.id]); await submitTrip(db, a.omar, w.id);
+      const issued = await reviewTrip(db, a.hari, w.id, 'approve', { costs: { vendorCost: '90000', charges: { unloading: '500' } } });
+      expect(issued.quote.components).toMatchObject({ vendorCost: '9000000', extraCost: { unloading: '50000' } });
+
+      // a return opens them again
+      await reviewRequisition(db, a.north, r.id, 'approve', '', new Date(), { vendorCost: '100000' }); await submitTrip(db, a.omar, r.id);
+      expect((await reviewTrip(db, a.hari, r.id, 'return', { reason: 'Wrong freight' })).charges.split).toBeUndefined();
     });
   });
 });

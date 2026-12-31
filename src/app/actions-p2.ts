@@ -37,7 +37,7 @@ export async function tripFormAction(_p: FormState, fd: FormData): Promise<FormS
 }
 
 /** The cost boxes on a non-cement approval; absent on every other form. */
-const costs = (fd: FormData) => fd.has('vendor_cost') ? { vendorCost: str(fd, 'vendor_cost'), charges: Object.fromEntries([...fd.entries()].filter(([k]) => k.startsWith('charges.')).map(([k, v]) => [k.slice(8), String(v)])) } : {};
+const costs = (fd: FormData) => fd.has('vendor_cost') ? { vendorCost: str(fd, 'vendor_cost'), dieselLitres: str(fd, 'diesel_litres'), pumpId: str(fd, 'pump_id'), noAdvance: fd.get('no_advance') === '1', charges: Object.fromEntries([...fd.entries()].filter(([k]) => k.startsWith('charges.')).map(([k, v]) => [k.slice(8), String(v)])) } : {};
 
 export async function tripStep(id: string, step: string, _p: FormState, fd: FormData): Promise<FormState> {
   try {
@@ -53,7 +53,7 @@ export async function tripStep(id: string, step: string, _p: FormState, fd: Form
         case 'approve_requisition': return reviewRequisition(db, a, id, 'approve', reason, new Date(), costs(fd));
         case 'return_requisition': return reviewRequisition(db, a, id, 'return', reason);
         case 'submit_trip': return submitTrip(db, a, id);
-        case 'approve_trip': return reviewTrip(db, a, id, 'approve', { quoteHash, rateLineId });
+        case 'approve_trip': return reviewTrip(db, a, id, 'approve', { quoteHash, rateLineId, costs: costs(fd) });
         case 'return_trip': return reviewTrip(db, a, id, 'return', { reason });
         case 'missing_approve': return reviewMissingTrip(db, a, id, 'approve', { quoteHash, rateLineId, costs: costs(fd) });
         case 'missing_return': return reviewMissingTrip(db, a, id, 'return', { reason });

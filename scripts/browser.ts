@@ -65,27 +65,29 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
   for (const [k, val] of Object.entries(v)) await omar.locator(`select[name=${k}]`).selectOption(val);
   await omar.locator('[name=extra\\.goods_invoice_number]').waitFor(); // client-driven fields appear after the client is chosen
   const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', transit_days: '2', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
-    'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500' };
-  for (const [k, val] of Object.entries(f)) await omar.locator(`[name="${k}"]`).fill(val);
+    'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500', 'charges.claim.unloading': '500' };
+  for (const [k, val] of Object.entries(f)) {
+    if (k.startsWith('charges.claim.')) await omar.getByRole('checkbox', { name: new RegExp(`${k.slice(14)}.*: billable`, 'i') }).check(); // the claim box appears only once ticked
+    await omar.locator(`[name="${k}"]`).fill(val);
+  }
   await omar.getByRole('button', { name: submit ? 'Save and submit requisition' : 'Save draft', exact: true }).click();
   await omar.waitForURL(/\/trips\/[0-9a-f-]{36}/); await omar.locator('main h2').first().waitFor();
   return omar.url().match(/\/trips\/([0-9a-f-]{36})/)![1];
 }
-async function issued(hard: string, over: Record<string, string> = {}) {
+// `costs` is the Operations Manager's break-up; the advance is raised from it when the LR is issued
+async function issued(hard: string, over: Record<string, string> = {}, costs: Record<string, string> = {}) {
   const omar = await as('omar'), hari = await as('hari');
   const id = await newTrip(omar, hard, over);
-  const north = await as('north'); await go(north, `/trips/${id}`); await act(north, 'Approve into trip draft');
+  const north = await as('north'); await go(north, `/trips/${id}`);
+  for (const [k, v] of Object.entries(costs)) await north.locator(`#decide [name="${k}"]`).fill(v);
+  if (costs['charges.unloading'] === '') await north.getByRole('checkbox', { name: /Unloading.*: billable/i }).uncheck();
+  if (costs.diesel_litres) await north.locator('#decide [name=pump_id]').selectOption(FIX.pump.sample);
+  if (!Object.keys(costs).length) await north.getByRole('checkbox', { name: /No advance for this trip/ }).check(); // Finance confirms it later
+  await act(north, 'Approve into trip draft');
   await go(omar, `/trips/${id}`); await act(omar, 'Submit trip for final review');
   await go(hari, `/trips/${id}`); await act(hari, 'Approve and issue LR'); await hari.getByRole('link', { name: 'Print LR' }).waitFor();
   const lr = (await hari.locator('main h2').first().innerText()).match(/TD-\d+/)![0];
   return { id, lr };
-}
-async function requestAdvance(id: string, f: Record<string, string>) {
-  const omar = await as('omar'); await go(omar, `/trips/${id}`);
-  const d = omar.locator('details', { hasText: 'Request the advance' }); await d.waitFor();
-  for (const [k, v] of Object.entries(f)) { const el = d.locator(`[name=${k}]`); if (k === 'pump_id' || k === 'basis') await el.selectOption(v); else await el.fill(v); }
-  await d.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click();
-  await Promise.race([d.waitFor({ state: 'detached' }), d.locator('.err').first().waitFor().then(async () => { throw new Error(`advance form: ${(await d.locator('.err').allInnerTexts()).join(' | ')}`); })]);
 }
 async function sheet(code: string, lrs: string[]) {
   const p = await as(code); await go(p, '/advances');
@@ -234,11 +236,10 @@ journey('Form memory: a half-filled form survives leaving it, and is forgotten o
 });
 
 journey('Trip issue, consignment-note print, quote hidden from Executive; ₹7,000 advance escalates Finance→Manager→Admin→Finance', async () => {
-  const { id, lr } = await issued(`B-ADV-${U()}`);
+  const { id, lr } = await issued(`B-ADV-${U()}`, {}, { vendor_cost: '6435.71', diesel_litres: '30.00' }); // advance: 70% of (6,435.71 + 2,850 diesel) + 500 unloading = 7,000
   const omar = await as('omar'); await go(omar, `/trips/${id}`); assert(!/Vendor cost|Margin/.test(await body(omar)), 'Executive sees financials');
-  const fin = await as('finch'); await go(fin, `/trips/${id}`); const q = await body(fin); assert(/12,500\.00/.test(q) && /10,000\.00/.test(q) && /2,500\.00/.test(q), 'quote is not 12,500 / 10,000 / 2,500');
+  const fin = await as('finch'); await go(fin, `/trips/${id}`); const q = await body(fin); assert(/12,500\.00/.test(q) && /6,435\.71/.test(q) && /2,714\.29/.test(q), 'quote is not 12,500 / 6,435.71 / 2,714.29: ' + q.slice(q.indexOf('Quote'), q.indexOf('Quote') + 700).replace(/\n/g, ' '));
   await fin.goto(`/trips/${id}/print`); await fin.locator('article.lr').first().waitFor(); assert(await fin.locator('article.lr').count() === 3, 'the LR does not print three copies'); const note = (await fin.locator('article.lr').allInnerTexts()).join('\n'); assert(/GOODS CONSIGNMENT NOTE/.test(note) && ['CONSIGNOR', 'CONSIGNEE', 'DRIVER'].every((c) => note.includes(`${c} COPY`)) && /LR\.No : \S+/.test(note), 'the consignment note is not filled');
-  await requestAdvance(id, { diesel_litres: '30.00', pump_id: FIX.pump.sample, cash_trf: '3000', fastag: '500', unloading: '500', bhatta: '150' });
   await go(fin, `/trips/${id}`); const adv = await body(fin); assert(/7,000\.00/.test(adv) && /2,850\.00/.test(adv) && /4,150\.00/.test(adv), 'advance split is not 7,000 / 2,850 / 4,150');
   await act(fin, 'Escalate to Manager');
   const north = await as('north'); await go(north, `/trips/${id}`); await act(north, 'Approve (Manager)');
@@ -250,7 +251,7 @@ journey('Trip issue, consignment-note print, quote hidden from Executive; ₹7,0
 
 journey('Independent batch: preparer cannot verify; mismatch refused; one UTR for a grouped vendor payment; duplicate UTR refused', async () => {
   const a = (globalThis as any).J4; assert(a, 'needs the advance journey');
-  const t2 = await issued(`B-GRP-${U()}`); await requestAdvance(t2.id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', diesel_litres: '20.00', pump_id: FIX.pump.sample, cash_trf: '2300' });
+  const t2 = await issued(`B-GRP-${U()}`, {}, { vendor_cost: '4100', 'charges.unloading': '', diesel_litres: '20.00' });
   const fin = await as('finch'); await go(fin, `/trips/${t2.id}`); await act(fin, 'Accept');
   const batch = await sheet('finch', [a.lr, t2.lr]);
   assert(/You prepared this sheet/.test(await body(fin)) && await btn(fin, 'Verify sheet').count() === 0, 'preparer is offered Verify');
@@ -270,7 +271,7 @@ journey('Independent batch: preparer cannot verify; mismatch refused; one UTR fo
 });
 
 journey('Diesel-only receipt is tracked without a UTR', async () => {
-  const t = await issued(`B-DSL-${U()}`); await requestAdvance(t.id, { basis: 'actual', basis_amount: '8142.86', basis_reason: 'Vendor billed actuals', diesel_litres: '60.00', pump_id: FIX.pump.sample });
+  const t = await issued(`B-DSL-${U()}`, {}, { vendor_cost: '2442.86', 'charges.unloading': '', diesel_litres: '60.00' });
   const fin = await as('finch'); await go(fin, `/trips/${t.id}`); await act(fin, 'Accept');
   const batch = await sheet('finch', [t.lr]); const casey = await as('casey'); await go(casey, `/advances/${batch}`); await act(casey, 'Verify sheet');
   assert(await casey.locator('[name=utr]').count() === 0, 'diesel-only group asks for a UTR');
@@ -414,13 +415,12 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
 
 journey('Whole chain, one record: advance returned → same-LR re-confirmation → payment → POD → invoice issued and posted → F&F → GST release → part receipt with TDS → closure with the client balance still owed', async () => {
   const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
-  const { id, lr } = await issued(`B-CHAIN-${U()}`, { trip_date: day(-3) });
+  const { id, lr } = await issued(`B-CHAIN-${U()}`, { trip_date: day(-3) }, { vendor_cost: '6000', 'charges.unloading': '' });
   const omar = await as('omar'), hari = await as('hari'), finch = await as('finch'), casey = await as('casey'), ines = await as('ines'), north = await as('north');
   const fin = async () => { await go(finch, `/trips/${id}`); return body(finch); };
   const asha = await as('asha'); await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
-  // 1. the advance is requested, then Finance returns it: Trip Approval reopens on the same record and the LR stays
-  await requestAdvance(id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', cash_trf: '3200', fastag: '1000' });
+  // 1. the advance reaches Finance on its own, then Finance returns it: Trip Approval reopens on the same record and the LR stays
   await go(finch, `/trips/${id}`); await act(finch, 'Return', { reason: 'Beneficiary needs correcting' });
   await go(hari, `/trips/${id}`); assert(await btn(hari, 'Re-confirm (LR stays)').count() === 1 && !(await btn(hari, 'Approve and issue LR').count()), 'Trip Approval was not reopened with the LR kept');
   assert((await hari.locator('main h2').first().innerText()).includes(lr), 'the reopened trip lost its LR');
@@ -664,7 +664,7 @@ journey('Finance Executive hand-offs: onboarding advance, Tally export and retur
   await go(finch, '/approvals'); assert(/Tally exports to approve/.test(await body(finch)), 'the export is not in the Head\u2019s approvals');
   await go(finch, eurl); await act(finch, 'Approve export'); assert((await fx.request.get(file)).status() === 200, 'the approved file cannot be downloaded');
   // returned payment
-  const t = await issued(`B-RET-${U()}`); await requestAdvance(t.id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', diesel_litres: '20.00', pump_id: FIX.pump.sample, cash_trf: '2300' });
+  const t = await issued(`B-RET-${U()}`, {}, { vendor_cost: '4100', 'charges.unloading': '', diesel_litres: '20.00' });
   await go(finch, `/trips/${t.id}`); await act(finch, 'Accept'); const batch = await sheet('finch', [t.lr]);
   const casey = await as('casey'); await go(casey, `/advances/${batch}`); await act(casey, 'Verify sheet');
   const pay = casey.locator('form', { has: casey.locator('[name=utr]') }).first(); const total = money((await pay.locator('[name=amount]').getAttribute('placeholder'))!.replace(/^.*\(/, ''));
@@ -985,6 +985,13 @@ journey('Non-cement: the rate asks only for revenue, the requisition takes no co
   await boss.getByText('Submit the trip for final review').first().waitFor();
   const [t] = await withOrg(FIX.orgA, async (db) => (await db.query('select status, manual_vendor_cost_paise from trips where id=$1', [id])).rows);
   assert(t.status === 'trip_draft' && String(t.manual_vendor_cost_paise) === '4000000', `the manager's cost was not saved: ${JSON.stringify(t)}`);
+  // entered once: the Head's final approval has no cost boxes, and the LR sends the advance to Finance
+  await go(omar, `/trips/${id}`); await act(omar, 'Submit trip for final review');
+  const hari = await as('hari'); await go(hari, `/trips/${id}`);
+  assert(await hari.locator('#decide [name=vendor_cost]').count() === 0, 'the Head was asked for the costs again');
+  await act(hari, 'Approve and issue LR'); await hari.getByRole('link', { name: 'Print LR' }).waitFor();
+  const [adv] = await withOrg(FIX.orgA, async (db) => (await db.query('select status from advances where trip_id=$1', [id])).rows);
+  assert(adv?.status === 'finance_review', `the advance did not reach Finance: ${JSON.stringify(adv)}`);
 });
 
 journey('Access Control Levels: one grid, people across and permissions down, no blank cells, bulk edit, save sticks after reload, reporting links editable, all Administrator-only', async () => {

@@ -3,10 +3,10 @@ import type { Db } from './db';
 import type { Actor } from './access';
 import { selectRate, type RateSelection } from './rates';
 import { effectiveBillingVendorId } from './eligibility';
-import { chargeRulesOn } from './dated';
 import { effectiveSettings, resolveAdvancePercent, contractTypeOf, type ContractType } from './workflow';
 import { CHARGES } from './masters/registry';
 import { isNonCement } from './business';
+import { findDieselRate } from './fuel';
 
 export interface Blocker { code: string; message: string }
 export interface Quote {
@@ -20,10 +20,14 @@ export interface Quote {
   rate: null | { id: string; line_ref: string; revision: number; business_model: string; signed_ref: string | null; applicable_from: string };
   candidates?: { id: string; line_ref: string }[];
   tripDate: string; at: string;
-  components: { base: string; charges: Record<string, string>; recordedOnly: Record<string, string>; revenue: string; vendorCost: string; margin: string };
+  components: { base: string; charges: Record<string, string>; extraCost?: Record<string, string>; recordedOnly: Record<string, string>; revenue: string; vendorCost: string; margin: string };
   vendorCostSource: string;
   advance: null | { pct: string; source: string; target: string };
-  policySource: { rate: string | null; advance: string; chargeRules: Record<string, string>; vendorCostMode: string };
+  policySource: { rate: string | null; advance: string; vendorCostMode: string };
+  freightFixed?: boolean;          // fixed vehicle: freight comes from the contract rate
+  advancePct?: string | null;      // shown while the manager is still typing costs
+  /** Set when the Operations Manager keyed the cost break-up: what the advance is made of (paise, litres as text). */
+  split?: { litres: string; pumpId: string | null; ratePaise: string | null; rateSource: string | null; rateId: string | null; diesel: string; loading: string; unloading: string; fastag: string; bhatta: string; other: string; cashTrf: string };
   retainedInputs?: Record<string, unknown>; // monthly rental inputs kept for Phase 4
   hash: string;
 }
@@ -47,13 +51,12 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   const adhocRevenue = (client.revenue_mode ?? 'contract_rate') === 'adhoc_rate'; const fixedVeh = !!vehicle.fixed_vehicle;
   // A contract rate row is needed for the client price (contract clients) and for a fixed vehicle's vendor cost. Ad hoc client + ad hoc vehicle needs neither.
   const sel: RateSelection = (adhocRevenue && !fixedVeh) ? { status: 'none', rate: null, candidates: [], reason: '' } : await selectRate(db, actor, { clientId: trip.client_id, tripDate: trip.trip_date, at, vendorId: billingVendor, routeId: trip.route_id, vehicleId: trip.vehicle_id, rateLineId: opts.rateLineId ?? trip.rate_line_id ?? null, category: trip.category });
-  const zero = { base: '0', charges: {}, recordedOnly: {}, revenue: '0', vendorCost: '0', margin: '0' };
+  const zero = { base: '0', charges: {}, extraCost: {}, recordedOnly: {}, revenue: '0', vendorCost: '0', margin: '0' };
   const settings = await effectiveSettings(db, at);
-  const rules = await chargeRulesOn(db, actor, trip.client_id, trip.trip_date);
   const warnings: Blocker[] = [];
   const q: Omit<Quote, 'hash'> = {
     ok: false, blockers, warnings, rate: null, tripDate: trip.trip_date, at: at.toISOString(), components: zero, vendorCostSource: 'none', advance: null,
-    policySource: { rate: null, advance: 'none', chargeRules: rules, vendorCostMode: 'pending' },
+    policySource: { rate: null, advance: 'none', vendorCostMode: 'pending' },
   };
   const seal = (x: Omit<Quote, 'hash'>): Quote => ({ ...x, ok: x.blockers.length === 0, hash: createHash('sha256').update(JSON.stringify({ r: x.rate?.id, rv: x.rate?.revision, c: x.components, a: x.advance, b: x.blockers.map((b) => b.code), w: (x.warnings ?? []).map((b) => b.code), t: x.contractType })).digest('hex').slice(0, 24) });
 
@@ -68,6 +71,7 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   const nonCement = isNonCement(r.business_type); q.nonCement = nonCement;
   const contractType = contractTypeOf({ category: trip.category ?? (nonCement ? 'non_cement' : r.advance_category), fixedVehicle: !!vehicle.fixed_vehicle, businessModel: r.business_model });
   q.contractType = contractType;
+  q.freightFixed = fixedVeh && !nonCement;
   if (sel.rate) q.rate = { id: r.id, line_ref: r.line_ref, revision: r.revision, business_model: r.business_model, signed_ref: r.signed_ref, applicable_from: r.applicable_from };
   if (sel.rate) q.policySource.rate = `${r.line_ref} rev ${r.revision}${r.signed_ref ? ` (${r.signed_ref})` : ''}`;
 
@@ -97,15 +101,26 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   }
   if (base === null) return seal(q);
 
-  // Charges: only client-enabled charges join revenue; "record only" ones are kept on the quote but never billed.
-  let revenue = base; const added: Record<string, string> = {}; const recorded: Record<string, string> = {};
+  // Charges are always a cost. Only the amount marked billable to the client joins revenue.
+  let revenue = base; let extra = 0n; const billed: Record<string, string> = {}; const extraCost: Record<string, string> = {};
   for (const c of CHARGES) {
     const amt = big(trip.charges?.[c.key]);
     if (!amt || amt <= 0n) continue;
-    const rule = rules[c.key] ?? 'no';
-    if (rule === 'add_to_revenue') { revenue += amt; added[c.key] = amt.toString(); }
-    else if (rule === 'record_only') recorded[c.key] = amt.toString();
-    else blockers.push({ code: 'charge_not_enabled', message: `${c.label} is not enabled for this client, so it cannot be added to revenue` });
+    extra += amt; extraCost[c.key] = amt.toString();
+    const claim = big(trip.charges?.[`claim.${c.key}`]);
+    if (claim && claim > 0n) { revenue += claim; billed[c.key] = claim.toString(); }
+  }
+  // Diesel from the manager's break-up: valued at the pump location's approved rate for the trip date.
+  const split = trip.charges?.split === '1';
+  const litres = String(trip.charges?.diesel_litres ?? ''); let diesel = 0n; let pumpId: string | null = null; let dRate: { ratePaise: number | null; id: string | null; status: string; rateDate: string | null } | null = null;
+  if (split && Number(litres) > 0) {
+    const pump = trip.charges?.pump_id ? (await db.query("select * from petrol_pumps where id=$1 and status='active'", [trip.charges.pump_id])).rows[0] : null;
+    if (!pump) blockers.push({ code: 'diesel', message: 'Select an active petrol pump for the diesel' });
+    else {
+      pumpId = pump.id; dRate = await findDieselRate(db, { date: trip.trip_date, location: pump.location, state: pump.state });
+      if (dRate.status === 'approved' || dRate.status === 'earlier_approved') { diesel = (BigInt(dRate.ratePaise!) * BigInt(Math.round(Number(litres) * 100)) + 50n) / 100n; extra += diesel; extraCost.diesel = diesel.toString(); }
+      else blockers.push({ code: 'diesel', message: `No approved diesel rate for ${pump.location}, ${pump.state} on or before ${trip.trip_date}. Ask Finance to approve one.` });
+    }
   }
 
   // Vendor cost: a fixed vehicle is paid the contract rate; an ad hoc vehicle is paid what was typed on the requisition (a contract rate that carries a vendor cost is the fallback).
@@ -119,20 +134,21 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
     cost = rateVendorCost;
     if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: fixedVeh ? 'This fixed vehicle has no vendor rate on its contract row for this client and lane' : 'Enter the vendor cost for this ad hoc vehicle' });
   }
-  q.components = { base: base.toString(), charges: added, recordedOnly: recorded, revenue: revenue.toString(), vendorCost: (cost ?? 0n).toString(), margin: (cost === null ? 0n : revenue - cost).toString() };
+  const total = cost === null ? null : cost + extra; // the trip's full cost: vendor plus additional charges
+  q.components = { base: base.toString(), charges: billed, extraCost, recordedOnly: {}, revenue: revenue.toString(), vendorCost: (cost ?? 0n).toString(), margin: (total === null ? 0n : revenue - total).toString() };
   q.vendorCostSource = source; q.policySource.vendorCostMode = source;
-  if (cost !== null && revenue > 0n) {
-    const pct = (Number(revenue - cost) * 100 / Number(revenue)).toFixed(1);
+  if (total !== null && revenue > 0n) {
+    const pct = (Number(revenue - total) * 100 / Number(revenue)).toFixed(1);
     if (fixedVeh && !nonCement) {
       const minPct = String(settings.advance_policy.min_margin_fixed_pct ?? '5').trim() || '5'; // Administrator setting, up to 2 decimals
-      if ((revenue - cost) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100))) {
+      if ((revenue - total) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100))) {
         q.needsAdmin = !trip.cap_exception_by;
         const m = `A fixed vehicle must earn at least ${minPct}% margin. This trip earns ${pct}%. Only an Administrator can approve this.`;
         if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${m} Approved.` }); else blockers.push({ code: 'fixed_min_margin', message: m });
       }
-    } else if (nonCement ? cost > revenue : revenue <= cost) {
+    } else if (nonCement ? total > revenue : revenue <= total) {
       q.needsAdmin = !trip.cap_exception_by;
-      const m = `${nonCement ? 'Vendor cost is more than the revenue' : 'Revenue is not higher than the vendor cost'} (${pct}% margin). Only an Administrator can approve this.`;
+      const m = `${nonCement ? 'Total cost is more than the revenue' : 'Revenue is not higher than the total cost'} (${pct}% margin). Only an Administrator can approve this.`;
       if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${m} Approved.` }); else blockers.push({ code: 'margin_not_positive', message: m });
     }
   }
@@ -145,10 +161,24 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
       if (trip.cap_exception_by) warnings.push({ code: 'cost_over_cap_excepted', message: `${m} Exception approved.` }); else blockers.push({ code: 'cost_over_cap', message: m });
     }
   }
+  const pct = resolveAdvancePercent({ rateOverride: r.advance_override_pct, clientDefault: client.default_advance_pct, contractType, settings });
+  q.advancePct = pct.pct;
   if (cost !== null) {
-    const pct = resolveAdvancePercent({ rateOverride: r.advance_override_pct, clientDefault: client.default_advance_pct, contractType, settings });
     q.policySource.advance = pct.source;
-    if (pct.pct !== null) q.advance = { pct: pct.pct, source: pct.source, target: ((cost * bp(pct.pct) + 5000n) / 10000n).toString() };
+    if (pct.pct !== null) {
+      const part = (amount: bigint) => (amount * bp(pct.pct!) + 5000n) / 10000n;
+      let target = part(cost);
+      if (split) {
+        // the % applies to freight, diesel and other charges; the rest is advanced in full
+        const at = (k: string) => BigInt(extraCost[k] ?? 0);
+        const share = part(cost + diesel + at('other'));
+        target = share + at('loading') + at('unloading') + at('fastag') + at('driver_bhatta') + at('detention');
+        if (diesel > share) blockers.push({ code: 'diesel', message: 'The diesel is worth more than the advance share of freight, diesel and other charges. Reduce the litres.' });
+        q.split = { litres: Number(litres || 0).toFixed(2), pumpId, ratePaise: dRate?.ratePaise == null ? null : String(dRate.ratePaise), rateSource: dRate?.ratePaise == null ? null : dRate.status === 'approved' ? `approved ${dRate.rateDate}` : `latest earlier approved ${dRate.rateDate}`, rateId: dRate?.id ?? null,
+          diesel: diesel.toString(), loading: at('loading').toString(), unloading: at('unloading').toString(), fastag: at('fastag').toString(), bhatta: at('driver_bhatta').toString(), other: at('detention').toString(), cashTrf: (share - diesel).toString() };
+      }
+      q.advance = { pct: pct.pct, source: pct.source, target: target.toString() };
+    }
   }
   return seal(q);
 }

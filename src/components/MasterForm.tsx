@@ -70,9 +70,7 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
             <select id={id} name={f.key} defaultValue={v ?? ''} disabled={dis} onChange={f.key === 'client_id' ? (ev) => setCl(ev.target.value) : undefined}><option value="">{f.required ? 'Select…' : '—'}</option>
               {(refOptions[f.refEntity!] ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>);
           else if (f.type === 'group') input = (
-            <div className="subgrid">{f.group!.map((s) => f.groupKind === 'enum'
-              ? <label key={s.key}>{s.label}<select name={`${f.key}.${s.key}`} defaultValue={v?.[s.key] ?? 'no'} disabled={dis}>{f.groupOptions!.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select><Err m={e[`${f.key}.${s.key}`]} /></label>
-              : <label key={s.key} className="chk"><input type="checkbox" name={`${f.key}.${s.key}`} defaultChecked={!!v?.[s.key]} disabled={dis} /> {s.label}</label>)}</div>);
+            <div className="subgrid">{f.group!.map((s) => <label key={s.key} className="chk"><input type="checkbox" name={`${f.key}.${s.key}`} defaultChecked={!!v?.[s.key]} disabled={dis} /> {s.label}</label>)}</div>);
           else if (f.type === 'longtext') input = <textarea id={id} name={f.key} defaultValue={v ?? ''} disabled={dis} rows={3} />;
           else if (f.suggest) input = (<><input id={id} name={f.key} list={`${id}-l`} defaultValue={v ?? ''} disabled={dis} maxLength={f.maxLen} autoComplete="off" aria-invalid={!!e[f.key]} /><datalist id={`${id}-l`}>{((f.suggest === 'city' ? CITIES : DISTRICTS)[st] ?? []).map((n) => <option key={n} value={n} />)}</datalist></>);
           else input = <input id={id} name={f.key} type={f.type === 'date' ? 'date' : f.type === 'datetime' ? 'datetime-local' : 'text'} inputMode={['int', 'pct', 'decimal', 'money'].includes(f.type) ? 'decimal' : undefined}

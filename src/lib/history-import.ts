@@ -38,10 +38,11 @@ export const HISTORY = {
       { h: 'category', note: 'cement or non_cement' }, { h: 'transit_days', note: 'Delivery days (TAT); needed before the requisition can be submitted' }, { h: 'driver_name', note: 'Exact driver name from the Driver Master' },
       { h: 'goods_description', note: 'One goods line' }, { h: 'goods_packages', note: 'Packages' }, { h: 'goods_gross_kg', note: 'Gross kg' }, { h: 'goods_net_kg', note: 'Net kg, not above gross' },
       ...EXTRA_COLS.map((k) => ({ h: k, note: 'Optional trip detail' })),
-      ...CHARGES.map((c) => ({ h: `charge_${c.key}`, note: `${c.label} charge, rupees` })),
+      ...CHARGES.map((c) => ({ h: `charge_${c.key}`, note: `${c.label} charge, rupees (a cost)` })),
+      ...CHARGES.map((c) => ({ h: `claim_${c.key}`, note: `${c.label} billable to the client, rupees; leave empty if not billable` })),
     ] as Col[],
     example: ['LR-12345', '2026-12-24', 'Sample Client', 'DL01AB1234', 'Delhi - Jaipur', 'Sample Consignee', '25.5', 'cement', '2', '', 'Cement bags', '500', '25500', '25400',
-      ...EXTRA_COLS.map(() => ''), ...CHARGES.map(() => '')],
+      ...EXTRA_COLS.map(() => ''), ...CHARGES.map(() => ''), ...CHARGES.map(() => '')],
   },
   opening_balances: {
     label: 'Opening balances (clients and vendors)',
@@ -213,10 +214,10 @@ async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: 
     origin_place_id: from?.id, destination_place_id: to?.id, consignee: raw.consignee, tonnes: raw.tonnes, category: raw.category, transit_days: raw.transit_days,
     goods: raw.goods_description || raw.goods_packages || raw.goods_gross_kg || raw.goods_net_kg ? [{ description: raw.goods_description, packages: raw.goods_packages, gross_kg: raw.goods_gross_kg, net_kg: raw.goods_net_kg }] : [],
     extra: Object.fromEntries(EXTRA_COLS.filter((k) => raw[k]).map((k) => [k, raw[k]])),
-    charges: Object.fromEntries(CHARGES.filter((c) => raw[`charge_${c.key}`]).map((c) => [c.key, raw[`charge_${c.key}`]])),
+    charges: Object.fromEntries(CHARGES.flatMap((c) => [[c.key, raw[`charge_${c.key}`]], [`claim.${c.key}`, raw[`claim_${c.key}`]]]).filter(([, v]) => v)),
   };
   const { e } = cleanTripInput(input);
-  for (const [k, m] of Object.entries(e)) if (!(k.endsWith('_id') && !input[k]) ) errors.push(`${k.replace(/^charges\./, 'charge_').replace(/^extra\./, '').replace(/^goods\.0\./, 'goods_')}: ${m}`);
+  for (const [k, m] of Object.entries(e)) if (!(k.endsWith('_id') && !input[k]) ) errors.push(`${k.replace(/^charges\.claim\./, 'claim_').replace(/^charges\./, 'charge_').replace(/^extra\./, '').replace(/^goods\.0\./, 'goods_')}: ${m}`);
   if (raw.hard_lr_ref) {
     const k = raw.hard_lr_ref.toLowerCase();
     if (seen.has(k)) errors.push(`hard_lr_ref: duplicate of row ${seen.get(k)} in this file`); else seen.set(k, n);

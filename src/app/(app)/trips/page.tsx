@@ -22,6 +22,8 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
     counts: await (async () => { const out: number[] = []; for (const [stage] of FLOW) out.push((await listTrips(db, a, { stage, q: sp.q, clientId: sp.client || undefined, mine: sp.mine === '1', limit: 1, window: { asOf: istDate(new Date()), history: true } })).total); return out; })(),
     res: await listTrips(db, a, { q: sp.q, status: sp.status || undefined, stage: sp.stage || undefined, clientId: sp.client || undefined, sort: sp.sort, mine: sp.mine === '1', forMe: sp.forme === '1', page, limit: 20, vendorId: sp.vendor || undefined, from: dateOk(sp.from), to: dateOk(sp.to), window: { asOf: istDate(new Date()), history: sp.history === '1' || !!(sp.q || sp.status || sp.stage || sp.client || sp.vendor) } }),
     clients: (await db.query(`select id, name from clients where status='active' ${a.assignedClientIds.length ? 'and id = any($1)' : ''} order by name`, a.assignedClientIds.length ? [a.assignedClientIds] : [])).rows,
+    // the rows this person can decide right now get a Review button
+    mineToReview: can(a, 'trip.review') ? (await Promise.all(['requisition_submitted', 'trip_submitted'].map((status) => listTrips(db, a, { status, forMe: true, limit: 200 })))).flatMap((r) => r.rows.map((x) => x.id as string)) : [],
     create: can(a, 'trip.create'), fin: can(a, 'trip.financials.view'), actor: a, hold: can(a, 'trip.create') ? await podRevenueHold(db, a.orgId) : null,
     podQueue: can(a, 'report.counts'),
   }));
@@ -50,7 +52,7 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
         <td data-label="LR"><Link href={`/trips/${t.id}?back=${back}`}>{t.lr_no ?? t.hard_lr_ref ?? 'Draft'}</Link>{t.lr_no && <div className="muted">{t.hard_lr_ref}</div>}</td>
         <td data-label="Client">{t.client_name}</td><td data-label="Vehicle">{t.vehicle_number}</td><td data-label="Trip date">{t.trip_date}</td>
         <td data-label="Stage"><span className={`badge ${t.status === 'issued' ? 'good' : t.status.includes('returned') ? 'bad' : 'warn'}`}>{STATUS_LABEL[t.status]}</span></td>
-        <td data-label="Next">{n.label}{n.role && <div className="muted">{n.role}</div>}</td>
+        <td data-label="Next">{n.label}{n.role && <div className="muted">{n.role}</div>}{d.mineToReview.includes(t.id) && <Link className="btn sm" href={`/trips/${t.id}?back=${back}#decide`} aria-label={`Review ${t.lr_no ?? t.hard_lr_ref ?? 'draft'}`}>Review</Link>}</td>
         {d.fin && <td data-label="Revenue">{t.quote?.components ? formatInr(t.quote.components.revenue) : '—'}</td>}</tr>); })}
       {!d.res.rows.length && <tr><td colSpan={d.fin ? 7 : 6} className="muted">No trips match these filters.</td></tr>}</tbody></table>
     {pages > 1 && <nav className="pager" aria-label="Pages"><span>{(page - 1) * d.res.limit + 1}–{Math.min(page * d.res.limit, d.res.total)} of {d.res.total}</span>

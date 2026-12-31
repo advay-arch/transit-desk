@@ -37,7 +37,7 @@ export interface Exclusion { trip_id: string; lr_no: string; code: string; reaso
 /** One LR's vendor-side money, from the same facts the trip settlement inputs show. */
 async function lrMoney(db: Db, t: Row) {
   const adv = (await db.query('select * from advances where trip_id=$1', [t.id])).rows[0] ?? null;
-  const cost = t.fixed_vendor_amount_paise != null ? big(t.fixed_vendor_amount_paise) : t.quote?.components?.vendorCost != null ? big(t.quote.components.vendorCost) : null;
+  const cost = t.fixed_vendor_amount_paise != null ? big(t.fixed_vendor_amount_paise) : t.quote?.components?.vendorCost != null ? big(t.quote.components.vendorCost) + Object.values(t.quote.components.extraCost ?? {}).reduce((x: bigint, v) => x + big(v), 0n) : null; // total freight paid
   const adj = (await db.query(`select a.*, coalesce((select sum(amount_paise) from adjustment_payments x where x.adjustment_id=a.id),0)::text paid from adjustments a where a.trip_id=$1 and a.status='approved'`, [t.id])).rows;
   const ok = adj.filter((a) => !(needsAdmin(a) && !a.admin_approved_by));
   const pays = adv ? (await db.query(`select p.utr, pa.amount_paise::text amt from payment_allocations pa join advance_payments p on p.id=pa.payment_id where pa.advance_id=$1 and p.status='recorded' order by p.recorded_at`, [adv.id])).rows : [];

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { setKyc, gstHistory } from '../src/lib/masters/vendor';
 import { updateRecord, listRecords } from '../src/lib/masters/service';
 import { saveAttachment, listAttachments } from '../src/lib/files';
-import { addPumpDiscount, pumpDiscountOn, addChargePolicy, chargeRulesOn } from '../src/lib/dated';
+import { addPumpDiscount, pumpDiscountOn } from '../src/lib/dated';
 import { commitImport, previewImport } from '../src/lib/imports';
 import { loadActor } from '../src/lib/access';
 import { FIX, as, expectAppError } from './helpers';
@@ -47,7 +47,7 @@ describe('vendor KYC, contacts and GST history', () => {
   });
 });
 
-describe('dated petrol-pump discount and client charge policy', () => {
+describe('dated petrol-pump discount', () => {
   const NOW = new Date('2027-01-10T04:00:00Z');
   it('discount applies from its start date only; Finance only; not retroactive', async () => {
     await as(FIX.emp.ines, (db, a) => expectAppError(addPumpDiscount(db, a, FIX.pump.sample, { effective_from: '2027-02-01', discount: '2' }, NOW), 'forbidden'));
@@ -60,21 +60,6 @@ describe('dated petrol-pump discount and client charge policy', () => {
       expect(await pumpDiscountOn(db, FIX.pump.sample, '2027-02-01')).toBe(225);
       await expectAppError(addPumpDiscount(db, a, FIX.pump.sample, { effective_from: '2027-02-01', discount: '3' }, NOW), 'validation', 'effective_from');
     });
-  });
-  it('charge policy is dated, prospective, and respects client scope', async () => {
-    await as(FIX.emp.ines, async (db, a) => {
-      const base = await chargeRulesOn(db, a, FIX.client.buildco, '2027-02-10');
-      await expectAppError(addChargePolicy(db, a, FIX.client.buildco, { effective_from: '2027-01-01', charge_rules: { unloading: 'no' } }, NOW), 'validation', 'effective_from');
-      await expectAppError(addChargePolicy(db, a, FIX.client.buildco, { effective_from: '2027-03-01', charge_rules: { unloading: 'sometimes' } }, NOW), 'validation');
-      await addChargePolicy(db, a, FIX.client.buildco, { effective_from: '2027-03-01', charge_rules: { unloading: 'no', detention: 'add_to_revenue' }, reason: 'Contract amendment' }, NOW);
-      expect(await chargeRulesOn(db, a, FIX.client.buildco, '2027-02-28')).toEqual(base);
-      expect(await chargeRulesOn(db, a, FIX.client.buildco, '2027-03-01')).toMatchObject({ unloading: 'no', detention: 'add_to_revenue' });
-    });
-    await as(FIX.emp.rohan, async (db, a) => {
-      await expectAppError(addChargePolicy(db, a, FIX.client.buildco, { effective_from: '2027-03-01', charge_rules: {} }, NOW), 'forbidden');
-      await expectAppError(chargeRulesOn(db, a, FIX.client.buildco, '2027-03-01'), 'not_found');
-    });
-    await as(FIX.emp.hari, (db, a) => expectAppError(addChargePolicy(db, a, FIX.client.buildco, { effective_from: '2027-03-01', charge_rules: {} }, NOW), 'forbidden'));
   });
 });
 

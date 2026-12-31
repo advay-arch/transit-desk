@@ -1,7 +1,8 @@
 import { notify, RECIPIENT_ROLES } from './notify';
+import type { Quote } from './pricing';
 import ExcelJS from 'exceljs';
 import type { Db } from './db';
-import { type Actor, can, advanceRouting, requireAbility, managerInScope, isSelf, notOwner, isAdmin } from './access';
+import { type Actor, can, advanceRouting, requireAbility, managerInScope, isSelf, notOwner, isAdmin, loadActor } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { findDieselRate } from './fuel';
@@ -82,7 +83,8 @@ export async function saveAdvance(db: Db, actor: Actor, tripId: string, raw: Adv
   if (!q.advance && basis === 'quote') throw conflict('No advance percentage resolves for this trip (set a rate override, client default or category)');
   const pct = q.advance?.pct ?? (fixedAmt !== null ? (await effectiveSettings(db)).advance_policy.fixed_pct : await resolvePctForActual(db, t));
   const pctBp = BigInt(Math.round(Number(pct) * 100));
-  const target = (basisAmount * pctBp + 5000n) / 10000n;
+  // with the manager's break-up the target is not a flat % of freight (see buildQuote)
+  const target = q.split && basis === 'quote' && q.advance ? BigInt(q.advance.target) : (basisAmount * pctBp + 5000n) / 10000n;
   const c: Record<string, bigint> = {}; for (const k of COMPONENTS) c[k] = money((raw as any)[k], k, e);
 
   // Diesel: trip date, pump location and state; pending same-day rate needs Finance review; manual only where policy allows.
@@ -139,6 +141,23 @@ export async function saveAdvance(db: Db, actor: Actor, tripId: string, raw: Adv
   await ev(db, actor, a.id, existing ? 'revised' : 'created', existing?.status ?? null, 'draft', null, { total: total.toString(), target: target.toString() });
   await audit(db, actor, { entityType: 'advance', entityId: a.id, action: existing ? 'revise' : 'create', scope: { clientId: t.client_id } });
   return { ...a, unallocated_paise: (target - total).toString() };
+}
+/**
+ * Raises the advance from the Operations Manager's cost break-up when the LR is issued, and sends it to Finance.
+ * A trip above revenue only gets this far with an Administrator's exception, so it goes to Finance too.
+ */
+export async function autoAdvance(db: Db, actor: Actor, approver: string, t: Row, q: Quote): Promise<void> {
+  const s = q.split; if (!s || t.charges?.no_advance === '1' || !q.advance || BigInt(q.advance.target) <= 0n) return;
+  const target = BigInt(q.advance.target); const diesel = BigInt(s.diesel);
+  const discount = s.pumpId ? (Number(s.litres) ? (BigInt(Math.round(Number(s.litres) * 100)) * BigInt(await pumpDiscountOn(db, s.pumpId, t.trip_date)) + 50n) / 100n : 0n) : 0n;
+  // whoever raised the trip corrects a returned advance; if they cannot request one, the approver who cleared the cost can
+  const requestedBy = can(await loadActor(db, t.created_by), 'advance.request') ? t.created_by : approver;
+  const a = (await db.query(`insert into advances (org_id, trip_id, requested_by, basis, basis_amount_paise, pct, pct_source, target_paise, diesel_litres, diesel_rate_paise, diesel_rate_source, diesel_rate_id, pump_id, diesel_paise, diesel_discount_paise, cash_trf_paise, fastag_paise, loading_paise, unloading_paise, bhatta_paise, other_paise, total_paise, bank_paise, vendor_id, contract_type, status)
+    values ($1,$2,$3,'quote',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$7,$21,$22,$23,$24) returning *`,
+    [actor.orgId, t.id, requestedBy, q.components.vendorCost, q.advance.pct, q.advance.source, target.toString(), s.litres, s.ratePaise, s.rateSource, s.rateId, s.pumpId, s.diesel, discount.toString(), s.cashTrf, s.fastag, s.loading, s.unloading, s.bhatta, s.other, (target - diesel).toString(), t.billing_vendor_id, q.contractType ?? null, 'finance_review'])).rows[0];
+  await ev(db, actor, a.id, 'created', null, 'draft', 'Raised from the cost break-up', { total: a.total_paise, target: a.target_paise });
+  await ev(db, actor, a.id, 'submitted', 'draft', 'finance_review');
+  await audit(db, actor, { entityType: 'advance', entityId: a.id, action: 'create', scope: { clientId: t.client_id } });
 }
 async function resolvePctForActual(db: Db, t: Row): Promise<string> {
   const c = (await db.query('select default_advance_pct from clients where id=$1', [t.client_id])).rows[0];

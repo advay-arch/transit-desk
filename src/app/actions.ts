@@ -17,8 +17,7 @@ import { formToRaw } from '@/lib/form';
 import { createRecord, deleteRecord, loadStandardList, setArchived, updateRecord } from '@/lib/masters/service';
 import { saveBank, setKyc, setPlacement } from '@/lib/masters/vendor';
 import { approveRate } from '@/lib/rates';
-import { addChargePolicy, addPumpDiscount } from '@/lib/dated';
-import { CHARGES } from '@/lib/masters/registry';
+import { addPumpDiscount } from '@/lib/dated';
 import { markRead } from '@/lib/notify';
 import { requestHelp } from '@/lib/credentials';
 import { cancelScheduledAccess, createEmployee, updateEmployee, deleteEmployee } from '@/lib/employees';
@@ -148,13 +147,6 @@ export async function kycAction(vendorId: string, _p: FormState, fd: FormData): 
 export async function pumpDiscountAction(pumpId: string, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => addPumpDiscount(db, a, pumpId, { effective_from: String(fd.get('effective_from') ?? ''), discount: String(fd.get('discount') ?? ''), reason: String(fd.get('reason') ?? '') })); revalidatePath(`/masters/petrol_pump/${pumpId}`); return { ok: true, message: 'Dated discount added' }; }
   catch (e) { return toState(e); }
-}
-export async function chargePolicyAction(clientId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try {
-    const rules: Record<string, string> = {}; for (const c of CHARGES) rules[c.key] = String(fd.get(`charge_${c.key}`) ?? 'no');
-    await run((db, a) => addChargePolicy(db, a, clientId, { effective_from: String(fd.get('effective_from') ?? ''), charge_rules: rules, reason: String(fd.get('reason') ?? '') }));
-    revalidatePath(`/masters/client/${clientId}`); return { ok: true, message: 'Dated charge policy added' };
-  } catch (e) { return toState(e); }
 }
 export async function rateApprovalAction(id: string, decision: 'approved' | 'rejected', _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => approveRate(db, a, id, decision, String(fd.get('reason') ?? ''))); revalidatePath(`/masters/rate_line/${id}`); return { ok: true, message: decision === 'approved' ? 'Rate approved' : 'Rate rejected' }; }

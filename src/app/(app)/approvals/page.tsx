@@ -35,7 +35,7 @@ export default async function Approvals({ searchParams }: { searchParams: Promis
       add({ label: WORK_FILTERS[filter].label, n: r.total, href, group, records: r.rows.map((x: any) => ({ href: `/masters/${e}/${x.id}${anchor}`, title: String(x.name ?? x.number ?? x.code ?? x.line_ref ?? 'Open record') })) }); };
     // Trip and advance queues: each total is the same scoped list the link opens. Reviewers see only what they can decide (forme); the Administrator can decide everything.
     const trips = async (label: string, qs: string, f: Parameters<typeof listTrips>[2]) => { const r = await listTrips(db, a, { ...f, limit: 3 });
-      add({ label, n: r.total, href: `/trips?${qs}${f?.forMe ? '&forme=1' : ''}`, group: /awaiting/i.test(label) ? 'approval' : 'task', records: r.rows.map((t: any) => ({ href: `/trips/${t.id}`, title: t.lr_no ?? `Draft ${t.hard_lr_ref ?? 'requisition'}`, sub: `${t.client_name} · ${t.route_name}` })) }); };
+      add({ label, n: r.total, href: `/trips?${qs}${f?.forMe ? '&forme=1' : ''}`, group: /awaiting/i.test(label) ? 'approval' : 'task', records: r.rows.map((t: any) => ({ href: `/trips/${t.id}${/awaiting/i.test(label) ? '#decide' : ''}`, title: t.lr_no ?? `Draft ${t.hard_lr_ref ?? 'requisition'}`, sub: `${t.client_name} · ${t.route_name}` })) }); };
     const forMe = !isAdmin(a);
     const advs = async (label: string, status: string) => { const r = await listAdvances(db, a, { status });
       add({ label, n: r.length, href: `/advances?status=${status}`, group: /awaiting|final acceptance/i.test(label) ? 'approval' : 'task', records: r.slice(0, 3).map((x: any) => ({ href: `/trips/${x.trip_id}?tab=advances`, title: x.lr_no ?? `Draft ${x.hard_lr_ref ?? 'requisition'}`, sub: x.vendor_name })) }); };

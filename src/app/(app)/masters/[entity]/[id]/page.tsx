@@ -12,11 +12,11 @@ import { Attachments } from '@/components/Attachments';
 import { clientGstAction, incentiveInvoiceAction } from '@/app/actions-p3';
 import { effectiveSettings } from '@/lib/workflow';
 import { istDate } from '@/lib/time';
-import { archiveAction, deleteRecordAction, saveMaster, placementAction, bankAction, kycAction, rateApprovalAction, pumpDiscountAction, chargePolicyAction } from '@/app/actions';
+import { archiveAction, deleteRecordAction, saveMaster, placementAction, bankAction, kycAction, rateApprovalAction, pumpDiscountAction } from '@/app/actions';
 import { monthlyIncentive } from '@/lib/incentive';
-import { listChargePolicies, listPumpDiscounts } from '@/lib/dated';
-import { CHARGES } from '@/lib/masters/registry';
+import { listPumpDiscounts } from '@/lib/dated';
 import { formatInr } from '@/lib/money';
+import { ADVANCE_LABEL, listAdvances } from '@/lib/advances';
 import { getBank, gstHistory } from '@/lib/masters/vendor';
 import { listAttachments } from '@/lib/files';
 import { can, isAdmin } from '@/lib/access';
@@ -51,6 +51,9 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
         bank: entity === 'vendor' ? await getBank(db, actor, id) : null,
         gst: entity === 'vendor' ? await gstHistory(db, actor, id) : [],
         discounts: entity === 'petrol_pump' ? await listPumpDiscounts(db, id) : [],
+        // the pump's diesel record, limited to the advances this person can see (same client and manager scope as the Advances list)
+        fills: entity === 'petrol_pump' && can(actor, 'advance.view') ? (await db.query(`select a.trip_id, t.lr_no, t.trip_date::text d, v.number vehicle, a.diesel_litres litres, a.diesel_rate_paise rate, a.diesel_paise amount, a.status
+          from advances a join trips t on t.id=a.trip_id join vehicles v on v.id=t.vehicle_id where a.id = any($1::uuid[]) order by t.trip_date desc, a.created_at desc limit 500`, [(await listAdvances(db, actor)).filter((x) => x.pump_id === id && Number(x.diesel_litres) > 0).map((x) => x.id)])).rows : [],
         canGst: can(actor, 'client.gst.set'), defaultGst: entity === 'client' ? (await effectiveSettings(db)).pod_invoicing.default_client_gst_pct : null, defaultPod: entity === 'route' ? (await effectiveSettings(db)).pod_invoicing.default_pod_days : null,
         clientRates: entity === 'client' && (can(actor, 'rate.write') || can(actor, 'rate.approve') || can(actor, 'trip.financials.view')) ? await (async () => {
           const rates = await ratesForClient(db, actor, id, true);
@@ -62,7 +65,6 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
         incentive: entity === 'client' && row.incentive_basis && can(actor, 'report.money') ? await monthlyIncentive(db, id, row as never) : null,
         incentiveBills: entity === 'client' ? Object.fromEntries((await db.query(`select incentive_month, id, invoice_no from invoices where client_id=$1 and incentive_month is not null and status <> 'rejected'`, [id])).rows.map((r) => [r.incentive_month, r])) : {},
         canInvoice: can(actor, 'invoice.create'),
-        policies: entity === 'client' ? await listChargePolicies(db, id) : [],
         subTypes: entity === 'business_type' ? (await db.query('select id, name, status from business_sub_types where business_type_id=$1 order by created_at', [id])).rows : [],
         files: ['vendor', 'vehicle', 'client', 'rate_line'].includes(entity) ? await listAttachments(db, actor, entity, id) : [],
       };
@@ -126,16 +128,12 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       {d.canKyc ? <ActionForm action={kycAction.bind(null, id)} label="Save KYC status"><select name="status" defaultValue="verified" aria-label="KYC status"><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select><input name="reason" placeholder="Reason (required to reject)" aria-label="KYC reason" /></ActionForm> : null}</div>}
     {entity === 'vendor' && d.gst.length > 0 && <div className="card"><h3 style={{ marginTop: 0 }}>GST history</h3><table><thead><tr><th>Revision</th><th>Registered</th><th>GSTIN</th><th>Issues GST bills</th><th>Applicable from</th></tr></thead><tbody>
       {d.gst.map((g: any) => <tr key={g.revision}><td>{g.revision}</td><td>{g.gst_registered === 'true' ? 'Yes' : 'No'}</td><td>{g.gstin ?? '—'}</td><td>{g.gst_billing === 'true' ? 'Yes' : 'No'}</td><td>{g.gst_effective_from ? formatIst(g.gst_effective_from) : '—'}</td></tr>)}</tbody></table></div>}
+    {entity === 'petrol_pump' && d.fills.length > 0 && <div className="card"><h3 style={{ marginTop: 0 }}>Diesel issued from this pump</h3>
+      <table><thead><tr><th>Trip date</th><th>LR</th><th>Vehicle</th><th>Litres</th><th>Rate / litre</th><th>Amount</th><th>Advance</th></tr></thead><tbody>{d.fills.map((x: any, n: number) => <tr key={n}><td>{x.d}</td><td><Link href={`/trips/${x.trip_id}?tab=advances`}>{x.lr_no}</Link></td><td>{x.vehicle}</td><td>{x.litres}</td><td>{x.rate ? formatInr(x.rate) : '—'}</td><td>{formatInr(x.amount)}</td><td>{ADVANCE_LABEL[x.status] ?? x.status}</td></tr>)}</tbody></table></div>}
     {entity === 'petrol_pump' && <div className="card"><h3 style={{ marginTop: 0 }}>Dated discount per litre</h3>
       <p className="meta">Current default: {formatInr(row.discount_paise)}</p>
       {d.discounts.length > 0 && <table><thead><tr><th>From</th><th>Discount / litre</th><th>Reason</th></tr></thead><tbody>{d.discounts.map((x: any) => <tr key={x.effective_from}><td>{x.effective_from}</td><td>{formatInr(x.discount_paise)}</td><td>{x.reason ?? ''}</td></tr>)}</tbody></table>}
       {d.allowed ? <ActionForm action={pumpDiscountAction.bind(null, id)} label="Add dated discount"><Must><input name="effective_from" type="date" aria-label="Applies from" required /></Must><Must><input name="discount" inputMode="decimal" placeholder="₹ per litre" aria-label="Discount per litre" required /></Must><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm> : null}</div>}
-    {entity === 'client' && <div className="card"><h3 style={{ marginTop: 0 }}>Dated charge policy</h3>
-      
-      {d.policies.length > 0 && <table><thead><tr><th>From</th><th>Rules</th><th>Reason</th></tr></thead><tbody>{d.policies.map((x: any) => <tr key={x.effective_from}><td>{x.effective_from}</td><td>{CHARGES.map((c) => `${c.label}: ${String(x.charge_rules[c.key] ?? 'no').replace(/_/g, ' ')}`).join(' · ')}</td><td>{x.reason ?? ''}</td></tr>)}</tbody></table>}
-      {d.allowed && !archived ? <ActionForm action={chargePolicyAction.bind(null, id)} label="Add dated policy"><Must><input name="effective_from" type="date" aria-label="Applies from" required /></Must>
-        {CHARGES.map((c) => <label key={c.key} className="chk">{c.label} <select name={`charge_${c.key}`} defaultValue={(row.charge_rules ?? {})[c.key] ?? 'no'}><option value="no">No</option><option value="record_only">Record only</option><option value="add_to_revenue">Add to revenue</option></select></label>)}
-        <input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm> : null}</div>}
     {entity === 'vendor' && <div className="card"><h3 style={{ marginTop: 0 }}>Beneficiary bank</h3>
       {d.bank ? <p>{d.bank.account_holder} · {d.bank.bank_name} · {d.bank.account_type} · IFSC {d.bank.ifsc} · A/C <code>{d.bank.account_number}</code> {d.bank.masked && <span className="badge">masked</span>} <span className="muted">(revision {d.bank.revision})</span></p> : <p className="muted">No bank details yet.</p>}
       {d.canBank ? <ActionForm action={bankAction.bind(null, id)} label={d.bank ? 'Replace bank details' : 'Save bank details'}>

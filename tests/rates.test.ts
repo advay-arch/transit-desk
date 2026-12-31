@@ -147,7 +147,6 @@ describe('pre-loading eligibility and obligations', () => {
     const r = await pre(FIX.vehicle.v1, '2027-01-15', '2027-01-15T08:00');
     expect(r.obligations.pod).toMatchObject({ mode: 'hard', days: 3, daysSource: 'client' });
     expect(r.obligations.credit).toMatchObject({ days: 30, dueDateRule: 'actual_submission_date_plus_saved_credit_days' });
-    expect(r.obligations.charges).toMatchObject({ unloading: 'add_to_revenue', fastag: 'record_only', loading: 'no' });
     expect(r.obligations.requiredTripFields).toEqual(expect.arrayContaining(['driver', 'eway_bill', 'goods_invoice_number']));
     expect(r.obligations.advance).toMatchObject({ pct: '70.00', source: 'rate_override' });
     expect(await count()).toEqual(before); // checking obligations issues nothing and consumes no LR number

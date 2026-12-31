@@ -42,7 +42,7 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
   }
   const costByManager = (id: string) => { const mine = d.rateTypes.filter((r) => r.client_id === id); return mine.length > 0 && mine.every((r) => isNonCement(r.business_type)); };
-  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), charges: c.charge_rules ?? {}, adhoc: c.revenue_mode === 'adhoc_rate', costByManager: costByManager(c.id), category: categoryOf(d.rateTypes.filter((r) => r.client_id === c.id).map((r) => r.business_type)) }]));
+  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([, v]) => v === true).map(([k]) => k), adhoc: c.revenue_mode === 'adhoc_rate', costByManager: costByManager(c.id), category: categoryOf(d.rateTypes.filter((r) => r.client_id === c.id).map((r) => r.business_type)) }]));
   return (<><PageHead title={d.t ? 'Edit requisition' : 'New requisition'} desc="Ask for a trip. Save a draft any time and finish later. When you submit, your manager reviews it; the trip number and LR are issued only after approval." />
     {d.hold?.held && <div className="blocker" role="alert"><strong>New trips are on hold.</strong> {holdMessage(d.hold, d.actor)} You can still work on existing requisitions and trips.</div>}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t}

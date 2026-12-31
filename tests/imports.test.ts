@@ -31,7 +31,7 @@ describe('templates', () => {
 });
 
 describe('dry run, problem rows, commit and replay', () => {
-  const good = clientRow({ name: 'Import Co', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate', default_advance_pct: '70', legacy_id: 'LEG-1', charge_unloading: 'add_to_revenue' });
+  const good = clientRow({ name: 'Import Co', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate', default_advance_pct: '70', legacy_id: 'LEG-1' });
   it('previews without writing, commits once, and a replay of the same file creates nothing', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const file = csv([clientHeader, good]);
@@ -41,7 +41,7 @@ describe('dry run, problem rows, commit and replay', () => {
       const c1 = await commitImport(db, await loadActor(db, FIX.emp.finch), p.batchId);
       expect(c1.status).toBe('committed');
       const rec = (await listRecords(db, a, 'client', { q: 'Import Co' })).rows[0];
-      expect(rec.legacy_id).toBe('LEG-1'); expect(rec.charge_rules.unloading).toBe('add_to_revenue');
+      expect(rec.legacy_id).toBe('LEG-1');
       const replayPreview = await previewImport(db, a, { master: 'client', filename: 'again.csv', bytes: file });
       expect(replayPreview).toMatchObject({ replayed: true, batchId: p.batchId });
       const replayCommit = await commitImport(db, await loadActor(db, FIX.emp.finch), p.batchId);

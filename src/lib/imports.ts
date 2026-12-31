@@ -20,7 +20,7 @@ export function columnsFor(def: MasterDef): Col[] {
     if (f.hidden || f.import === false || f.sensitive) continue;
     if (f.type === 'ref') cols.push({ header: f.key.replace(/_id$/, '') + '_name', field: f, kind: 'ref' });
     else if (f.type === 'money') cols.push({ header: f.key.replace(/_paise$/, '') + '_rupees', field: f, kind: 'money' });
-    else if (f.type === 'group') for (const s of f.group!) cols.push({ header: `${f.groupKind === 'enum' ? 'charge' : 'require'}_${s.key}`, field: f, sub: s.key, kind: f.groupKind === 'enum' ? 'group_enum' : 'group_bool' });
+    else if (f.type === 'group') for (const s of f.group!) cols.push({ header: `require_${s.key}`, field: f, sub: s.key, kind: 'group_bool' });
     else cols.push({ header: f.key, field: f, kind: 'plain' });
   }
   return cols;
