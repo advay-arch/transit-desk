@@ -12,7 +12,7 @@ import { mailConfig, mailMode, sendCode, showCodeOnScreen } from '@/lib/mailer';
 import { run, toState, type FormState } from '@/lib/server';
 import { MASTERS, masterDef, type MasterDef } from '@/lib/masters/registry';
 import { saveAttachment } from '@/lib/files';
-import { rejectImport, titledColumns } from '@/lib/imports';
+import { rejectImport, sameRate, titledColumns } from '@/lib/imports';
 import { formToRaw } from '@/lib/form';
 import { createRecord, deleteRecord, loadStandardList, setArchived, updateRecord } from '@/lib/masters/service';
 import { saveBank, setKyc, setPlacement } from '@/lib/masters/vendor';
@@ -112,7 +112,7 @@ async function requireProofs(db: Db, def: MasterDef, row: Record<string, any>) {
 
 /** Documents chosen beside a field are saved with the record: a refused file saves neither. */
 async function saveFormFiles(db: Db, actor: Actor, def: MasterDef, ownerId: string, fd: FormData) {
-  const extra = def.entity === 'vendor' ? [{ kind: 'bank_proof', label: 'Bank proof' }, { kind: 'contract', label: 'Contract' }, { kind: 'other', label: 'Other document' }] : [];
+  const extra = def.entity === 'vendor' ? [{ kind: 'bank_proof', label: 'Bank proof' }] : [];
   for (const attach of [...def.fields.flatMap((f) => f.attach ?? []), ...extra]) {
     const file = fd.get(`file.${attach.kind}`);
     if (!(file instanceof File) || !file.size) continue;
@@ -140,6 +140,8 @@ async function createLanes(db: Db, actor: Actor, raw: Record<string, any>, lanes
     if (seen.has(key)) throw invalid({ [`lane.${i}.destination_place_id`]: 'Same origin and destination as an earlier row' }); seen.add(key);
     try {
       const row = await createRecord(db, actor, 'rate_line', { ...raw, ...lane, line_ref: raw.line_ref && lanes.length > 1 ? `${raw.line_ref}-${i + 1}` : raw.line_ref }, { requestId: requestId && `${requestId}-${i}`, supersedes });
+      const clash = supersedes || row.replayed ? null : await sameRate(db, row.id);
+      if (clash) throw invalid({ destination_place_id: clash }, clash);
       first ??= row;
     } catch (e) {
       if (!(e instanceof AppError)) throw e;
@@ -182,8 +184,11 @@ export async function rateApprovalAction(id: string, decision: 'approved' | 'rej
 }
 export async function bankAction(vendorId: string, _p: FormState, fd: FormData): Promise<FormState> {
   try {
-    await run((db, a) => saveBank(db, a, { vendor_id: vendorId, account_holder: fd.get('account_holder'), account_number: fd.get('account_number'), ifsc: fd.get('ifsc'), bank_name: fd.get('bank_name'), account_type: fd.get('account_type') },
-      { expectedRevision: Number(fd.get('expected_revision')) || undefined, requestId: String(fd.get('request_id') ?? '') || undefined }));
+    await run(async (db, a) => { // one step: a refused proof saves no bank details either
+      await saveBank(db, a, { vendor_id: vendorId, account_holder: fd.get('account_holder'), account_number: fd.get('account_number'), ifsc: fd.get('ifsc'), bank_name: fd.get('bank_name'), account_type: fd.get('account_type') },
+        { expectedRevision: Number(fd.get('expected_revision')) || undefined, requestId: String(fd.get('request_id') ?? '') || undefined });
+      await saveFormFiles(db, a, MASTERS.vendor, vendorId, fd);
+    });
     revalidatePath(`/masters/vendor/${vendorId}`); return { ok: true, message: 'Bank details saved' };
   } catch (e) { return toState(e); }
 }
@@ -212,6 +217,8 @@ export async function cancelScheduledAction(id: string, seq: number, _p: FormSta
 
 export async function settingsAction(group: SettingGroup, _p: FormState, fd: FormData): Promise<FormState> {
   const raw = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v)]));
+  const nowIst = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 16);
+  if (raw.effective_from && raw.effective_from < nowIst) return { ok: false, message: 'Nothing was saved', errors: { effective_from: '“Starts from” is in the past. Leave it empty to apply the change now, or choose a later time' }, values: raw };
   try { await run((db, a) => saveSettings(db, a, group, raw, { effectiveFromIst: raw.effective_from || undefined, reason: raw.reason || undefined })); revalidatePath('/', 'layout'); return { ok: true, message: 'Saved' }; }
   catch (e) { return toState(e); }
 }

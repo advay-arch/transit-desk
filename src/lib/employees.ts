@@ -1,6 +1,8 @@
 import type { Db } from './db';
+import { tidy } from './masters/registry';
 import { type Actor, ROLES, type Role, requireAbility } from './access';
 import { audit } from './audit';
+import { releaseReviews } from './trips';
 import { conflict, invalid, notFound, type FieldErrors } from './errors';
 import { rupeesToPaise } from './money';
 import { istLocalToUtc } from './time';
@@ -43,7 +45,7 @@ async function validateAccess(db: Db, raw: EmployeeInput, current?: { role: Role
     if (raw.finance_direct_limit != null && raw.finance_direct_limit !== '') {
       const p = rupeesToPaise(raw.finance_direct_limit); if (p === null) e.finance_direct_limit = 'Enter an amount in rupees'; else limit = p;
     }
-  } else if (raw.finance_direct_limit) e.finance_direct_limit = 'Only for Finance staff';
+  } else if (raw.finance_direct_limit && current?.role !== 'finance_head') e.finance_direct_limit = 'Only for Finance staff';
   return { e, role: role as Role, status, eff, clients, scopeType, scopeValue, limit };
 }
 
@@ -53,6 +55,7 @@ export async function createEmployee(db: Db, actor: Actor, raw: EmployeeInput) {
   let code = raw.code?.trim(); const email = raw.work_email?.trim().toLowerCase(); const name = raw.full_name?.trim();
   if (!email) e.work_email = 'Required'; else if (!EMAIL_RE.test(email)) e.work_email = 'Enter a valid work email';
   if (!name) e.full_name = 'Required';
+  if (raw.mobile) raw = { ...raw, mobile: tidy('mobile', raw.mobile.trim()) };
   if (raw.mobile && !PHONE_RE.test(raw.mobile)) e.mobile = 'Enter a valid 10-digit mobile number';
   const a = await validateAccess(db, raw);
   Object.assign(e, a.e);
@@ -82,6 +85,7 @@ async function addRevision(db: Db, actor: Actor, employeeId: string, a: Awaited<
     [actor.orgId, employeeId, seq, a.role, a.status, a.eff, a.clients, a.scopeType, a.scopeValue, a.limit === null ? null : a.limit.toString(), reason, actor.employeeId]);
   await refreshCancellations(db, actor, employeeId);
   if (a.status === 'inactive' && (a.eff === null || a.eff <= new Date())) await db.query('select auth_revoke_sessions($1)', [employeeId]);
+  await releaseReviews(db, actor);
   return seq;
 }
 
@@ -99,6 +103,7 @@ export async function updateEmployee(db: Db, actor: Actor, id: string, raw: Empl
     else if ((await db.query('select 1 from employees where work_email=$1', [newEmail])).rowCount) e.work_email = 'Already in use by another person';
   }
   if (raw.code !== undefined && raw.code.trim() !== emp.code) e.code = 'Employee code cannot be changed';
+  if (raw.mobile) raw = { ...raw, mobile: tidy('mobile', raw.mobile.trim()) };
   if (raw.mobile && !PHONE_RE.test(raw.mobile)) e.mobile = 'Enter a valid 10-digit mobile number';
   if (raw.full_name !== undefined && !raw.full_name.trim()) e.full_name = 'Required';
   const cur = await currentAccess(db, id);

@@ -7,7 +7,7 @@ import { type Actor, requireAbility, requireClientScope, clientInScope, can, isA
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
 import { consumeEditAuthorisation, liveAuthorisation } from '../work';
-import { MASTERS, addAbility, deleteAbility, masterDef, parseInput, type MasterDef, nonCementSkipped } from './registry';
+import { MASTERS, addAbility, deleteAbility, masterDef, parseInput, tidy, type MasterDef, nonCementSkipped } from './registry';
 import { STANDARD_PLACES, STANDARD_TRUCK_TYPES } from './standard-lists';
 
 export type Row = Record<string, any>;
@@ -41,7 +41,7 @@ async function checkRefs(db: Db, def: MasterDef, values: Row, existing?: Row): P
     const t = masterDef(f.refEntity);
     const r = await db.query(`select status from ${t.table} where id = $1`, [values[f.key]]);
     if (!r.rows[0]) errors[f.key] = 'Record not found';
-    else if (r.rows[0].status === 'archived') errors[f.key] = 'This record is archived and cannot be selected';
+    else if (r.rows[0].status === 'archived') errors[f.key] = 'This record is blocked and cannot be selected';
   }
   return errors;
 }
@@ -55,7 +55,7 @@ async function resolveLookups(db: Db, def: MasterDef, values: Row, existing?: Ro
     if (existing && String(existing[f.key] ?? '').toLowerCase() === String(values[f.key]).toLowerCase()) { values[f.key] = existing[f.key]; continue; } // unchanged legacy value tolerated
     const t = masterDef(f.lookupEntity!);
     const r = (await db.query(`select name from ${t.table} where lower(name) = lower($1) and status = 'active'`, [values[f.key]])).rows[0];
-    if (r) values[f.key] = r.name; else errors[f.key] = `"${values[f.key]}" is not in the ${t.label.toLowerCase()} list. Add it under Masters, ${t.plural}.`;
+    if (r) values[f.key] = r.name; else errors[f.key] = `"${values[f.key]}" is not in the ${t.label.toLowerCase()} list. Add it under Records, ${t.plural}.`;
   }
   return errors;
 }
@@ -188,7 +188,7 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
     if (def.entity === 'rate_line') {
       requireClientScope(actor, values.client_id);
       const c = (await db.query('select status from clients where id=$1', [values.client_id])).rows[0];
-      if (c?.status === 'archived') throw invalid({ client_id: 'Client is archived' });
+      if (c?.status === 'archived') throw invalid({ client_id: 'This client is blocked' });
     }
     Object.assign(errors, await entityRules(db, actor, def, values), await resolveLookups(db, def, values));
     if (def.entity === 'rate_line') Object.assign(errors, await checkSubType(db, values, values));
@@ -224,7 +224,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     const existing = await loadRow(db, def, id, true);
     if (!existing) throw notFound();
     scopeCheck(actor, def, existing);
-    if (existing.status === 'archived') throw conflict('Archived records are read-only. Restore the record to edit it.');
+    if (existing.status === 'archived') throw conflict('Blocked records are read-only. Unblock the record to edit it.');
     if (opts.expectedRevision !== undefined && opts.expectedRevision !== existing.revision)
       throw conflict(`This record changed (now revision ${existing.revision}). Reload and re-apply your edit.`);
     raw = nonCementRate(def, raw, existing);
@@ -270,7 +270,11 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
       throw e;
     }
     if (def.entity === 'rate_line' && isAdmin(actor)) row = (await db.query(`update rate_lines set approval_status='approved', approved_by=$2, approved_at=now() where id=$1 returning *`, [id, actor.employeeId])).rows[0];
+    // verified means "these numbers were checked against the documents": a changed PAN or GSTIN goes back to Finance
+    const recheck = def.entity === 'vendor' && !isAdmin(actor) && existing.kyc_status === 'verified' && (changes.pan || changes.gstin);
+    if (recheck) row = (await db.query(`update vendors set kyc_status='pending', kyc_note=$2 where id=$1 returning *`, [id, 'PAN or GSTIN changed after KYC was verified'])).rows[0];
     await snapshot(db, actor, def, row, opts.reason);
+    if (recheck) await audit(db, actor, { entityType: 'vendor', entityId: id, action: 'kyc', from: 'verified', to: 'pending', reason: row.kyc_note, revision: row.revision });
     await audit(db, actor, { entityType: def.entity, entityId: id, action: 'update', reason: opts.reason, revision: row.revision, requestId: opts.requestId,
       scope: scopeOf(def, row), detail: { changes: redact(changes) } });
     return row;
@@ -285,7 +289,7 @@ export async function setArchived(db: Db, actor: Actor, entity: string, id: stri
   scopeCheck(actor, def, existing);
   if (archive && !isAdmin(actor) && (!reason || !reason.trim())) throw invalid({ reason: 'A reason is required to block' });
   const target = archive ? 'archived' : 'active';
-  if (existing.status === target) throw conflict(`Record is already ${target}`);
+  if (existing.status === target) throw conflict(`Record is already ${archive ? 'blocked' : 'active'}`);
   await adminGuard(db, actor, def.entity, id, ['status']);
   const r = await db.query(`update ${def.table} set status=$2, revision=revision+1, updated_by=$3, updated_at=now() where id=$1 returning *`, [id, target, actor.employeeId]);
   await snapshot(db, actor, def, r.rows[0], reason);
@@ -361,7 +365,8 @@ export async function listRecords(db: Db, actor: Actor, entity: string, o: ListO
   const where: string[] = []; const p: any[] = [];
   if (o.status !== 'all') { p.push(o.status ?? 'active'); where.push(`status = $${p.length}`); }
   const nameCol = def.fields.find((f) => f.key === def.nameField)?.type === 'ref' ? undefined : def.nameField;
-  if (o.q && nameCol) { p.push(`%${o.q.replace(/[%_]/g, '')}%`); where.push(`${nameCol} ilike $${p.length}`); }
+  if (o.q && nameCol) { p.push(`%${(def.entity === 'vehicle' ? tidy('number', o.q) : o.q.trim()).replace(/[%_]/g, '')}%`); // MH 12 AB 1234 finds MH12AB1234
+    where.push(`${nameCol} ilike $${p.length}`); }
   if (actor.assignedClientIds.length) {
     if (def.clientScoped === 'self') { p.push(actor.assignedClientIds); where.push(`id = any($${p.length})`); }
     if (def.clientScoped === 'client_id') { p.push(actor.assignedClientIds); where.push(`client_id = any($${p.length})`); }
@@ -388,7 +393,7 @@ export function canWrite(actor: Actor, entity: string): boolean {
   return can(actor, masterDef(entity).writeAbility);
 }
 export function canAdd(actor: Actor, entity: string): boolean {
-  return can(actor, addAbility(masterDef(entity)));
+  return can(actor, addAbility(masterDef(entity))) && !(entity === 'client' && actor.assignedClientIds.length > 0); // a new client would be outside their own list
 }
 export function canDelete(actor: Actor, entity: string): boolean {
   const k = deleteAbility(masterDef(entity));

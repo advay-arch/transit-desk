@@ -19,7 +19,7 @@ import { FIX, inOrg, expectAppError } from './helpers';
 const E = FIX.emp; const TODAY = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 let n = 0;
-const BASE = (over: Record<string, unknown> = {}) => ({ hard_lr_ref: `AL-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA, ...over });
+const BASE = (over: Record<string, unknown> = {}) => ({ hard_lr_ref: `AL-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA, ...over });
 async function actors(db: Db) { const a = (id: string) => loadActor(db, id); return { omar: await a(E.omar), north: await a(E.north), south: await a(E.manager_south), hari: await a(E.hari), finch: await a(E.finch), casey: await a(E.casey), asha: await a(E.asha), ines: await a(E.ines), rohan: await a(E.rohan) }; }
 type A = Awaited<ReturnType<typeof actors>>;
 const issue = async (db: Db, a: A, over: Record<string, unknown> = {}) => { const t = await saveRequisition(db, a.omar, BASE(over)); await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve'); };
@@ -35,7 +35,7 @@ describe('contract-type advance rates and the per-trip limit', () => {
       expect(resolveAdvancePercent({ contractType: 'cement', clientDefault: '60', settings }).pct).toBe('60');
     });
   });
-  it('the approval limit is per trip in Settings: unset sends every advance to Manager then Admin; at the limit is direct; one paisa above escalates; no partial payment', async () => {
+  it('the approval limit is per trip in Settings: unset sends every advance to Manager then Admin; at the limit is direct; one paisa above escalates; a short payment must say why', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const t = await issue(db, a);
       const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id);
@@ -47,7 +47,7 @@ describe('contract-type advance rates and the per-trip limit', () => {
       // a payment must equal the full bank amount of the sheet: a part-payment is refused
       const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
       const vendorId = (await getBatch(db, a.finch, b.id)).groups[0].vendorId;
-      await expectAppError(recordPayment(db, a.finch, b.id, { vendorId, utr: 'PARTIAL00001', paidOn: TODAY, amount: '3500' }), 'validation', 'amount');
+      await expectAppError(recordPayment(db, a.finch, b.id, { vendorId, utr: 'PARTIAL00001', paidOn: TODAY, amount: '3500' }), 'validation', 'short_treatment');
       expect((await recordPayment(db, a.finch, b.id, { vendorId, utr: 'FULLPAY00001', paidOn: TODAY, amount: '7000' })).amount_paise).toBe('700000');
     });
   });
@@ -104,7 +104,8 @@ describe('reporting-manager route, creation rights and the pump-rate gate', () =
       await expectAppError(reviewRequisition(db, a.hari, t.id, 'approve'), 'forbidden');
       expect((await reviewRequisition(db, a.asha, t.id, 'approve')).status).toBe('trip_draft');
       // every requisition goes to the Operations Manager first, whoever raised it
-      for (const who of [a.hari, a.asha, a.north]) { const h = await saveRequisition(db, who, BASE()); expect((await submitRequisition(db, who, h.id)).review_level).toBe('manager'); }
+      for (const who of [a.hari, a.asha]) { const h = await saveRequisition(db, who, BASE()); expect((await submitRequisition(db, who, h.id)).review_level).toBe('manager'); }
+      const own = await saveRequisition(db, a.north, BASE()); expect((await submitRequisition(db, a.north, own.id)).review_level).toBe('operations_head'); // no other manager covers this trip
     });
   });
   it('no trip is created until every active pump location has an approved rate for today; the Executive enters it, Finance (not the submitter) approves', async () => {

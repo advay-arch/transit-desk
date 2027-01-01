@@ -17,7 +17,7 @@ type A = Awaited<ReturnType<typeof actors>>;
 let seq = 0;
 const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 async function issued(db: Db, a: A, tripDate: string) {
-  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `CO-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
+  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `CO-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
   await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve');
 }
 /** Delivered on `del`; hard POD physically received on `rec`; accepted the same day. */
@@ -113,7 +113,7 @@ describe('billing GSTIN, series and notes', () => {
       await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-03-30', trip_ids: [t.id] }, D_('2027-03-30'));
       await expectAppError(closeFinancialYear(db, a.finch, '2026-27', '', D_('2027-04-05')), 'conflict', 'pending invoice');
       await saveSettings(db, a.asha, 'lr_numbering', { lr_prefix: 'ADV', sequence_mode: 'fy', digits: 4, start_seq: 1 }, { effectiveFromIst: '2020-01-01T00:00' });
-      const issueAt = async (date: string) => { const r = await saveRequisition(db, a.omar, { hard_lr_ref: `FY-${date}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-29', consignee: 'S', tonnes: '10', transit_days: '2', extra: EXTRA });
+      const issueAt = async (date: string) => { const r = await saveRequisition(db, a.omar, { hard_lr_ref: `FY-${date}-${++seq}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-29', consignee: 'S', tonnes: '10', transit_days: '2', extra: EXTRA });
         const at = D_(date); await submitRequisition(db, a.omar, r.id, at); await reviewRequisition(db, a.north, r.id, 'approve', undefined, at); await submitTrip(db, a.omar, r.id, at); return (await reviewTrip(db, a.hari, r.id, 'approve', { now: at })).lr_no; };
       expect(await issueAt('2027-03-31')).toBe('ADV/2026-27/0001');
       expect(await issueAt('2027-04-01')).toBe('ADV/2027-28/0001'); // LR series restarts on 1 April

@@ -6,7 +6,7 @@ import { saveRequisition, reviewRequisition, submitTrip, reviewTrip } from '@/li
 import { buildQuote } from '@/lib/pricing';
 
 const EXTRA = { consignee_address: 'Plot 4, Jaipur', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-19', eway_bill: '123456789012', container_number: 'C1', seal_number: 'S1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
-const BASE = (over: any) => ({ client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA, ...over });
+const BASE = (over: any) => ({ client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA, ...over });
 
 describe('additional charges', () => {
   it('are always a cost, billed only for the claimable amount, and never raise the advance', async () => {

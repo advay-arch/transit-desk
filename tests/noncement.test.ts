@@ -24,7 +24,7 @@ async function setup(db: Db) {
   return { a, rate };
 }
 let n = 0;
-const req = (tripDate: string) => ({ hard_lr_ref: `NC-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'Synthetic Depot', tonnes: '35', transit_days: '4',
+const req = (tripDate: string) => ({ hard_lr_ref: `NC-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'Synthetic Depot', tonnes: '35', transit_days: '4',
   goods: [{ description: 'Egg Free Chocolate', packages: '1444' }], manual_vendor_cost: '1',
   extra: { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'KNP06374', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'C-1', seal_number: 'S-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } });
 const tripDate = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);

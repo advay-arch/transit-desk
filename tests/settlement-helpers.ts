@@ -17,7 +17,7 @@ export async function actors(db: Db) { const a = (id: string) => loadActor(db, i
 export type A = Awaited<ReturnType<typeof actors>>;
 export const settings = (db: Db, a: A, gst = '18') => saveSettings(db, a.asha, 'advance_policy', { cement_pct: '70', non_cement_pct: '90', trip_limit: '10000', pump_rate_gate: 'off', vendor_gst_pct: gst, settlement_due_days: '7' });
 export async function issue(db: Db, a: A, tripDate = '2027-01-20') {
-  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `ST-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
+  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `ST-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
   await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve');
 }
 /** Pays a bank advance of ₹7,000 with a UTR, then records delivery and POD (accepted on `acc`). */

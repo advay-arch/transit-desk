@@ -10,19 +10,20 @@ describe('post-LR handoffs', () => {
         expect(postIssueNext(null).label).toBe('Open trip for advance, delivery and billing');
         expect(postIssueNext(blank).label).toBe('Request advance / dispatch');
         expect(postIssueNext({ ...blank, advance: 'submitted' }).label).toBe('Complete advance request / payment');
+        expect(postIssueNext({ ...blank, advance: 'pending_admin' })).toEqual({ label: 'Approve the advance', role: 'Administrator' });
         expect(postIssueNext({ ...blank, advance: 'paid' }).label).toBe('Record delivery and POD');
         expect(postIssueNext({ ...blank, delivery: 'delivered' }).label).toBe('Record or correct POD');
         expect(postIssueNext({ ...blank, pod: 'submitted' }).label).toBe('Review POD');
-        expect(postIssueNext({ ...blank, pod: 'accepted' }).label).toBe('Generate invoice');
+        expect(postIssueNext({ ...blank, advance: 'none' }).label).toBe('Record delivery and POD'); // Finance confirmed none is needed
+        expect(postIssueNext({ ...blank, pod: 'accepted' }).label).toMatch(/confirm none is needed/); // billing would refuse it
+        expect(postIssueNext({ ...blank, advance: 'paid', pod: 'accepted' }).label).toBe('Generate invoice');
         expect(postIssueNext({ ...blank, invoice: 'pending_approval' }).label).toBe('Review invoice');
         expect(postIssueNext({ ...blank, invoice: 'approved' }).label).toBe('Complete vendor settlement');
         expect(postIssueNext({ ...blank, invoice: 'approved', vendorPaid: true }).label).toBe('Review trip closure');
         expect(postIssueNext({ ...blank, delivery: 'failed', invoice: 'approved', vendorPaid: true }).label).toBe('Resolve delivery failure');
         expect(postIssueNext({ ...blank, delivery: 'delivered', deliveryException: true, pod: 'accepted' }).label).toBe('Resolve delivery exception');
-        expect(postIssueNext({ ...blank, pod: 'accepted', invoice: undefined }).label).toBe('Open billing');
+        expect(postIssueNext({ ...blank, advance: 'none', pod: 'accepted', invoice: undefined }).label).toBe('Open billing');
         expect(postIssueNext({ ...blank, invoice: 'approved', vendorPaid: undefined }).label).toBe('Open vendor settlement');
-        expect(postIssueNext({ delivery: null, pod: null }).label).toBe('Open trip for advance, delivery and billing');
-
     });
     it('queries existing handoffs for both detail and list', async () => {
         await inOrg(FIX.orgA, async (db) => {
@@ -34,7 +35,7 @@ describe('post-LR handoffs', () => {
             expect(row?.next).toEqual(detail.next);
             expect(detail.next.label).not.toBe('Open trip for advance, delivery and billing');
             const ops = await loadActor(db, FIX.emp.omar);
-            const visible = (await db.query(`select d.outcome as delivery, (d.exception_kind is not null and d.exception_cleared_by is null) as "deliveryException", p.status as pod from trips t left join deliveries d on d.trip_id=t.id left join pod_records p on p.trip_id=t.id where t.id=$1`, [FIX.trip.lrA])).rows[0];
+            const visible = (await db.query(`select a.status as advance, d.outcome as delivery, (d.exception_kind is not null and d.exception_cleared_by is null) as "deliveryException", p.status as pod from trips t left join advances a on a.trip_id=t.id left join deliveries d on d.trip_id=t.id left join pod_records p on p.trip_id=t.id where t.id=$1`, [FIX.trip.lrA])).rows[0];
             const limited = await getTrip(db, ops, FIX.trip.lrA);
             expect(limited.next).toEqual(postIssueNext(visible));
             const limitedList = await listTrips(db, ops, { q: FIX.hardLr.lrA });

@@ -1,10 +1,11 @@
 import Link from 'next/link';
 
 /** Two buttons: the latest 15 months, or the full online history. */
-export function RangeSwitch({ path, full }: { path: string; full: boolean }) {
+export function RangeSwitch({ path, full, sp = {} }: { path: string; full: boolean; sp?: Record<string, string | undefined> }) {
+  const href = (history: boolean) => { const q = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== 'history' && k !== 'page') as [string, string][]); if (history) q.set('history', '1'); return q.size ? `${path}?${q}` : path; }; // the filters in force stay on
   return (<nav className="seg2" aria-label="How far back">
-    <Link href={path} aria-current={!full ? 'true' : undefined}>Latest 15 months</Link>
-    <Link href={`${path}?history=1`} aria-current={full ? 'true' : undefined}>Full history</Link></nav>);
+    <Link href={href(false)} aria-current={!full ? 'true' : undefined}>Latest 15 months</Link>
+    <Link href={href(true)} aria-current={full ? 'true' : undefined}>Full history</Link></nav>);
 }
 
 /** The filters in force, with one button to drop them. */

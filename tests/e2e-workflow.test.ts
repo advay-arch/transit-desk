@@ -51,7 +51,7 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
       const baseInput = (over: Record<string, any> = {}) => ({
         hard_lr_ref: hardRef,
         client_id: FIX.client.buildco,
-        vehicle_id: FIX.vehicle.v1,
+        vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1,
         driver_id: FIX.driver.d1,
         route_id: FIX.route.r1,
         origin_place_id: FIX.place.delhi,
@@ -82,6 +82,8 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
       // 2. Trip submission + trip return loop back to indent -> re-approval -> LR issued
       await submitTrip(db, a.omar, req.id, D('2027-01-20'));
       await reviewTrip(db, a.hari, req.id, 'return', { reason: 'Update consignee to Site 3', now: D('2027-01-20') });
+      expect((await getTrip(db, a.omar, req.id)).trip.status).toBe('requisition_submitted'); // one step back: the Head returns to the Manager
+      await reviewRequisition(db, a.north, req.id, 'return', 'Update consignee to Site 3', D('2027-01-20'));
       expect((await getTrip(db, a.omar, req.id)).trip.status).toBe('requisition_returned');
 
       await saveRequisition(db, a.omar, baseInput({ consignee: 'BuildCo Site 3' }), { id: req.id });
@@ -112,7 +114,7 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
       expect(adv2.id).toBe(adv.id);
       await submitAdvance(db, a.omar, adv2.id);
       await financeDecide(db, a.finch, adv2.id, 'accept');
-      expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Complete advance request / payment');
+      expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Put the advance on a payment sheet');
 
       const batch = await createBatch(db, a.finch, { sheetDate: '2027-01-21', advanceIds: [adv.id] }, D('2027-01-21'));
       await verifyBatch(db, a.casey, batch.id, 'verify');
@@ -158,7 +160,7 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
       const payAmt = BigInt(approvedInv.gross_paise) - 10000n;
       await recordReceipt(db, a.finch, { client_id: FIX.client.buildco, received_date: '2027-01-30', bank: rs(payAmt), bank_ref: `E2ERCPT${Date.now()}`, request_key: `e2e-rcpt-${Date.now()}`, allocations: [{ invoice_id: approvedInv.id, bank: rs(payAmt) }] }, D('2027-01-30'));
       expect((await db.query(`select entry_type from ledger_entries where note_id=$1`, [note.id])).rows[0].entry_type).toBe('credit_note');
-      expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Complete vendor settlement');
+      expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Prepare the vendor F&F');
 
       // 6. Vendor settlement + cancellation loop -> approval (ledger posting) -> base & GST payments (ledger posting)
       const stCancel = await prepareSettlement(db, a.ines, { vendor_id: FIX.vendor.roadFleet, month: '2027-01' }, D('2027-02-01'));

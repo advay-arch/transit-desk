@@ -2,11 +2,13 @@
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
-import { recordDelivery, recordPod, reviewPod, clearException, requestCorrection, decideCorrection } from '@/lib/delivery';
-import { proposeAdjustment, reviewAdjustment, resubmitAdjustment, reconcileAdjustment, approveExtra, payExtra } from '@/lib/adjustments';
+import { recordDelivery, recordPod, reviewPod, requestCorrection, decideCorrection, POD_LABEL } from '@/lib/delivery';
+import { saveAttachment } from '@/lib/files';
+import { AppError, invalid } from '@/lib/errors';
+import { clearDeliveryException, proposeAdjustment, reviewAdjustment, resubmitAdjustment, reconcileAdjustment, approveExtra, payExtra } from '@/lib/adjustments';
 import { billEdits } from '@/lib/bill';
 import { closeFinancialYear, createIncentiveInvoice, createInvoice, updateBill, fillGmiBlanks, approveInvoice, rejectInvoice, submitInvoice, recordClientDate, setBillingGstin, setClientGst } from '@/lib/invoices';
-import { recordReceipt, requestReceiptReversal, decideReceiptReversal, proposeNote, reviewNote, postAdjustmentCredit, addFollowUp } from '@/lib/collections';
+import { recordReceipt, requestReceiptReversal, decideReceiptReversal, proposeNote, reviewNote, postAdjustmentCredit, leaveUnbilled, addFollowUp } from '@/lib/collections';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const plain = (fd: FormData) => Object.fromEntries([...fd.entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
@@ -14,23 +16,33 @@ const done = (paths: string[], message: string): FormState => { for (const p of 
 const trip = (id: string) => [`/trips/${id}`, '/billing', '/approvals'];
 
 export async function deliveryAction(tripId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => recordDelivery(db, a, tripId, { delivered_at: str(fd, 'delivered_at'), outcome: str(fd, 'outcome'), exception_kind: str(fd, 'exception_kind'), exception_note: str(fd, 'exception_note') })); return done(trip(tripId), 'Delivery recorded'); }
+  try { await run((db, a) => recordDelivery(db, a, tripId, { delivered_at: str(fd, 'delivered_at'), outcome: str(fd, 'outcome'), delivered_tonnes: str(fd, 'delivered_tonnes'), exception_kind: str(fd, 'exception_kind'), exception_note: str(fd, 'exception_note') })); return done(trip(tripId), 'Delivery recorded'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function podAction(tripId: string, _p: FormState, fd: FormData): Promise<FormState> {
   try {
-    await run((db, a) => recordPod(db, a, tripId, { reference: str(fd, 'reference'), received_date: str(fd, 'received_date'), soft_copy: fd.get('soft_copy') === 'on', physical_received_date: str(fd, 'physical_received_date'), follow_up_comment: str(fd, 'follow_up_comment'), next_action: str(fd, 'next_action'), next_action_date: str(fd, 'next_action_date') }));
-    return done(trip(tripId), 'POD saved');
+    const pod = await run(async (db, a) => { // one step: a refused POD keeps no proof either
+      const file = fd.get('proof');
+      if (file instanceof File && file.size) {
+        try { await saveAttachment(db, a, { ownerType: 'trip', ownerId: tripId, kind: 'pod', filename: file.name, bytes: Buffer.from(await file.arrayBuffer()) }); }
+        catch (e) { if (!(e instanceof AppError)) console.error('POD proof not stored', e); throw invalid({ proof: `POD proof: ${e instanceof AppError ? Object.values(e.fields)[0] ?? e.message : 'file storage is not working'}` }, 'The proof could not be saved, so nothing was saved.'); }
+      }
+      const has = !!(await db.query(`select 1 from attachments where owner_type='trip' and owner_id=$1 and kind='pod' limit 1`, [tripId])).rowCount;
+      return recordPod(db, a, tripId, { reference: str(fd, 'reference'), received_date: str(fd, 'received_date'), soft_copy: has, physical_received_date: str(fd, 'physical_received_date'), follow_up_comment: str(fd, 'follow_up_comment'), next_action: str(fd, 'next_action'), next_action_date: str(fd, 'next_action_date'), ...(fd.has('exception_kind') ? { exception_kind: str(fd, 'exception_kind'), exception_note: str(fd, 'exception_note') } : {}) });
+    });
+    return done(trip(tripId), pod.status === 'submitted' ? 'POD saved. It now waits for “Accept POD”.'
+      : `POD saved, but it is still ${POD_LABEL[pod.status]}: ${pod.mode === 'hard' ? 'this client needs the reference and the date the hard copy arrived' : 'this client needs the reference, the soft copy date and the proof file'}.`);
   } catch (e) { return toState(e, plain(fd)); }
 }
 export async function podReviewAction(tripId: string, decision: 'accept' | 'reject' | 'insufficient' | 'clear', _p: FormState, fd: FormData): Promise<FormState> {
   try {
-    await run(async (db, a) => { if (decision === 'clear') await clearException(db, a, tripId, str(fd, 'reason')); else await reviewPod(db, a, tripId, decision, str(fd, 'reason'), { acceptedDate: str(fd, 'accepted_date') || undefined }); });
-    return done(trip(tripId), decision === 'accept' ? 'POD accepted' : 'Saved');
+    let credit = false;
+    await run(async (db, a) => { if (decision === 'clear') credit = !!(await clearDeliveryException(db, a, tripId, str(fd, 'reason'), { deducting: str(fd, 'client_deducting'), amount: str(fd, 'client_amount') })); else await reviewPod(db, a, tripId, decision, str(fd, 'reason'), { acceptedDate: str(fd, 'accepted_date') || undefined }); });
+    return done(trip(tripId), decision === 'accept' ? 'POD accepted' : credit ? 'Cleared. The client credit is with Finance to verify' : 'Saved');
   } catch (e) { return toState(e, plain(fd)); }
 }
 export async function correctionRequestAction(tripId: string, target: 'delivery' | 'pod', _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => requestCorrection(db, a, tripId, target, target === 'delivery' ? { delivered_at: str(fd, 'delivered_at') } : {}, str(fd, 'reason'))); return done(trip(tripId), 'Correction requested; a different person decides'); }
+  try { await run((db, a) => requestCorrection(db, a, tripId, target, target === 'delivery' ? { delivered_at: str(fd, 'delivered_at'), ...(fd.has('outcome') ? { outcome: str(fd, 'outcome'), delivered_tonnes: str(fd, 'delivered_tonnes'), exception_kind: str(fd, 'exception_kind'), exception_note: str(fd, 'exception_note') } : {}) } : {}, str(fd, 'reason'))); return done(trip(tripId), 'Correction requested; a different person decides'); }
   catch (e) { return toState(e, plain(fd)); }
 }
 export async function correctionDecideAction(tripId: string, id: string, decision: 'approve' | 'reject', _p: FormState, fd: FormData): Promise<FormState> {
@@ -44,11 +56,12 @@ export async function adjustmentProposeAction(tripId: string, _p: FormState, fd:
     return done(trip(tripId), 'Adjustment proposed for Finance review');
   } catch (e) { return toState(e, plain(fd)); }
 }
-export async function adjustmentStepAction(tripId: string, id: string, step: 'approve' | 'reject' | 'return' | 'reconcile' | 'credit' | 'admin' | 'pay', _p: FormState, fd: FormData): Promise<FormState> {
+export async function adjustmentStepAction(tripId: string, id: string, step: 'approve' | 'reject' | 'return' | 'reconcile' | 'credit' | 'unbilled' | 'admin' | 'pay', _p: FormState, fd: FormData): Promise<FormState> {
   try {
     await run(async (db, a) => {
       if (step === 'reconcile') await reconcileAdjustment(db, a, id, str(fd, 'recovered'));
       else if (step === 'credit') await postAdjustmentCredit(db, a, id, { note_date: str(fd, 'note_date') });
+      else if (step === 'unbilled') await leaveUnbilled(db, a, id, str(fd, 'reason'));
       else if (step === 'admin') await approveExtra(db, a, id, str(fd, 'reason'));
       else if (step === 'pay') await payExtra(db, a, id, { amount: str(fd, 'amount'), channel: str(fd, 'channel'), reference: str(fd, 'reference'), request_key: str(fd, 'request_key') });
       else await reviewAdjustment(db, a, id, step, str(fd, 'reason'), { basis: str(fd, 'basis'), ref: str(fd, 'ref') });

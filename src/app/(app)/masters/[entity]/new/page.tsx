@@ -22,7 +22,7 @@ export default async function NewMaster({ params, searchParams }: { params: Prom
     // Every trip field starts required for a new client; untick what this client does not need.
     if (entity === 'client') values.mandatory_fields = Object.fromEntries(def.fields.find((f) => f.key === 'mandatory_fields')!.group!.map((g) => [g.key, true]));
     if (entity === 'business_sub_type' && sp.business_type) values.business_type_id = sp.business_type;
-    return { allowed: canAdd(actor, entity) && !(entity === 'client' && actor.assignedClientIds.length > 0), options: await refOptions(db, actor, def), values, canBank: can(actor, 'vendor.bank.write') };
+    return { allowed: canAdd(actor, entity), options: await refOptions(db, actor, def), values, canBank: can(actor, 'vendor.bank.write') };
   });
   if (!d.allowed) return <div className="card"><h2>Not permitted</h2><p>Your role or client scope cannot create {def.plural.toLowerCase()}.</p></div>;
   const action = saveMaster.bind(null, entity, null);

@@ -24,10 +24,12 @@ export async function ledgerEntryDetails(db: Db, entries: Record<string, any>[],
     }
     if (e.entry_type === 'vendor_gst') f.push(['GST leg', 'Vendor GST on this settlement; paid separately after GSTR-2B verification']);
     const p = /^stlpay:([0-9a-f-]{36})/.exec(e.source_key);
-    if (p) { const x = (await db.query('select leg, utr, paid_on::text d from settlement_payments where id=$1', [p[1]])).rows[0]; if (x) f.push(['Payment', `${x.leg === 'gst' ? 'GST leg' : 'Freight leg'} paid on ${x.d}`], ['UTR', x.utr]); }
+    if (p) { const x = (await db.query('select leg, utr, paid_on::text d from settlement_payments where id=$1', [p[1]])).rows[0]; if (x && e.source_key.endsWith(':returned')) f.push(['Returned payment', 'The bank returned this payment, so it is payable again']);
+      if (x) f.push(['Payment', `${x.leg === 'gst' ? 'GST leg' : 'Freight leg'} paid on ${x.d}`], ['UTR', x.utr]); }
     if (e.adjustment_id) { const a = (await db.query('select category from adjustments where id=$1', [e.adjustment_id])).rows[0]; if (a) f.push(['Adjustment', a.category]); }
     if (e.note_id) { const n = (await db.query('select note_no, kind, reason from notes where id=$1', [e.note_id])).rows[0]; if (n) f.push(['Note', `${n.kind} note ${n.note_no}: ${n.reason}`]); }
     if (e.entry_type === 'balance_adjustment') f.push(['Adjustment', e.source_key.startsWith('opening:') ? 'Opening balance brought in from the history import' : e.source_key.startsWith('res:') ? 'Balance difference resolved and approved by Finance' : 'Balance adjustment']);
+    if (e.source_key.endsWith(':forf')) f.push(['Brought forward', 'Advance paid on LRs whose F&F was forfeited, taken from this settlement']);
     if (!f.length) f.push(['Source', e.source_key]);
     out.set(e.id, { facts: f, href, linkLabel });
   }

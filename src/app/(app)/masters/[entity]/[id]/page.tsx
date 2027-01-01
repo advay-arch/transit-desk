@@ -8,7 +8,6 @@ import { canDelete, canWrite, getRecord } from '@/lib/masters/service';
 import { refOptions } from '@/lib/display';
 import { publicDef } from '@/lib/public-def';
 import { MasterForm, ActionForm } from '@/components/MasterForm';
-import { Attachments } from '@/components/Attachments';
 import { clientGstAction, incentiveInvoiceAction } from '@/app/actions-p3';
 import { effectiveSettings } from '@/lib/workflow';
 import { istDate } from '@/lib/time';
@@ -23,7 +22,7 @@ import { can, isAdmin } from '@/lib/access';
 import { formatIst } from '@/lib/time';
 import { AppError } from '@/lib/errors';
 import { ClientRates } from '@/components/ClientRates';
-import { ratesForClient, selectRate } from '@/lib/rates';
+import { ratesForClient } from '@/lib/rates';
 
 const DONE: Record<string, string> = {
   approved: 'Vendor approved. Their vehicles can now be used on trips.', suspended: 'Vendor suspended. Their vehicles cannot be used on trips.', pending: 'Vendor moved back to pending approval.',
@@ -60,7 +59,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
           const ids = [...new Set(rates.flatMap((r: any) => [r.origin_place_id, r.destination_place_id]).filter(Boolean))];
           const places = Object.fromEntries((await db.query('select id, name from places where id = any($1::uuid[])', [ids])).rows.map((x: any) => [x.id, x.name]));
           const today = istDate(new Date());
-          return { rates, places, today, current: await selectRate(db, actor, { clientId: id, tripDate: today }).catch(() => null), canWrite: can(actor, 'rate.write') };
+          return { rates, places, today, canWrite: can(actor, 'rate.write') };
         })() : null,
         incentive: entity === 'client' && row.incentive_basis && can(actor, 'report.money') ? await monthlyIncentive(db, id, row as never) : null,
         incentiveBills: entity === 'client' ? Object.fromEntries((await db.query(`select incentive_month, id, invoice_no from invoices where client_id=$1 and incentive_month is not null and status <> 'rejected'`, [id])).rows.map((r) => [r.incentive_month, r])) : {},
@@ -74,9 +73,8 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
   const home = entity === 'business_sub_type' ? (row.business_type_id ? `/masters/business_type/${row.business_type_id}` : '/masters/business_type') : `/masters/${entity}`;
   const back = sp.back?.startsWith(`/masters/${entity}`) ? sp.back : home; // filters travel with the link back to the list
   const archived = row.status === 'archived';
+  const kycFiles = d.files.filter((x: any) => x.kind !== 'bank_proof');
   const title = row[def.nameField] && def.fields.find((f) => f.key === def.nameField)?.type !== 'ref' ? row[def.nameField] : def.label;
-  const kinds = entity === 'vendor' ? [{ value: 'kyc_pan', label: 'PAN card (KYC)' }, { value: 'kyc_gst', label: 'GST certificate (KYC)' }, { value: 'bank_proof', label: 'Bank proof (Finance only)' }, { value: 'contract', label: 'Contract' }, { value: 'other', label: 'Other' }]
-    : entity === 'vehicle' ? [{ value: 'vehicle_document', label: 'Vehicle document' }, { value: 'odometer', label: 'Odometer proof' }, { value: 'other', label: 'Other' }] : [{ value: 'contract', label: 'Signed agreement' }, { value: 'other', label: 'Other' }];
   const soon = istDate(new Date(Date.now() + 30 * 86400e3)); const docs = [row.insurance_valid_to, row.permit_valid_to, row.fitness_valid_to].filter(Boolean).map((x: any) => String(x).slice(0, 10)).sort()[0];
   const todo: string[] = [];
   if (entity === 'vendor') { if (row.placement_status !== 'approved') todo.push(row.placement_status === 'suspended' ? 'This vendor is suspended, so their vehicles cannot be used on trips.' : 'This vendor is not approved yet, so their vehicles cannot be used on trips.'); if (!d.bank) todo.push('Add bank details (bottom of this page) before this vendor can be paid.'); }
@@ -97,7 +95,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     {todo.length > 0 && <div className="blocker" role="status"><strong>Before this is usable:</strong><ul>{todo.map((t) => <li key={t}>{t}</li>)}</ul>
       {notApproved && (approval ?? <p>{kycFirst ? <>KYC comes first. <a href="#kyc">Verify KYC below</a>, then the vendor can be approved.</> : 'Ask an Operations Head, Finance Head or the Administrator to approve this vendor on this page.'}</p>)}
       {rateApproval}</div>}
-    {entity === 'vendor' && d.canKyc && row.kyc_status !== 'verified' && !archived && <p><a className="btn secondary sm" href="#kyc">{row.kyc_status === 'rejected' ? 'KYC was rejected: upload a corrected document ↓' : d.files.length ? 'KYC is pending: open the documents and verify ↓' : 'KYC is pending: upload the PAN card or GST certificate, then verify ↓'}</a></p>}
+    {entity === 'vendor' && d.canKyc && row.kyc_status !== 'verified' && !archived && <p><a className="btn secondary sm" href="#kyc">{row.kyc_status === 'rejected' ? 'KYC was rejected: upload a corrected document ↓' : kycFiles.length ? 'KYC is pending: open the documents and verify ↓' : 'KYC is pending: upload the PAN card or GST certificate, then verify ↓'}</a></p>}
     {entity === 'vendor' && DONE[sp.done] && <div className="ok" role="status"><strong>{DONE[sp.done]}</strong>
       <p className="rowbtns"><Link className="btn secondary sm" href="/approvals">← Back to Approvals</Link>{d.next && <Link className="btn sm" href={`/masters/vendor/${d.next.id}${d.next.anchor}`}>Next vendor waiting: {d.next.name} →</Link>}</p></div>}
     {sp.saved && <div className="ok" role="status">Saved.</div>}{sp.uploaded && <div className="ok" role="status">File uploaded.</div>}{sp.error && <div className="err">{sp.error}</div>}
@@ -114,7 +112,7 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
     {entity === 'rate_line' && <div className="card"><h3 style={{ marginTop: 0 }}>Approval <span className={`badge ${row.approval_status === 'approved' ? 'good' : row.approval_status === 'rejected' ? 'bad' : 'warn'}`}>{row.approval_status}</span></h3>
       {ratePending && <p className="muted">The Approve and Reject buttons are at the top of this page.</p>}</div>}
     {entity === 'rate_line' && !archived && d.allowed && <p><Link href={`/masters/rate_line/new?supersedes=${id}`}>Create a revision of this rate line →</Link> </p>}
-    {d.allowed && <div className="card" id="remove"><h3>{archived ? 'Unblock' : d.canDelete ? 'Block or delete' : 'Block'}</h3>{archived
+    {(d.allowed || d.canDelete) && <div className="card" id="remove"><h3>{!d.allowed ? 'Delete' : archived ? 'Unblock' : d.canDelete ? 'Block or delete' : 'Block'}</h3>{!d.allowed ? null : archived
       ? <ActionForm action={archiveAction.bind(null, entity, id, false)} label="Unblock" />
       : <ActionForm action={archiveAction.bind(null, entity, id, true)} label="Block" danger>{d.admin ? <input name="reason" placeholder="Reason (optional)" aria-label="Reason" /> : <Must><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></Must>}</ActionForm>}
       {d.canDelete && <ActionForm action={deleteRecordAction.bind(null, entity, id)} label="Delete permanently" danger><label className="chk"><input type="checkbox" required /> Yes, delete this</label></ActionForm>}</div>}
@@ -123,10 +121,10 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       {notApproved ? null : approval}
       {row.placement_reason && <p className="muted">Last reason: {row.placement_reason}</p>}</div>}
     {entity === 'vendor' && <div className="card" id="kyc"><h3 style={{ marginTop: 0 }}>KYC <span className={`badge ${row.kyc_status === 'verified' ? 'good' : row.kyc_status === 'rejected' ? 'bad' : 'warn'}`}>{row.kyc_status}</span></h3>
-      <p className="muted">{row.kyc_status === 'verified' ? 'Verified.' : row.kyc_status === 'rejected' ? 'Rejected. Upload a corrected document under “Proof and documents” below; it then goes back to the KYC check.' : d.files.length ? `${d.files.length} document(s) attached. Uploading does not verify by itself: Finance or the Administrator opens them, then presses the button below.` : 'No document attached yet. Upload the PAN card or GST certificate under “Proof and documents” below, then verify.'} The vendor can be approved only after KYC is verified.{row.kyc_note ? ` Last note: ${row.kyc_note}` : ''}</p>
-      {row.kyc_status !== 'verified' && d.files.length > 0 && <p>Documents: {d.files.map((x: any) => <span key={x.id}><a href={`/api/attachments/${x.id}`}>{x.original_name}</a> </span>)}</p>}
+      <p className="muted">{row.kyc_status === 'verified' ? 'Verified.' : row.kyc_status === 'rejected' ? 'Rejected. Attach a corrected copy beside PAN or GST registration number above and save; it then goes back to the KYC check.' : kycFiles.length ? `${kycFiles.length} document(s) attached. Uploading does not verify by itself: Finance or the Administrator opens them, then presses the button below.` : 'No document attached yet. Attach the PAN card or GST certificate beside its field above and save, then verify.'} The vendor can be approved only after KYC is verified.{row.kyc_note ? ` Last note: ${row.kyc_note}` : ''}</p>
+      {row.kyc_status !== 'verified' && kycFiles.length > 0 && <p>Documents: {kycFiles.map((x: any) => <span key={x.id}><a href={`/api/attachments/${x.id}`}>{x.original_name}</a> </span>)}</p>}
       {row.kyc_status !== 'verified' && !d.canKyc && <p className="muted">A Finance Head or the Administrator verifies KYC on this page.</p>}
-      {d.canKyc ? <ActionForm action={kycAction.bind(null, id)} label="Save KYC status"><select name="status" defaultValue="verified" aria-label="KYC status"><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select><input name="reason" placeholder="Reason (required to reject)" aria-label="KYC reason" /></ActionForm> : null}</div>}
+      {d.canKyc ? <ActionForm action={kycAction.bind(null, id)} label="Save KYC status"><select name="status" defaultValue={row.kyc_status === 'pending' ? 'verified' : row.kyc_status} aria-label="KYC status"><option value="pending">Pending</option><option value="verified">Verified</option><option value="rejected">Rejected</option></select><input name="reason" placeholder="Reason (required to reject)" aria-label="KYC reason" /></ActionForm> : null}</div>}
     {entity === 'vendor' && d.gst.length > 0 && <div className="card"><h3 style={{ marginTop: 0 }}>GST history</h3><table><thead><tr><th>Revision</th><th>Registered</th><th>GSTIN</th><th>Issues GST bills</th><th>Applicable from</th></tr></thead><tbody>
       {d.gst.map((g: any) => <tr key={g.revision}><td>{g.revision}</td><td>{g.gst_registered === 'true' ? 'Yes' : 'No'}</td><td>{g.gstin ?? '—'}</td><td>{g.gst_billing === 'true' ? 'Yes' : 'No'}</td><td>{g.gst_effective_from ? formatIst(g.gst_effective_from) : '—'}</td></tr>)}</tbody></table></div>}
     {entity === 'petrol_pump' && d.fills.length > 0 && <div className="card"><h3 style={{ marginTop: 0 }}>Diesel issued from this pump</h3>
@@ -136,15 +134,16 @@ export default async function EditMaster({ params, searchParams }: { params: Pro
       {d.discounts.length > 0 && <table><thead><tr><th>From</th><th>Discount / litre</th><th>Reason</th></tr></thead><tbody>{d.discounts.map((x: any) => <tr key={x.effective_from}><td>{x.effective_from}</td><td>{formatInr(x.discount_paise)}</td><td>{x.reason ?? ''}</td></tr>)}</tbody></table>}
       {d.allowed ? <ActionForm action={pumpDiscountAction.bind(null, id)} label="Add dated discount"><Must><input name="effective_from" type="date" aria-label="Applies from" required /></Must><Must><input name="discount" inputMode="decimal" placeholder="₹ per litre" aria-label="Discount per litre" required /></Must><input name="reason" placeholder="Reason" aria-label="Reason" /></ActionForm> : null}</div>}
     {entity === 'vendor' && <div className="card"><h3 style={{ marginTop: 0 }}>Beneficiary bank</h3>
+      {d.files.some((x: any) => x.kind === 'bank_proof') && <p>Proof: {d.files.filter((x: any) => x.kind === 'bank_proof').map((x: any) => <a key={x.id} href={`/api/attachments/${x.id}`}>{x.original_name} </a>)}</p>}
       {d.bank ? <p>{d.bank.account_holder} · {d.bank.bank_name} · {d.bank.account_type} · IFSC {d.bank.ifsc} · A/C <code>{d.bank.account_number}</code> {d.bank.masked && <span className="badge">masked</span>} <span className="muted">(revision {d.bank.revision})</span></p> : <p className="muted">No bank details yet.</p>}
       {d.canBank ? <ActionForm action={bankAction.bind(null, id)} label={d.bank ? 'Replace bank details' : 'Save bank details'}>
         <input name="expected_revision" type="hidden" value={d.bank?.revision ?? ''} />
         <Must><input name="account_holder" placeholder="Account holder" aria-label="Account holder" required /></Must><Must><input name="account_number" placeholder="Account number" aria-label="Account number" autoComplete="off" required /></Must>
         <Must><input name="ifsc" placeholder="IFSC" aria-label="IFSC" required /></Must><Must><input name="bank_name" placeholder="Bank name" aria-label="Bank name" required /></Must>
-        <Must><select name="account_type" aria-label="Account type">{['current', 'savings', 'cash_credit', 'overdraft', 'other'].map((t) => <option key={t} value={t}>{t.replace('_', ' ')}</option>)}</select></Must></ActionForm>
+        <Must><select name="account_type" aria-label="Account type">{['current', 'savings', 'cash_credit', 'overdraft', 'other'].map((t) => <option key={t} value={t}>{t.replace('_', ' ')}</option>)}</select></Must>
+        <label className="f">Cancelled cheque or bank proof<input type="file" name="file.bank_proof" accept=".pdf,.png,.jpg,.jpeg" /></label></ActionForm>
         : null}</div>}
-    {['vendor', 'vehicle', 'client', 'rate_line'].includes(entity) && <Attachments ownerType={entity} ownerId={id} items={d.files} kinds={kinds} canUpload={d.allowed && !archived} />}
     <h3 id="history">Change history</h3>
     <div className="scrollx"><table className="stacked cardrows"><thead><tr><th>When (IST)</th><th>Who</th><th>Action</th><th>Rev</th><th>Reason</th></tr></thead><tbody>
-      {d.hist.map((h, i) => <tr key={i}><td data-label="When">{formatIst(h.at)}</td><td data-label="Who">{h.full_name ?? 'system'}</td><td data-label="Action">{h.action}{h.from_state ? ` ${h.from_state}→${h.to_state}` : ''}</td><td data-label="Rev">{h.revision}</td><td data-label="Reason">{h.reason ?? '—'}</td></tr>)}</tbody></table></div></>);
+      {d.hist.map((h, i) => <tr key={i}><td data-label="When">{formatIst(h.at)}</td><td data-label="Who">{h.full_name ?? 'system'}</td><td data-label="Action">{h.action === 'archive' ? 'blocked' : h.action === 'restore' ? 'unblocked' : `${h.action}${h.from_state ? ` ${h.from_state}→${h.to_state}` : ''}`}</td><td data-label="Rev">{h.revision}</td><td data-label="Reason">{h.reason ?? '—'}</td></tr>)}</tbody></table></div></>);
 }

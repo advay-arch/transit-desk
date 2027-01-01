@@ -100,7 +100,7 @@ export async function decideReceiptReversal(db: Db, actor: Actor, receiptId: str
   if (!r || !clientInScope(actor, r.client_id)) throw notFound('Receipt not found');
   if (r.status !== 'reversal_pending') throw conflict('No reversal is waiting for a decision on this receipt');
   if (isSelf(actor, r.reversal_requested_by)) throw forbidden('A different person must decide the reversal you requested');
-  if (decision === 'reject') { const u = (await db.query(`update receipts set status='active' where id=$1 returning *`, [receiptId])).rows[0]; await ev(db, actor, 'receipt', receiptId, 'reversal_rejected', { reason }); return u; }
+  if (decision === 'reject') { const u = (await db.query(`update receipts set status='active', reversal_reason=null, reversal_requested_by=null where id=$1 returning *`, [receiptId])).rows[0]; await ev(db, actor, 'receipt', receiptId, 'reversal_rejected', { reason }); return u; }
   for (const al of (await db.query('update receipt_allocations set reversed=true where receipt_id=$1 and not reversed returning *', [receiptId])).rows)
     await postLedger(db, actor, { party: 'client', partyId: r.client_id, type: 'receipt', amount: BigInt(al.bank_paise) + BigInt(al.tds_paise), key: `rcpt:${al.id}:rev`, invoiceId: al.invoice_id });
   const u = (await db.query(`update receipts set status='reversed', reversed_by=$2, reversed_at=now() where id=$1 returning *`, [receiptId, actor.employeeId])).rows[0];
@@ -174,8 +174,8 @@ export async function proposeNote(db: Db, actor: Actor, i: NoteInput, now = new 
   const { inv, amt } = await noteGuards(db, actor, i, now);
   let eventKey = `note:${crypto.randomUUID()}`; let tripId: string | null = null;
   if (i.adjustment_id) {
-    const a = (await db.query('select * from adjustments where id=$1', [i.adjustment_id])).rows[0];
-    if (!a || a.status !== 'approved' || a.client_effect !== 'credit') throw invalid({ adjustment_id: 'Link an approved client-credit adjustment' });
+    const a = (await db.query('select a.* from adjustments a join invoice_lrs l on l.trip_id=a.trip_id and l.active where a.id=$1 and l.invoice_id=$2', [i.adjustment_id, inv.id])).rows[0]; // only an LR on this very invoice
+    if (!a || a.status !== 'approved' || a.client_effect !== 'credit') throw invalid({ adjustment_id: 'Link an approved client-credit adjustment of an LR on this invoice' });
     if (BigInt(a.client_amount_paise) !== amt) throw invalid({ amount: 'The note amount must equal the approved client credit' });
     eventKey = `adj:${a.id}:client_credit`; tripId = a.trip_id;
   }
@@ -205,16 +205,28 @@ export async function postAdjustmentCredit(db: Db, actor: Actor, adjustmentId: s
   requireAbility(actor, 'note.review');
   const a = (await db.query('select * from adjustments where id=$1 for update', [adjustmentId])).rows[0];
   if (!a) throw notFound('Adjustment not found');
-  if (a.status !== 'approved' || a.client_effect !== 'credit') throw conflict('Only an approved client-credit adjustment becomes a credit note');
+  if (a.status !== 'approved' || a.client_effect === 'none' || a.invoice_id) throw conflict('Only an approved client charge or credit that is not on an invoice becomes a note');
+  const kind = a.client_effect === 'credit' ? 'credit' as const : 'debit' as const; // a charge approved after the invoice went out
   const il = (await db.query(`select invoice_id from invoice_lrs l join invoices i on i.id=l.invoice_id where l.trip_id=$1 and l.active and i.status='approved'`, [a.trip_id])).rows[0];
-  if (!il) throw conflict('This LR is not on an approved invoice yet; post the credit after the invoice is approved');
-  const { inv, amt } = await noteGuards(db, actor, { kind: 'credit', invoice_id: il.invoice_id, amount: (Number(a.client_amount_paise) / 100).toFixed(2), note_date: i.note_date, reason: a.reason }, now);
-  const num = await issueNoteNumber(db, actor, 'credit', i.note_date!, now);
-  const n = await insertNote(db, actor, { kind: 'credit', source: 'system', client_id: inv.client_id, invoice_id: inv.id, trip_id: a.trip_id, adjustment_id: a.id, note_no: num.no, note_date: i.note_date, amount: amt, reason: a.reason, status: 'approved', event_key: `adj:${a.id}:client_credit`, reviewed_by: a.reviewed_by });
+  if (!il) throw conflict('This LR is not on an approved invoice yet; post the note after the invoice is approved');
+  const { inv, amt } = await noteGuards(db, actor, { kind, invoice_id: il.invoice_id, amount: (Number(a.client_amount_paise) / 100).toFixed(2), note_date: i.note_date, reason: a.reason }, now);
+  const num = await issueNoteNumber(db, actor, kind, i.note_date!, now);
+  const n = await insertNote(db, actor, { kind, source: 'system', client_id: inv.client_id, invoice_id: inv.id, trip_id: a.trip_id, adjustment_id: a.id, note_no: num.no, note_date: i.note_date, amount: amt, reason: a.reason, status: 'approved', event_key: `adj:${a.id}:client_${kind}`, reviewed_by: a.reviewed_by });
+  if (kind === 'debit') await db.query('update adjustments set invoice_id=$2 where id=$1', [a.id, inv.id]); // billed now
   await db.query('update notes set fy=$2, numbered_at=now() where id=$1', [n.id, num.fy]);
   await postNoteLedger(db, actor, n);
   await ev(db, actor, 'invoice', inv.id, 'note_approved', { reason: a.reason, effectiveDate: n.note_date, detail: { noteId: n.id, system: true, adjustmentId: a.id } });
   return n;
+}
+
+/** A debit note is a choice: Finance may leave a charge approved after the invoice unbilled. It leaves the to-do list; the note can still be posted later. */
+export async function leaveUnbilled(db: Db, actor: Actor, adjustmentId: string, reason: string): Promise<void> {
+  requireAbility(actor, 'note.review');
+  const a = (await db.query(`select a.*, t.client_id, exists(select 1 from invoice_lrs l join invoices i on i.id=l.invoice_id where l.trip_id=a.trip_id and l.active and i.status='approved') billed from adjustments a join trips t on t.id=a.trip_id where a.id=$1 for update of a`, [adjustmentId])).rows[0];
+  if (!a || !clientInScope(actor, a.client_id)) throw notFound('Adjustment not found');
+  if (a.status !== 'approved' || a.client_effect !== 'charge' || a.invoice_id || !a.billed) throw conflict('Only an approved client charge that missed its invoice can be left unbilled');
+  if (!reason.trim()) throw invalid({ reason: 'Say why it is not billed' });
+  await ev(db, actor, 'adjustment', adjustmentId, 'left_unbilled', { reason: reason.trim() });
 }
 
 // ---------- follow-ups and reminders ----------

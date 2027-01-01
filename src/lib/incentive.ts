@@ -13,8 +13,8 @@ export function incentiveFor(rule: IncentiveRule, tonnes: string): bigint {
 }
 /** Delivered tonnes per month, newest first: the delivered quantity on a freight bill if there is one, else the trip's tonnes. Failed deliveries count nothing. */
 export async function monthlyIncentive(db: Db, clientId: string, rule: IncentiveRule, limit = 6, month: string | null = null) {
-  const rows = (await db.query(`select to_char(d.delivery_date, 'YYYY-MM') as month, count(*)::int trips, sum(coalesce(nullif(il.bill->>'delivered','')::numeric, t.tonnes))::text tonnes
+  const rows = (await db.query(`select to_char(d.delivery_date, 'YYYY-MM') as month, count(*)::int trips, sum(coalesce(nullif(il.bill->>'delivered','')::numeric, d.delivered_tonnes, t.tonnes))::text tonnes
     from trips t join deliveries d on d.trip_id=t.id left join invoice_lrs il on il.trip_id=t.id and il.active
-    where t.client_id=$1 and d.outcome <> 'failed' and ($3::text is null or to_char(d.delivery_date, 'YYYY-MM') = $3) group by 1 order by 1 desc limit $2`, [clientId, limit, month])).rows as { month: string; trips: number; tonnes: string }[];
+    where t.client_id=$1 and t.status='issued' and d.outcome <> 'failed' and ($3::text is null or to_char(d.delivery_date, 'YYYY-MM') = $3) group by 1 order by 1 desc limit $2`, [clientId, limit, month])).rows as { month: string; trips: number; tonnes: string }[];
   return rows.map((r) => ({ ...r, amount: incentiveFor(rule, r.tonnes) }));
 }

@@ -1,6 +1,6 @@
 'use client';
 import { useEffect } from 'react';
-import { MASTERS, parseInput, GSTIN_RE, IFSC_RE, PHONE_RE } from '@/lib/masters/registry';
+import { MASTERS, parseInput, tidy, GSTIN_RE, IFSC_RE, PHONE_RE } from '@/lib/masters/registry';
 import { rupeesToPaise } from '@/lib/money';
 
 // Says what is wrong with a box as it is typed, in every form. The server still decides on save.
@@ -9,13 +9,13 @@ type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 const PAUSE = 500;
 
 export function problem(name: string, value: string, inputMode: string): string {
-  const v = value.trim(); if (!v) return '';
   const n = name.toLowerCase();
+  const v = tidy(n, value.trim()); if (!v) return '';
   if (/email/.test(n)) return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? '' : 'Enter a valid email address';
   if (/mobile|phone/.test(n)) return PHONE_RE.test(v) ? '' : 'Enter a valid 10-digit Indian mobile number';
   if (/(^|_)pan$/.test(n)) return /^[A-Z]{5}\d{4}[A-Z]$/.test(v) ? '' : 'Enter a valid PAN (e.g. ABCDE1234F)';
-  if (/(^|_)gstin$/.test(n)) return GSTIN_RE.test(v.toUpperCase()) ? '' : 'Enter a valid 15-character GSTIN';
-  if (/ifsc$/.test(n)) return IFSC_RE.test(v.toUpperCase()) ? '' : 'Enter a valid IFSC (e.g. HDFC0001234)';
+  if (/(^|_)gstin$/.test(n)) return GSTIN_RE.test(v) ? '' : 'Enter a valid 15-character GSTIN';
+  if (/ifsc$/.test(n)) return IFSC_RE.test(v) ? '' : 'Enter a valid IFSC (e.g. HDFC0001234)';
   if (/account_(no|number)$/.test(n)) return /^\d{6,24}$/.test(v) ? '' : 'Digits only (6 to 24)';
   if (inputMode === 'numeric') return /^\d+$/.test(v) ? '' : 'Enter a whole number';
   if (inputMode === 'decimal') {

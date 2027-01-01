@@ -3,7 +3,7 @@ import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can } from '@/lib/access';
 import { listArchives, archivePrompt } from '@/lib/archive';
-import { istDate } from '@/lib/time';
+import { formatIst, istDate } from '@/lib/time';
 import { formatInr } from '@/lib/money';
 import { PageHead, Panel, Pill } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
@@ -26,7 +26,7 @@ export default async function Archive({ searchParams }: { searchParams: Promise<
     {d.prompt.map((p) => <div key={p.fy} role="status" className="blocker"><strong>{p.fy}</strong>: due before {p.deadline}. {p.next}.</div>)}
     <Panel title="Package a year"><ActionForm action={archiveStep.bind(null, '', 'prepare')} label="Package financial year" primary><label className="f"><Must>Financial year</Must><input name="fy" placeholder="2026-27" /></label></ActionForm></Panel>
     {!d.rows.length && <p className="allclear">No year has been packaged yet.</p>}
-    {d.rows.map((r: any) => <Panel key={r.id} title={`FY ${r.fy}`} action={<Pill tone={r.status === 'removal_approved' ? 'good' : r.status === 'incomplete' ? 'bad' : 'warn'}>{String(r.status).replace('_', ' ')}</Pill>} meta={`Packaged ${String(r.prepared_at).slice(0, 10)} · manifest ${String(r.manifest_hash).slice(0, 12)}`}>
+    {d.rows.map((r: any) => <Panel key={r.id} title={`FY ${r.fy}`} action={<Pill tone={r.status === 'removal_approved' ? 'good' : r.status === 'incomplete' ? 'bad' : 'warn'}>{String(r.status).replace('_', ' ')}</Pill>} meta={`Packaged ${formatIst(r.prepared_at).slice(0, 10)} · manifest ${String(r.manifest_hash).slice(0, 12)}`}>
       <ol className="steps"><li aria-current={r.status === 'prepared' || r.status === 'incomplete' ? 'step' : undefined}>1 Prepare{r.status === 'incomplete' ? ' (incomplete)' : ' ✓'}</li><li aria-current={r.status === 'prepared' ? 'step' : undefined}>2 Verify archive and backup{r.verified_at ? ' ✓' : ''}</li><li>3 Retrieve a record{r.status === 'verified' || r.status === 'removal_approved' ? ' (open)' : ' (after verification)'}</li><li aria-current={r.status === 'verified' ? 'step' : undefined}>4 Approve removal and dry run{r.dry_run_at ? ' ✓' : ''}</li></ol>
       <p>Package holds: {Object.entries(r.counts ?? {}).map(([k, v]) => `${v} ${k.replace(/_/g, ' ')}`).join(', ') || 'nothing'}.</p>
       <p>Verified copies: {r.verified_at ? <>the archive package and its backup (<code>{r.backup_ref}</code>) matched the manifest checksums.</> : <span className="muted">not verified yet.</span>}</p>
@@ -35,7 +35,7 @@ export default async function Archive({ searchParams }: { searchParams: Promise<
       <div className="rows-actions">{r.status === 'prepared' && d.verify && <ActionForm action={archiveStep.bind(null, r.id, 'verify')} label="Verify archive and backup"><label className="f"><Must>Backup reference</Must><input name="backup_ref" /></label><label className="f"><Must>Backup folder (company-local copy of the package)</Must><input name="backup_dir" /></label><label><Must><input type="checkbox" name="backup_confirmed" /></Must> I checked the company-local archive and backup</label></ActionForm>}
           {r.status === 'verified' && d.approve && <ActionForm action={archiveStep.bind(null, r.id, 'approve')} label="Approve removal"><label className="f"><Must>Reason</Must><input name="note" /></label><label className="f"><Must>Type REMOVE {r.fy}</Must><input name="confirm" /></label></ActionForm>}
           {r.status === 'removal_approved' && <ActionForm action={archiveStep.bind(null, r.id, 'dryrun')} label="Run cleanup dry run" />}
-          {rep(r.id) && <p className="muted">Dry run: would remove {Object.entries(rep(r.id).would_remove).map(([k, v]) => `${v} ${k}`).join(', ')}; {rep(r.id).carried_forward.length} carried-forward balance(s) stay online with their original FY and archive reference.</p>}</div></Panel>)}
+          {rep(r.id) && <p className="muted">Dry run: would remove {Object.entries(rep(r.id).would_remove).map(([k, v]) => `${v} ${k.replace(/_/g, ' ')}`).join(', ')}; {rep(r.id).carried_forward.length} carried-forward balance(s) stay online with their original FY and archive reference.</p>}</div></Panel>)}
     <Panel title="Balances that stay online">
       {d.carried.length ? <><div className="scrollx"><table className="stacked cardrows"><thead><tr><th>Original FY</th><th>Type</th><th>Outstanding</th><th>History in archive</th><th>Open</th></tr></thead><tbody>{pg.rows.map((c: any) => <tr key={c.item_id}><td data-label="Original FY">{c.original_fy}</td><td data-label="Type">{c.item_type}</td><td data-label="Outstanding">{formatInr(c.outstanding_paise)}</td><td data-label="History in archive">FY {c.archive_fy}</td><td data-label="Open"><Link className="btn secondary sm" href={c.item_type === 'invoice' ? `/invoices/${c.item_id}` : `/settlements/${c.item_id}`}>Open</Link></td></tr>)}</tbody></table></div><Pager of={pg} path="/archive" sp={sp} /></> : <p className="muted">None: nothing carried forward yet.</p>}</Panel>
   </>);

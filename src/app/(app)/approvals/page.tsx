@@ -7,7 +7,7 @@ import { clientsWithoutCurrentRate } from '@/lib/rates';
 import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
 import { can, isAdmin, isLimited, type Ability } from '@/lib/access';
 import { listTrips } from '@/lib/trips';
-import { listAdvances } from '@/lib/advances';
+import { listAdvances, sheetScope } from '@/lib/advances';
 import { overdueAlerts } from '@/lib/overdue';
 import { archivePrompt } from '@/lib/archive';
 import { HomeAlerts } from '@/components/HomeAlerts';
@@ -39,7 +39,7 @@ export default async function Approvals({ searchParams }: { searchParams: Promis
     const forMe = !isAdmin(a);
     const advs = async (label: string, status: string) => { const r = await listAdvances(db, a, { status });
       add({ label, n: r.length, href: `/advances?status=${status}`, group: /awaiting|final acceptance/i.test(label) ? 'approval' : 'task', records: r.slice(0, 3).map((x: any) => ({ href: `/trips/${x.trip_id}?tab=advances`, title: x.lr_no ?? `Draft ${x.hard_lr_ref ?? 'requisition'}`, sub: x.vendor_name })) }); };
-    if (can(a, 'trip.create')) { await trips('Your requisitions to complete or fix', 'stage=requisition_open&mine=1', { stage: 'requisition_open', mine: true }); await trips('Your trips ready to submit for final review', 'status=trip_draft&mine=1', { status: 'trip_draft', mine: true }); }
+    if (can(a, 'trip.create')) { await trips('Your draft requisitions to complete', 'status=draft&mine=1', { status: 'draft', mine: true }); await trips('Your trips ready to submit for final review', 'status=trip_draft&mine=1', { status: 'trip_draft', mine: true }); }
     if (can(a, 'trip.review')) { await trips('Requisitions awaiting review', 'status=requisition_submitted', { status: 'requisition_submitted', forMe }); if (a.role !== 'operations_manager') await trips('Trips awaiting final review and LR issue', 'status=trip_submitted', { status: 'trip_submitted', forMe }); }
     if (can(a, 'trip.missing.head')) await trips('Missing trips awaiting you (Operations Head)', 'status=missing_head_review', { status: 'missing_head_review', forMe });
     if (can(a, 'trip.missing.final')) await trips('Missing trips awaiting Finance final approval', 'status=missing_finance_review', { status: 'missing_finance_review', forMe });
@@ -47,8 +47,9 @@ export default async function Approvals({ searchParams }: { searchParams: Promis
     if (can(a, 'advance.manager')) await advs('Advances awaiting the Operations Manager', 'pending_manager');
     if (can(a, 'advance.admin')) await advs('Advances awaiting the Administrator', 'pending_admin');
     if (can(a, 'advance.prepare')) await advs('Approved advances ready for a sheet', 'approved');
-    if (can(a, 'advance.verify')) add({ label: 'Sheets awaiting a checker', n: Number((await db.query(`select count(*)::int n from advance_batches where status='draft' and prepared_by <> $1`, [isAdmin(a) ? NOBODY : a.employeeId])).rows[0].n), href: '/advances?sheet=checker', group: 'approval' });
-    if (can(a, 'advance.utr')) add({ label: 'Verified sheets awaiting payment records', n: Number((await db.query(`select count(*)::int n from advance_batches where status='verified'`)).rows[0].n), href: '/advances?sheet=payment' });
+    const sp1: unknown[] = [isAdmin(a) ? NOBODY : a.employeeId], sp2: unknown[] = [];
+    if (can(a, 'advance.verify')) add({ label: 'Sheets awaiting a checker', n: Number((await db.query(`select count(*)::int n from advance_batches b where status='draft' and prepared_by <> $1 and ${sheetScope(a, sp1)}`, sp1)).rows[0].n), href: '/advances?sheet=checker', group: 'approval' });
+    if (can(a, 'advance.utr')) add({ label: 'Verified sheets awaiting payment records', n: Number((await db.query(`select count(*)::int n from advance_batches b where status='verified' and ${sheetScope(a, sp2)}`, sp2)).rows[0].n), href: '/advances?sheet=payment' });
     if (can(a, 'report.counts')) for (const k of (['pod', 'ready', 'blocked', 'approval', 'submission', 'clientdate'] as QueueKey[]).filter((k) => QUEUE_FOR[k]!.some((x) => can(a, x)))) { const r = await queueRows(db, a, k, istDate(new Date()));
       add({ label: QUEUES[k].label, n: r.length, href: `/billing?view=${k}`, group: k === 'blocked' ? 'blocker' : k === 'approval' && can(a, 'invoice.approve') ? 'approval' : 'summary', records: r.filter((x) => x.href).slice(0, 3).map((x) => ({ href: x.href, title: x.ref, sub: x.client_name })) }); }
     if (can(a, 'vendor.placement.set')) {

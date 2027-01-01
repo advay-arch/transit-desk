@@ -28,7 +28,7 @@ export function EmployeeForm({ action, values, clients, managers, existing }: { 
         {F('effective_from', 'Access starts (IST, blank = now)', { type: 'datetime-local' })}
       </div></fieldset>
       <fieldset className="fsec"><legend>What they can see</legend><div className="grid">
-        <fieldset className={`field wide checklist ${e.assigned_client_ids ? 'has-err' : ''}`}><legend>Assigned clients <span className="help">(none ticked = all clients within the role)</span></legend>
+        <fieldset className={`field wide checklist ${e.assigned_client_ids ? 'has-err' : ''}`}><legend>Assigned clients <span className="help">(none ticked = all clients. Anyone limited to some clients cannot open vendor F&F, bank files or Tally, which cover everyone)</span></legend>
           <div className="checks">{clients.map((c) => <label key={c.id} className="chk"><input type="checkbox" name="assigned_client_ids" value={c.id} defaultChecked={(values.assigned_client_ids ?? []).includes(c.id)} />{c.name}</label>)}</div>{e.assigned_client_ids && <div className="err">{e.assigned_client_ids}</div>}</fieldset>
         {role === 'operations_manager' && <>
           <div className={`field ${e.manager_scope_type ? 'has-err' : ''}`}><label htmlFor="manager_scope_type"><Must>Manager scope</Must></label><select id="manager_scope_type" name="manager_scope_type" defaultValue={v('manager_scope_type')} onChange={(ev) => setScope(ev.target.value)}><option value="">Select…</option><option value="all">All</option><option value="client">One client</option><option value="region">Region</option><option value="location">Location</option></select>{e.manager_scope_type && <div className="err">{e.manager_scope_type}</div>}</div>

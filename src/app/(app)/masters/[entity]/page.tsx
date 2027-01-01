@@ -3,11 +3,10 @@ import { notFound, redirect } from 'next/navigation';
 import { run } from '@/lib/server';
 import { MASTERS, IMPORT_ORDER } from '@/lib/masters/registry';
 import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
-import { canAdd, canImport, canWrite } from '@/lib/masters/service';
+import { canAdd, canDelete, canImport, canWrite } from '@/lib/masters/service';
 import { cell, refNames } from '@/lib/display';
 import { clientsWithoutCurrentRate } from '@/lib/rates';
-import { can, clientInScope, isAdmin } from '@/lib/access';
-import { listBanksMasked } from '@/lib/masters/vendor';
+import { can, clientInScope } from '@/lib/access';
 import { PageHead } from '@/components/ui';
 import { loadStandardAction } from '@/app/actions';
 
@@ -34,7 +33,6 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     const { rows, total } = await listRecords(db, actor, entity, { filter: sp.filter, q: sp.q, clientId: entity === 'rate_line' ? sp.client : undefined, status, offset, limit: PAGE, byName: true });
     const names = await refNames(db, def, rows);
     const noRate = entity === 'client' ? new Set((await clientsWithoutCurrentRate(db, actor)).map((c) => c.id)) : new Set<string>();
-    void listBanksMasked;
     const clients = entity === 'rate_line' ? (await db.query(`select id, name from clients where status='active' order by name`)).rows.filter((c: any) => clientInScope(actor, c.id)) : [];
     const loose = entity === 'business_type' ? (await db.query('select id, name from business_sub_types where business_type_id is null order by lower(name)')).rows : [];
     const subs: Record<string, string> = entity === 'business_type' ? Object.fromEntries((await db.query(`select business_type_id id, string_agg(name, ', ' order by lower(name)) names from business_sub_types where status='active' and business_type_id is not null group by 1`)).rows.map((r: any) => [r.id, r.names])) : {};
@@ -42,9 +40,9 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     const docs = queue && (canWrite(actor, 'vendor') || can(actor, 'vendor.kyc.set'))
       ? (await db.query(`select id, owner_id, original_name from attachments where owner_type='vendor' and owner_id = any($1::uuid[]) and (kind <> 'bank_proof' or $2) order by captured_at`, [rows.map((r) => r.id), can(actor, 'vendor.bank.reveal')])).rows : [];
     const canAct = can(actor, sp.filter === 'placement_pending' ? 'vendor.placement.set' : 'vendor.kyc.set');
-    return { subs, queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), admin: isAdmin(actor) };
+    return { subs, queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), canDelete: canDelete(actor, entity) };
   });
-  const back = encodeURIComponent(`/masters/${entity}?${new URLSearchParams(Object.entries(sp).filter(([k]) => ['q', 'status', 'offset', 'filter'].includes(k))).toString()}`);
+  const back = encodeURIComponent(`/masters/${entity}?${new URLSearchParams(Object.entries(sp).filter(([k]) => ['q', 'status', 'offset', 'filter', 'client'].includes(k))).toString()}`);
   const listed = def.fields.filter((f) => f.list);
   const of = (key: string) => (r: Record<string, any>) => cell(def.fields.find((f) => f.key === key)!, r, data.names);
   // A rate has too many columns for one screen, so related ones share a cell.
@@ -63,24 +61,24 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     <form className="toolbar" action="">
       {sp.filter && <input type="hidden" name="filter" value={sp.filter} />}<input name="q" defaultValue={sp.q ?? ''} placeholder="Search by name" aria-label="Search" />
       {entity === 'rate_line' && <select name="client" defaultValue={sp.client ?? ''} aria-label="Client"><option value="">All clients</option>{data.clients.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>}
-      <select name="status" defaultValue={status} aria-label="Status"><option value="active">Active</option><option value="archived">Archived</option><option value="all">All</option></select>
-      <button className="secondary">Search</button><span className="toolend"><a className="btn secondary" href={`/api/masters/${entity}/export?${new URLSearchParams({ q: sp.q ?? '', status, filter: sp.filter ?? '' }).toString()}`}>Export CSV</a>
+      <select name="status" defaultValue={status} aria-label="Status"><option value="active">Active</option><option value="archived">Blocked</option><option value="all">All</option></select>
+      <button className="secondary">Search</button><span className="toolend"><a className="btn secondary" href={`/api/masters/${entity}/export?${new URLSearchParams({ q: sp.q ?? '', status, filter: sp.filter ?? '', client: sp.client ?? '' }).toString()}`}>Export CSV</a>
       {data.canImport && IMPORT_ORDER.includes(entity) && <Link className="btn secondary" href={`/imports?master=${entity}`}>Import CSV</Link>}
       {data.canAdd ? <Link className="btn" href={`/masters/${entity}/new`}>New {def.label.toLowerCase()}</Link> : !data.canWrite && <span className="badge">View only</span>}</span>
     </form>
     {data.loose.length > 0 && <div className="card">Sub types with no business type yet (open one to choose it):<p className="rowbtns">{data.loose.map((t: any) => <Link key={t.id} className="btn secondary sm" href={`/masters/business_sub_type/${t.id}`}>{t.name}</Link>)}</p></div>}
     {data.rows.length === 0 ? <div className="card muted">No {def.plural.toLowerCase()} found.</div> :
-      <div className="scrollx"><table data-nopage className="stacked cardrows"><thead><tr>{cols.map((c) => <th key={c.label}>{c.label}</th>)}<th>Status</th>{data.queue && <th>What to do</th>}{data.canWrite && <th>Change</th>}</tr></thead><tbody>
+      <div className="scrollx"><table data-nopage className="stacked cardrows"><thead><tr>{cols.map((c) => <th key={c.label}>{c.label}</th>)}<th>Status</th>{data.queue && <th>What to do</th>}{(data.canWrite || data.canDelete) && <th>Change</th>}</tr></thead><tbody>
         {data.rows.map((r) => { const href = `/masters/${entity}/${r.id}`; return (<tr key={r.id}>
           {cols.map((c, i) => <td key={c.label} data-label={c.label}>{i === 0 ? <Link href={`${href}?back=${back}`}>{c.show(r)}</Link> : c.show(r)}
             {i === 0 && entity === 'client' && data.noRate.has(r.id) && <> <span className="badge warn">No current rate</span></>}</td>)}
-          <td data-label="Status"><span className={`badge ${r.status === 'archived' ? 'bad' : 'good'}`}>{r.status}</span></td>
+          <td data-label="Status"><span className={`badge ${r.status === 'archived' ? 'bad' : 'good'}`}>{r.status === 'archived' ? 'blocked' : r.status}</span></td>
           {data.queue && <td data-label="What to do">{sp.filter === 'placement_pending'
             ? (r.kyc_status !== 'verified' ? <Link className="btn secondary sm" href={`${href}#kyc`}>Verify KYC first</Link> : data.canAct ? <Link className="btn sm" href={href}>Review and approve</Link> : 'Ask an Operations Head, Finance Head or the Administrator to approve')
             : sp.filter === 'kyc_rejected' ? <Link className="btn sm" href={`${href}#kyc`}>Upload a corrected document</Link>
               : <Link className="btn sm" href={`${href}#kyc`}>{!data.canAct ? 'Open (Finance verifies)' : data.docs.some((d: any) => d.owner_id === r.id) ? 'Check and verify KYC' : 'Upload document, then verify'}</Link>}
             <div className="muted">{data.docs.filter((d: any) => d.owner_id === r.id).map((d: any) => <span key={d.id}><a href={`/api/attachments/${d.id}`}>{d.original_name}</a> </span>)}</div></td>}
-          {data.canWrite && <td data-label="Change"><span className="rowbtns"><Link className="btn secondary sm" href={href}>Edit</Link>{data.admin && <Link className="btn danger sm" href={`${href}#remove`}>Delete</Link>}</span></td>}</tr>); })}
+          {(data.canWrite || data.canDelete) && <td data-label="Change"><span className="rowbtns">{data.canWrite && <Link className="btn secondary sm" href={`${href}?back=${back}`}>Edit</Link>}{data.canDelete && <Link className="btn danger sm" href={`${href}?back=${back}#remove`}>Delete</Link>}</span></td>}</tr>); })}
       </tbody></table></div>}
     <nav className="pager" aria-label="Pages"><span>{data.total > PAGE ? `${offset + 1}–${Math.min(offset + PAGE, data.total)} of ${data.total} records` : `${data.total} record(s)`}</span>
       {data.total > PAGE && <span className="btns">{offset > 0 ? <Link className="btn secondary sm" href={pageHref(Math.max(0, offset - PAGE))}>Previous</Link> : <span aria-disabled className="btn secondary sm">Previous</span>}<b>Page {Math.floor(offset / PAGE) + 1} of {Math.ceil(data.total / PAGE)}</b>

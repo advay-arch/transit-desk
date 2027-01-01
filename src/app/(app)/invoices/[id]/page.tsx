@@ -8,7 +8,7 @@ import { gmiDoc } from '@/lib/gmi';
 import { FillBlanks } from '../FillBlanks';
 import { CHANNELS, INVOICE_LABEL, getInvoice } from '@/lib/invoices';
 import { formatInr } from '@/lib/money';
-import { istDate } from '@/lib/time';
+import { formatIst, istDate } from '@/lib/time';
 import { ActionForm } from '@/components/MasterForm';
 import { PageHead, Panel, Pill, Stats } from '@/components/ui';
 import { invoiceBillAction, invoiceStepAction, invoiceSubmitAction, clientDateAction, noteProposeAction, noteReviewAction, invoiceFollowUpAction } from '@/app/actions-p3';
@@ -21,15 +21,15 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
     const gmi = g.invoice.bill_format === 'gmi' && g.invoice.status === 'pending_approval' ? await gmiDoc(db, g) : null;
     return { ...g,
     blanks: gmi ? gmiBlanks(gmi.letterhead, gmi.client, gmi.lines.map((l) => ({ id: l.id, lr_no: l.lr_no, bill: l }))) : [],
-    fill: { line: can(a, 'invoice.create') && (isAdmin(a) || g.invoice.created_by === a.employeeId), client: can(a, 'client.write'), company: can(a, 'workflow.write') }, canExport: can(a, 'report.export'), ledger: (await db.query(`select amount_paise::text amt, posted_at from ledger_entries where source_key=$1`, [`inv:${id}`])).rows[0] ?? null, ledgerNet: BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text s from ledger_entries where invoice_id=$1`, [id])).rows[0].s), me: isAdmin(a) ? '' : a.employeeId, c: { record: can(a, 'receipt.record'), note: can(a, 'note.propose'), noteReview: can(a, 'note.review'), follow: can(a, 'followup.write') } }; });
+    fill: { line: can(a, 'invoice.create') && (isAdmin(a) || g.invoice.created_by === a.employeeId), client: can(a, 'client.write'), company: can(a, 'workflow.write') }, canExport: can(a, 'report.export'), ledger: (await db.query(`select amount_paise::text amt, posted_at from ledger_entries where source_key=$1`, [`inv:${id}`])).rows[0] ?? null, ledgerNet: BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text s from ledger_entries where invoice_id=$1`, [id])).rows[0].s), me: isAdmin(a) ? '' : a.employeeId, mine: g.invoice.created_by === a.employeeId && can(a, 'invoice.create') && !(isAdmin(a) && can(a, 'invoice.approve')), c: { record: can(a, 'receipt.record'), note: can(a, 'note.propose'), noteReview: can(a, 'note.review'), follow: can(a, 'followup.write') } }; });
   if (!d) return <Denied />;
   const i = d.invoice, b = d.balance, today = istDate(new Date());
   const nm = (u?: string | null) => (u ? d.names[u] ?? '—' : '—');
   const tab = ['overview', 'notes', 'trail', 'all'].includes(wantTab ?? '') ? wantTab! : 'overview'; const on = (k: string) => tab === 'all' || tab === k;
-  const issued = i.status === 'approved';
+  const issued = i.status === 'approved', withdrawn = i.status === 'rejected' && i.rejected_by === i.created_by;
   const steps: [string, boolean, string][] = [
     ['Prepared', true, `${nm(i.created_by)} · ${i.invoice_date}`],
-    [issued ? 'Approved and issued' : i.status === 'rejected' ? 'Rejected' : 'Awaiting Finance approval', issued, issued ? `${i.invoice_no} · ${nm(i.approved_by)}` : i.status === 'rejected' ? i.reject_reason ?? '' : 'Finance approves; the number is issued then'],
+    [issued ? 'Approved and issued' : i.status === 'rejected' ? (withdrawn ? 'Withdrawn' : 'Rejected') : 'Awaiting Finance approval', issued, issued ? `${i.invoice_no} · ${nm(i.approved_by)}` : i.status === 'rejected' ? i.reject_reason ?? '' : 'Finance approves; the number is issued then'],
     ['Posted to client ledger', !!d.ledger, d.ledger ? `${formatInr(d.ledger.amt)} · once, on approval` : issued ? 'Not posted: contact Finance' : 'Posts when approved'],
     ['Sent to client', !!i.submitted_on, i.submitted_on ?? 'Not sent yet'],
     ['Client-booked date', !!i.client_recorded_on, i.client_recorded_on ? `${i.client_recorded_on} · due ${i.due_date ?? '—'}` : 'Credit days start on this date'],
@@ -48,7 +48,7 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
     <ol className="steps" aria-label="Record trail">{steps.map(([label, done, note], n) => <li key={label} className={done ? 'done' : n === current ? 'current' : ''} aria-current={n === current ? 'step' : undefined}><strong>{label}</strong><span className="state">{done ? 'Done' : n === current ? 'Next' : 'Later'}</span><span className="muted">{note}</span></li>)}</ol>
     <nav className="tabs" aria-label="Invoice sections">{[['overview', 'Overview'], ...(issued ? [['notes', 'Notes, receipts & follow-up']] : []), ['trail', 'Ledger & history']].map(([k, l]) => <Link key={k} href={`/invoices/${i.id}?tab=${k}`} scroll={false} aria-current={tab === k ? 'page' : undefined}>{l}</Link>)}</nav>
 {on('overview') && <>
-        {i.status === 'rejected' && <div className="blocker" role="alert">Rejected by {nm(i.rejected_by)}: {i.reject_reason}. Its LRs are free to invoice again; this record stays as history.</div>}
+        {i.status === 'rejected' && <div className="blocker" role="alert">{withdrawn ? 'Withdrawn' : 'Rejected'} by {nm(i.rejected_by)}: {i.reject_reason}. Its LRs are free to invoice again; this record stays as history.</div>}
     {d.blanks.length > 0 && <FillBlanks id={i.id} blanks={d.blanks} can={d.fill} />}
     {i.status === 'pending_approval' && d.can.approve && <Panel title="Approval" sub="Maker and approver must be different people. The LRs, POD and amounts are re-checked at approval.">
       {i.created_by === d.me ? <p className="note">You prepared this invoice, so someone else must approve it.</p> : <div className="stack">
@@ -62,9 +62,10 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
         <ActionForm action={invoiceSubmitAction.bind(null, i.id)} label="Save send details"><div className="grid2" style={{ width: '100%' }}>
           <label className="f"><Must>Sent on</Must><input type="date" name="submitted_on" defaultValue={today} max={today} /></label>
           <label className="f"><Must>Channel</Must><select name="channel">{CHANNELS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
-          <label className="f"><Must>Reference</Must><input name="reference" /></label>{i.submitted_on && <label className="f"><Must>Reason for sending again</Must><input name="reason" /></label>}</div></ActionForm></details>}
+          <label className="f">Reference (not needed if handed over)<input name="reference" /></label>{i.submitted_on && <label className="f"><Must>Reason for sending again</Must><input name="reason" /></label>}</div></ActionForm></details>}
       {i.submitted_on && (d.can.submit && !i.client_recorded_on || d.can.duedate) && <details open={!i.client_recorded_on}><summary>{i.client_recorded_on ? 'Correct the client-recorded date (Finance)' : 'Enter the date the client recorded the invoice'}</summary>
         <ActionForm action={clientDateAction.bind(null, i.id)} label="Save client date"><Must><input type="date" name="client_recorded_on" max={today} aria-label="Date the client recorded the invoice" /></Must>{i.client_recorded_on && <Must><input name="reason" placeholder="Reason (required)" aria-label="Reason" /></Must>}</ActionForm></details>}</Panel>}
+    {i.status === 'pending_approval' && d.mine && <details className="fsec"><summary>Withdraw this invoice</summary><ActionForm action={invoiceStepAction.bind(null, i.id, 'reject')} label="Withdraw invoice" danger><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must></ActionForm></details>}
     {i.bill_format === 'gmi' && i.status === 'pending_approval' && <Panel title="Invoice columns" sub="Check these against the client's dispatch papers before approval. The amounts come from each trip's saved price.">
       <ActionForm action={invoiceBillAction.bind(null, i.id)} label="Save invoice columns"><div className="scrollx" style={{ width: '100%' }}><table className="cardrows"><thead><tr><th>LR</th>{GMI_EDIT.map(([k, l]) => <th key={k}>{l}</th>)}</tr></thead><tbody>
         {d.lrs.filter((l: any) => l.active).map((l: any) => <tr key={l.id}><td>{l.lr_no}</td>{GMI_EDIT.map(([k, label]) => <td key={k}><input name={`${l.id}.${k}`} type={k.endsWith('_date') ? 'date' : 'text'} inputMode={k === 'weight' ? 'decimal' : undefined} defaultValue={l.bill[k]} aria-label={`${label}, ${l.lr_no}`} style={{ minWidth: k === 'packages' || k === 'weight' ? '6rem' : '9rem' }} /></td>)}</tr>)}</tbody></table></div></ActionForm></Panel>}
@@ -91,13 +92,13 @@ export default async function InvoicePage({ params, searchParams }: { params: Pr
         {!d.allocations.length && <tr><td colSpan={7} className="muted">No receipts yet.</td></tr>}</tbody></table></div>
       {recon}</Panel>}
     {i.status === 'approved' && <Panel title="Collection follow-up">
-      {d.followups.map((f: any) => <p key={f.id}><strong>{String(f.created_at.toISOString()).slice(0, 10)}</strong> · {f.owner_name ?? '—'}: {f.comment}{f.next_action && <span className="muted"> → next: {f.next_action}{f.next_date ? ` on ${f.next_date}` : ''}</span>}</p>)}
+      {d.followups.map((f: any) => <p key={f.id}><strong>{formatIst(f.created_at).slice(0, 10)}</strong> · {f.owner_name ?? '—'}: {f.comment}{f.next_action && <span className="muted"> → next: {f.next_action}{f.next_date ? ` on ${f.next_date}` : ''}</span>}</p>)}
       {d.c.follow && <ActionForm action={invoiceFollowUpAction.bind(null, i.id)} label="Add follow-up"><Must><input name="comment" placeholder="What was said or done" aria-label="Comment" /></Must><input name="next_action" placeholder="Next action" aria-label="Next action" /><input type="date" name="next_date" aria-label="Next action date" /></ActionForm>}</Panel>}
     </>}
     {on('trail') && <>
     {issued && recon}
-    <Panel title="Client ledger" sub="The invoice posts once to the client ledger when Finance approves it (source key inv:&lt;id&gt;).">{d.ledger ? <p><Pill tone="good">Posted</Pill> {formatInr(d.ledger.amt)} · {d.ledger.posted_at.toISOString().slice(0, 16).replace('T', ' ')} UTC</p> : <p className="muted">{issued ? 'No ledger posting found for this approved invoice.' : 'Not posted: only an approved invoice posts.'}</p>}</Panel>
-    <Panel title="History"><ul className="events">{d.events.map((e: any) => <li key={e.id}>{e.at.toISOString().slice(0, 16).replace('T', ' ')} UTC · {e.kind.replace(/_/g, ' ')} · {e.actor_name ?? '—'}{e.reason ? ` — ${e.reason}` : ''}</li>)}</ul></Panel>
+    <Panel title="Client ledger" sub="The invoice posts once to the client ledger when Finance approves it (source key inv:&lt;id&gt;).">{d.ledger ? <p><Pill tone="good">Posted</Pill> {formatInr(d.ledger.amt)} · {formatIst(d.ledger.posted_at)}</p> : <p className="muted">{issued ? 'No ledger posting found for this approved invoice.' : 'Not posted: only an approved invoice posts.'}</p>}</Panel>
+    <Panel title="History"><ul className="events">{d.events.map((e: any) => <li key={e.id}>{formatIst(e.at)} · {e.kind.replace(/_/g, ' ')} · {e.actor_name ?? '—'}{e.reason ? ` — ${e.reason}` : ''}</li>)}</ul></Panel>
   </>}
   </>);
 }

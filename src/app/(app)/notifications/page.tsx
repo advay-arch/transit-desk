@@ -1,13 +1,14 @@
 import Link from 'next/link';
 import { run } from '@/lib/server';
 import { listNotifications } from '@/lib/notify';
-import { myReminders } from '@/lib/reminders';
+import { myReminders, runReminderJob } from '@/lib/reminders';
 import { overdueAlerts } from '@/lib/overdue';
 import { PageHead, Panel, Pill } from '@/components/ui';
 import { formatIst, istDate } from '@/lib/time';
 import { formatInr } from '@/lib/money';
 import { markReadAction } from '@/app/actions';
 import { can } from '@/lib/access';
+import { listAllocations, WORK_LABEL } from '@/lib/work';
 import { Pager, pageOf } from '@/components/Pager';
 
 const KIND: Record<string, string> = { trip_created: 'LR issued', payment_recorded: 'Payment recorded', final_settlement: 'Final settlement', help_request: 'Sign-in help' };
@@ -17,18 +18,23 @@ const DO: Record<string, string> = { trip_created: 'Nothing required; open the L
 export default async function Inbox({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams; const today = istDate(new Date());
   const d = await run(async (db, a) => {
+    await runReminderJob(db, a.orgId, today); // one per item, owner and day; replay changes nothing. No scheduler runs on the hosted site
     const al = await overdueAlerts(db, a, today).catch(() => null);
-    return { settlements: can(a, 'settlement.view'), notes: await listNotifications(db, a.employeeId), rem: await myReminders(db, a, today), od: al ? [...al.receipts, ...al.payables, ...al.holds].filter((x) => !x.acknowledged || true) : [] };
+    return { settlements: can(a, 'settlement.view'), notes: await listNotifications(db, a.employeeId), rem: await myReminders(db, a, today),
+      tasks: (await listAllocations(db, a)).filter((w) => w.status === 'open' && [w.assignee_id, w.approver_id].includes(a.employeeId)).map((w) => ({ id: w.id as string, mine: w.assignee_id === a.employeeId, text: w.assignee_id === a.employeeId ? `${WORK_LABEL[w.item_type] ?? w.item_type} given to you; ${w.approver_name} checks it` : `${WORK_LABEL[w.item_type] ?? w.item_type} by ${w.assignee_name}: mark it done once checked` })),
+      unlocked: (await db.query(`select id, expires_at from edit_requests where requested_by=$1 and decision='approved' and consumed_at is null and expires_at > now() order by expires_at`, [a.employeeId])).rows, od: al ? [...al.receipts, ...al.payables, ...al.holds] : [] };
   });
   const kinds = [...new Set(d.notes.map((r) => r.kind))]; const kind = sp.kind && kinds.includes(sp.kind) ? sp.kind : undefined;
   const rows = d.notes.filter((r) => !kind || r.kind === kind); const unread = d.notes.filter((r) => !r.read_at).length;
-  const act = d.rem.length + d.od.length;
+  const act = d.rem.length + d.od.length + d.tasks.length + d.unlocked.length;
   const pg = pageOf(rows, sp.page);
   return (<><PageHead title="Inbox" desc="Everything sent to you. Reminders stay until the record behind them is resolved; reading one does not close it." />
     <Panel title={`Needs your action (${act})`} sub="Each item says what to do and opens where to do it.">
       {act ? <ul className="plainlist">
         {d.rem.map((r: any) => <li key={`r${r.id}`}><Pill tone={r.escalation ? 'bad' : 'warn'}>{r.escalation ? 'Escalated' : 'Reminder'}</Pill> {r.message}. <Link href={r.target === 'invoice' ? `/invoices/${r.item_id}` : `/trips/${r.item_id}`}>Open the record →</Link></li>)}
-        {d.od.map((x) => <li key={`o${x.id}`}><Pill tone="bad">Overdue</Pill> {x.ref} · {x.party} · {formatInr(x.amount_paise)}{x.days_overdue ? ` · ${x.days_overdue} d late` : ''}{x.acknowledged && <> <Pill tone="due">acknowledged, still open</Pill></>}. <Link href={x.href}>Resolve →</Link></li>)}</ul>
+        {d.tasks.map((w) => <li key={`w${w.id}`}><Pill tone="warn">{w.mine ? 'Task' : 'Check'}</Pill> {w.text}. <Link href="/admin/work-allocation#tasks">Open the task →</Link></li>)}
+        {d.unlocked.map((r: any) => <li key={`u${r.id}`}><Pill tone="warn">Edit approved</Pill> Your request to change a locked record is approved until {formatIst(r.expires_at)}. <Link href="/admin/work-allocation#edit-requests">Make the change →</Link></li>)}
+        {d.od.map((x) => <li key={`o${x.href}${x.id}${x.ref}`}><Pill tone="bad">Overdue</Pill> {x.ref} · {x.party} · {formatInr(x.amount_paise)}{x.days_overdue ? ` · ${x.days_overdue} d late` : ''}{x.acknowledged && <> <Pill tone="due">acknowledged, still open</Pill></>}. <Link href={x.href}>Resolve →</Link></li>)}</ul>
         : <p className="muted">Nothing is waiting for you.</p>}</Panel>
     <Panel title={`Notices${unread ? ` · ${unread} unread` : ''}`} sub="LR issued, payments recorded with a UTR, final settlements and sign-in help. Only you see your own.">
       <nav className="tabs" aria-label="Notice kinds"><Link href="/notifications" aria-current={!kind ? 'page' : undefined}>All<small>{d.notes.length}</small></Link>{kinds.map((k) => <Link key={k} href={`/notifications?kind=${k}`} aria-current={kind === k ? 'page' : undefined}>{KIND[k] ?? k}<small>{d.notes.filter((r) => r.kind === k).length}</small></Link>)}</nav>

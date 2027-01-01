@@ -4,7 +4,7 @@ import type { Db } from './db';
 import { type Actor, can, requireAbility, isSelf } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
-import { rupeesToPaise } from './money';
+import { rupeesToPaise, formatInr } from './money';
 import { clientScope } from './scope';
 import { invoiceBalance } from './invoices';
 import { postLedger } from './ledger';
@@ -25,7 +25,7 @@ export async function proposeResolution(db: Db, actor: Actor, invoiceId: string,
   if (inv.status !== 'approved') throw conflict('Only an approved invoice can be adjusted');
   const b = await invoiceBalance(db, invoiceId);
   const pending = BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text v from balance_resolutions where invoice_id=$1 and status='proposed'`, [invoiceId])).rows[0].v);
-  if (amt! + pending > b.outstanding) throw invalid({ amount: `The amount and other pending adjustments exceed the outstanding balance (${b.outstanding})` });
+  if (amt! + pending > b.outstanding) throw invalid({ amount: `The amount and other pending adjustments exceed the outstanding balance (${formatInr(b.outstanding)})` });
   const r = (await db.query(`insert into balance_resolutions (org_id, invoice_id, kind, amount_paise, reason, evidence_ref, proposed_by) values ($1,$2,$3,$4,$5,$6,$7) returning *`, [actor.orgId, invoiceId, i.kind, amt, i.reason!.trim(), i.evidence_ref!.trim(), actor.employeeId])).rows[0];
   await audit(db, actor, { entityType: 'invoice', entityId: invoiceId, action: 'resolution_propose', detail: { kind: i.kind, amount: amt!.toString() } });
   return r;

@@ -80,7 +80,7 @@ async function main() {
   check('Finance receivables export', rx.status === 200);
   { const cl = await (await get(`/masters/client/${FIX.client.buildco}`, cookies.ines)).text();
     check('client record carries its Rates, with Edit links', cl.includes('id="rates"') && cl.includes('R1-A') && /data-label="Origin">Delhi<\/td><td data-label="Destination">Jaipur</.test(cl));
-    check('Routes has no screen', (await (await get('/masters/route', cookies.asha)).text()).includes('could not be found') ); }
+    check('Routes has no screen', (await (await get('/masters/route', cookies.asha)).text()).includes('This record does not exist') ); }
   check('Invoicing receivables export allowed by ability', [200, 403].includes((await get('/api/reports/receivables', cookies.ines)).status));
   check('Operations Executive receivables export denied', (await get('/api/reports/receivables', cookies.omar)).status === 403);
   check('Manager sales export denied', (await get('/api/reports/sales', cookies.north)).status === 403);

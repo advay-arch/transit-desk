@@ -12,6 +12,7 @@ import { ev, events, addDays } from './delivery';
 import { nextSeq, type Row } from './trips';
 import { clientScope, tripScope } from './scope';
 import { pctToBp, taxOn } from './tax';
+import { formatInr, rupeesToPaise } from './money';
 import { advanceBlocker, podTypeBlocker } from './clearance';
 import { postLedger } from './ledger';
 import { BILL_FORMATS, GMI_EDIT, billEdits, billTotals, gmiBlanks, freightFor, validQty, type BillLine, type GmiLine } from './bill';
@@ -19,31 +20,56 @@ import { BILL_FORMATS, GMI_EDIT, billEdits, billTotals, gmiBlanks, freightFor, v
 /** Same GST state (first two digits) means SGST + CGST; unknown is treated as same state. */
 export const intraState = (ours: string | null | undefined, theirs: string | null | undefined) => !ours || !theirs || ours.slice(0, 2) === theirs.slice(0, 2);
 
-/** A price typed for the whole trip, or a per-trip contract, is not a rate per tonne even when it divides evenly. */
+/** A price typed for the whole trip, or a per-trip contract, is not a rate per tonne even when it divides evenly. `part` is set when only part of the load was delivered. */
 async function withPriceKind(db: Db, t: Row): Promise<Row> {
   const perTrip = (await db.query(`select 1 from rate_lines where id=$1 and billing_basis='per_trip'`, [t.rate_line_id])).rowCount;
-  return { ...t, lump_sum: t.manual_revenue_paise !== null || !!perTrip };
+  const part = (await db.query(`select delivered_tonnes::text tonnes, partial_bill_paise::text paise from deliveries where trip_id=$1 and outcome='partial'`, [t.id])).rows[0] ?? null;
+  return { ...t, lump_sum: t.manual_revenue_paise !== null || !!perTrip, part };
+}
+const savedFreight = (t: Row) => big(t.quote?.components?.base ?? t.quote?.components?.revenue);
+/** Freight to bill: the whole saved freight, or for a partial delivery the delivered tonnes at the saved rate. One fixed price has no rate, so there Finance's figure is billed. */
+function billFreight(t: Row, delivered?: string) {
+  const f = freightFor(savedFreight(t), String(t.tonnes), delivered ?? t.part?.tonnes ?? String(t.tonnes), t.lump_sum);
+  return f.rate === null && t.part ? { ...f, freight: big(t.part.paise) } : f;
 }
 
 /** What one LR bills. A freight bill pays the saved per-tonne rate on the delivered quantity; charges stay as saved. */
 function lrBase(t: Row, format: string, delivered?: string): bigint {
-  const revenue = big(t.quote?.components?.revenue);
-  if (format !== 'jsw_cement') return revenue;
-  const freight = big(t.quote?.components?.base ?? t.quote?.components?.revenue);
-  return revenue - freight + freightFor(freight, String(t.tonnes), delivered ?? String(t.tonnes), t.lump_sum).freight;
+  return big(t.quote?.components?.revenue) - savedFreight(t) + billFreight(t, format === 'jsw_cement' ? delivered : undefined).freight;
+}
+
+/** For a partial delivery of a trip with one fixed price: the full freight and the figure Finance entered, if any. Null when no figure is needed. */
+export async function partialBill(db: Db, trip: Row): Promise<{ full: bigint; entered: bigint | null } | null> {
+  const t = await withPriceKind(db, trip);
+  if (!t.part?.tonnes || billFreight(t).rate !== null) return null;
+  return { full: savedFreight(t), entered: t.part.paise === null ? null : big(t.part.paise) };
+}
+/** Finance enters the freight to bill when a fixed-price trip was delivered only in part. */
+export async function setPartialBill(db: Db, actor: Actor, tripId: string, amount: string, note: string): Promise<void> {
+  requireAbility(actor, 'fixed.amount');
+  const t = (await db.query('select * from trips where id=$1 for update', [tripId])).rows[0];
+  if (!t || !clientInScope(actor, t.client_id)) throw notFound('LR not found');
+  const need = await partialBill(db, t);
+  if (!need) throw conflict('No amount is needed: this is not a partial delivery of a fixed-price trip');
+  if ((await db.query('select 1 from invoice_lrs where trip_id=$1 and active', [tripId])).rowCount) throw conflict('This LR is on an active invoice; reject it first, or correct an approved one with a note');
+  const p = rupeesToPaise(amount); const e: Record<string, string> = {};
+  if (p === null || p <= 0n || p > need.full) e.amount = `Enter rupees above zero, up to the full freight of ${formatInr(need.full)}`;
+  if (!note.trim()) e.note = 'Say how this was worked out';
+  if (Object.keys(e).length) throw invalid(e);
+  await db.query('update deliveries set partial_bill_paise=$2, partial_bill_by=$3, partial_bill_note=$4, updated_at=now() where trip_id=$1', [tripId, p, actor.employeeId, note.trim()]);
+  await ev(db, actor, 'trip', tripId, 'partial_bill_set', { reason: note.trim(), detail: { amount: p!.toString(), full: need.full.toString() } });
 }
 
 /** The bill columns as they are first filled from the trip; the preparer can correct them until approval. */
 async function billLine(db: Db, t: Row): Promise<BillLine> {
   const x = (await db.query(`select v.number vehicle_no, p.name destination, p.city_code, r.business_sub_type from trips t join vehicles v on v.id=t.vehicle_id join places p on p.id=t.destination_place_id left join rate_lines r on r.id=t.rate_line_id where t.id=$1`, [t.id])).rows[0];
   const loaded = String(t.tonnes);
-  const freight = big(t.quote?.components?.base ?? t.quote?.components?.revenue);
-  const f = freightFor(freight, loaded, loaded, t.lump_sum);
+  const f = billFreight(t);
   const sub = String(x.business_sub_type ?? '');
   return {
     consignor_invoice_no: t.extra?.goods_invoice_number ?? '', consignor_invoice_date: t.extra?.goods_invoice_date ?? '', sales_document: '', shipment_no: t.extra?.shipment_ref ?? '',
     vehicle_no: x.vehicle_no, consignee: t.consignee, city_code: x.city_code ?? '', destination: x.destination, product: /bag/i.test(sub) ? 'BAG' : /bulk/i.test(sub) ? 'BULK' : sub.toUpperCase(),
-    loaded, delivered: loaded, rate_paise: f.rate === null ? null : f.rate.toString(), freight_paise: f.freight.toString(),
+    loaded, delivered: t.part?.tonnes ?? loaded, rate_paise: f.rate === null ? null : f.rate.toString(), freight_paise: f.freight.toString(),
   };
 }
 
@@ -55,8 +81,8 @@ async function gmiLine(db: Db, t: Row): Promise<GmiLine> {
   const packages = goods.reduce((s, g) => s + (Number(g.packages) || 0), 0);
   return {
     lr_date: t.trip_date, from: x.origin, to: x.destination, vehicle_no: x.vehicle_no, goods: goods.map((g) => g.description).filter(Boolean).join(', '),
-    party_invoice_no: t.extra?.goods_invoice_number ?? '', arriving_date: x.delivery_date ?? '', unloading_date: x.delivery_date ?? '', eway_bill: t.extra?.eway_bill ?? '', packages: packages ? String(packages) : '', weight: String(Number(t.tonnes)),
-    rate_paise: String(big(t.quote?.components?.base ?? t.quote?.components?.revenue)), unloading_paise: String(big(charges.unloading)), detention_paise: String(big(charges.detention)),
+    party_invoice_no: t.extra?.goods_invoice_number ?? '', arriving_date: x.delivery_date ?? '', unloading_date: x.delivery_date ?? '', eway_bill: t.extra?.eway_bill ?? '', packages: packages ? String(packages) : '', weight: String(Number(t.part?.tonnes ?? t.tonnes)),
+    rate_paise: String(billFreight(t).freight), unloading_paise: String(big(charges.unloading)), detention_paise: String(big(charges.detention)),
   };
 }
 const lineFor = async (db: Db, format: string, t: Row) => format === 'jsw_cement' ? billLine(db, t) : format === 'gmi' ? gmiLine(db, t) : {};
@@ -79,9 +105,13 @@ export async function lrBlockers(db: Db, t: Row): Promise<string[]> {
   const pod = (await db.query('select status, mode, soft_copy, physical_received_date, due_date, eligible_month from pod_records where trip_id=$1', [t.id])).rows[0];
   if (!pod) out.push('POD has not been recorded'); else if (pod.status !== 'accepted') out.push(`POD is ${pod.status}, not accepted`);
   else { const typed = podTypeBlocker(pod, (await db.query('select pod_mode from clients where id=$1', [t.client_id])).rows[0]?.pod_mode ?? null); if (typed) out.push(typed); }
-  const d = (await db.query('select outcome, exception_kind, exception_cleared_by from deliveries where trip_id=$1', [t.id])).rows[0];
+  const d = (await db.query('select outcome, exception_kind, exception_cleared_by, delivered_tonnes from deliveries where trip_id=$1', [t.id])).rows[0];
   if (d?.outcome === 'failed') out.push('Delivery failed');
   else if (d && (d.outcome !== 'delivered' || d.exception_kind) && !d.exception_cleared_by) out.push('Delivery exception is not cleared');
+  if (d?.outcome === 'partial') {
+    if (d.delivered_tonnes === null) out.push('Partial delivery: the delivered tonnes are not recorded. Request a delivery correction to add them');
+    else if ((await partialBill(db, t))?.entered === null) out.push('Partial delivery of a fixed-price trip: Finance has not entered the freight to bill');
+  }
   return out;
 }
 async function pendingAdjustments(db: Db, tripId: string) {
@@ -96,7 +126,7 @@ export async function eligibleLrs(db: Db, actor: Actor, clientId?: string) {
       coalesce((select sum(client_amount_paise) from adjustments a where a.trip_id=t.id and a.status='approved' and a.client_effect='charge' and a.invoice_id is null),0)::text adj
     from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id join pod_records pod on pod.trip_id=t.id where ${w.join(' and ')} order by t.lr_no`, p)).rows;
   const out = [];
-  for (const t of rows) { const b = await lrBlockers(db, t); if (!b.length) out.push({ id: t.id, lr_no: t.lr_no, hard_lr_ref: t.hard_lr_ref, client_id: t.client_id, client_name: t.client_name, billing_gstin: t.bill_gstin, trip_date: t.trip_date, base: String(t.quote.components.revenue), adjustments: t.adj, accepted_date: t.accepted_date }); }
+  for (const t of rows) { const b = await lrBlockers(db, t); if (!b.length) out.push({ id: t.id, lr_no: t.lr_no, hard_lr_ref: t.hard_lr_ref, client_id: t.client_id, client_name: t.client_name, billing_gstin: t.bill_gstin, trip_date: t.trip_date, base: String(lrBase(await withPriceKind(db, t), 'standard')), adjustments: t.adj, accepted_date: t.accepted_date }); }
   return out;
 }
 
@@ -221,7 +251,7 @@ export async function approveInvoice(db: Db, actor: Actor, id: string, now = new
   if (isSelf(actor, inv.created_by)) throw forbidden('A different person must approve an invoice you prepared');
   const rows = (await db.query('select il.*, t.lr_no from invoice_lrs il join trips t on t.id=il.trip_id where il.invoice_id=$1 and il.active order by il.created_at, il.id', [id])).rows;
   if (!rows.length && !inv.incentive_month) throw conflict('This invoice has no active LRs');
-  if ((await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('The GST percentage for client invoices is not set. Fill it in under Settings, Billing, then approve again.');
+  if (inv.gst_source !== 'client' && (await effectiveSettings(db, now)).pod_invoicing.default_client_gst_pct === null) throw conflict('The GST percentage for client invoices is not set. Fill it in under Settings, Billing, then approve again.');
   const snap: Row[] = []; let base = 0n; const problems: string[] = [];
   const clientRow = (await db.query('select name, gstin, address, vendor_code, site_code, bill_prefix, bill_start from clients where id=$1', [inv.client_id])).rows[0];
   const settings = await effectiveSettings(db, now);
@@ -291,7 +321,7 @@ export async function updateBill(db: Db, actor: Actor, id: string, edits: Record
     if (!validQty(bill.delivered, bill.loaded)) throw invalid({ [`${r.id}.delivered`]: `${t.lr_no}: delivered quantity must be from 0 to the loaded ${bill.loaded}` });
     if (bill.consignor_invoice_date && !isValidDate(bill.consignor_invoice_date)) throw invalid({ [`${r.id}.consignor_invoice_date`]: `${t.lr_no}: enter a valid invoice date` });
     const line = lrBase(t, inv.bill_format, bill.delivered);
-    bill.freight_paise = freightFor(big(t.quote?.components?.base ?? t.quote?.components?.revenue), bill.loaded, bill.delivered, t.lump_sum).freight.toString();
+    bill.freight_paise = billFreight(t, bill.delivered).freight.toString();
     await db.query('update invoice_lrs set bill=$2, base_paise=$3 where id=$1', [r.id, JSON.stringify(bill), line]);
     base += line + big(r.adjustments_paise);
   }
@@ -300,12 +330,11 @@ export async function updateBill(db: Db, actor: Actor, id: string, edits: Record
   await ev(db, actor, 'invoice', id, 'bill_edited', { detail: { base: base.toString() } });
 }
 
-/** Reject: releases every LR and adjustment for re-selection and keeps the rows as history. Approved invoices are corrected through notes, never rejected. */
+/** Reject, or withdraw by whoever prepared it: releases every LR and adjustment for re-selection and keeps the rows as history. Approved invoices are corrected through notes, never rejected. */
 export async function rejectInvoice(db: Db, actor: Actor, id: string, reason: string): Promise<Row> {
-  requireAbility(actor, 'invoice.approve');
   const inv = await loadInvoice(db, actor, id, true);
+  requireAbility(actor, inv.created_by === actor.employeeId ? 'invoice.create' : 'invoice.approve');
   if (inv.status !== 'pending_approval') throw conflict('Only an invoice awaiting approval can be rejected; correct an approved invoice with a note');
-  if (isSelf(actor, inv.created_by)) throw forbidden('A different person must decide an invoice you prepared');
   if (!reason.trim()) throw invalid({ reason: 'Give the reason' });
   await db.query(`update invoice_lrs set active=false, released_at=now(), release_reason=$2 where invoice_id=$1 and active`, [id, reason.trim()]);
   await db.query(`update adjustments set invoice_id=null where invoice_id=$1`, [id]);
@@ -395,7 +424,7 @@ export async function setBillingGstin(db: Db, actor: Actor, tripId: string, gsti
 export async function setClientGst(db: Db, actor: Actor, clientId: string, pct: string, reason: string): Promise<Row> {
   requireAbility(actor, 'client.gst.set');
   const c = (await db.query('select * from clients where id=$1 for update', [clientId])).rows[0];
-  if (!c) throw notFound('Client not found');
+  if (!c || !clientInScope(actor, clientId)) throw notFound('Client not found');
   const v = pct.trim();
   if (v && (!/^\d+(\.\d{1,2})?$/.test(v) || Number(v) > 100)) throw invalid({ gst_pct: 'Enter a percentage from 0 to 100 (max 2 decimals), or leave blank for the default' });
   if (!reason.trim()) throw invalid({ reason: 'Give the reason for this treatment' });

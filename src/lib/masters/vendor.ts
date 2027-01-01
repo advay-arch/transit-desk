@@ -12,7 +12,7 @@ export async function setPlacement(db: Db, actor: Actor, vendorId: string, statu
   if (!['pending', 'approved', 'suspended'].includes(status)) throw invalid({ status: 'Invalid placement status' });
   const v = await loadRow(db, masterDef('vendor'), vendorId, true);
   if (!v) throw notFound();
-  if (v.status === 'archived') throw conflict('Archived vendor');
+  if (v.status === 'archived') throw conflict('This vendor is blocked. Unblock them first');
   if (v.placement_status === status) throw conflict(`Placement is already ${status}`);
   await adminGuard(db, actor, 'vendor', vendorId, ['placement_status']);
   // the order of the two steps, for every role: KYC first, then approval
@@ -33,12 +33,12 @@ export async function setKyc(db: Db, actor: Actor, vendorId: string, status: 'pe
   if (!['pending', 'verified', 'rejected'].includes(status)) throw invalid({ status: 'Invalid KYC status' });
   const v = await loadRow(db, masterDef('vendor'), vendorId, true);
   if (!v) throw notFound();
-  if (v.status === 'archived') throw conflict('Archived vendor');
+  if (v.status === 'archived') throw conflict('This vendor is blocked. Unblock them first');
   if (v.kyc_status === status) throw conflict(`KYC is already ${status}`);
   await adminGuard(db, actor, 'vendor', vendorId, ['kyc_status']);
   if (status === 'verified') {
-    const docs = (await db.query(`select count(*)::int n from attachments where owner_type='vendor' and owner_id=$1`, [vendorId])).rows[0].n;
-    if (!docs) throw invalid({ status: 'No document is attached to this vendor yet. Upload the PAN card or GST certificate under \u201cProof and documents\u201d on this page, then verify' });
+    const docs = (await db.query(`select count(*)::int n from attachments where owner_type='vendor' and owner_id=$1 and kind <> 'bank_proof'`, [vendorId])).rows[0].n; // a cancelled cheque proves the account, not who they are
+    if (!docs) throw invalid({ status: 'No PAN card or GST certificate is attached to this vendor yet. Attach it beside PAN or GST registration number on this page and save, then verify' });
   }
   if (status === 'rejected' && !note?.trim()) throw invalid({ reason: 'A reason is required to reject KYC' });
   const r = await db.query(`update vendors set kyc_status=$2, kyc_note=$3, kyc_by=$4, kyc_at=now(), revision=revision+1, updated_by=$4, updated_at=now() where id=$1 returning *`, [vendorId, status, note?.trim() || null, actor.employeeId]);
@@ -71,7 +71,7 @@ export async function saveBank(db: Db, actor: Actor, raw: Row, opts: { expectedR
     if (Object.keys(errors).length) throw invalid(errors);
     const vendor = await loadRow(db, masterDef('vendor'), values.vendor_id);
     if (!vendor) throw invalid({ vendor_id: 'Vendor not found' });
-    if (vendor.status === 'archived') throw invalid({ vendor_id: 'Vendor is archived' });
+    if (vendor.status === 'archived') throw invalid({ vendor_id: 'This vendor is blocked. Unblock them first' });
     const existing = (await db.query('select * from vendor_banks where vendor_id=$1 for update', [values.vendor_id])).rows[0];
     await adminGuard(db, actor, 'vendor', values.vendor_id, ['bank']);
     const enc = encryptText(values.account_number);
@@ -111,7 +111,7 @@ export async function listBanksMasked(db: Db, actor: Actor): Promise<BankView[]>
 
 /** Verified-snapshot interface for Phase 2 advance sheets: exact values used + revision + content hash. */
 export async function getBankSnapshot(db: Db, actor: Actor, vendorId: string) {
-  requireAbility(actor, 'vendor.bank.reveal');
+  if (!can(actor, 'advance.verify') && !can(actor, 'advance.utr')) requireAbility(actor, 'vendor.bank.reveal'); // checking or paying a sheet compares the details, it never shows them
   const row = (await db.query('select * from vendor_banks where vendor_id=$1 and status=$2', [vendorId, 'active'])).rows[0];
   if (!row) return null;
   const snap = { vendorId, bankRevision: row.revision as number, accountHolder: row.account_holder as string, accountNumber: decryptText(row.account_number_enc), ifsc: row.ifsc as string, bankName: row.bank_name as string, accountType: row.account_type as string };

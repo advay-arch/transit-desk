@@ -30,18 +30,18 @@ export async function previewBankBatch(db: Db, actor: Actor, opts: { ignoreBatch
   const check = (bk: any, ben: any, problems: string[]) => {
     let acct = '';
     if (!bk) problems.push('Beneficiary has no bank record'); else {
-      if (bk.status !== 'active') problems.push('Bank record is archived');
+      if (bk.status !== 'active') problems.push('Bank record is blocked');
       if (!IFSC.test(String(bk.ifsc).toUpperCase())) problems.push('IFSC is not in the standard 11-character form');
       try { acct = decryptText(bk.account_number_enc); } catch { problems.push('Account number could not be read'); }
       if (acct && !ACCT.test(acct)) problems.push('Account number must be 9 to 18 digits');
     }
-    if (ben.status !== 'active') problems.push('Beneficiary is archived'); if (ben.placement_status !== 'approved') problems.push('Vendor is not approved: approve them on their page under Vendors');
+    if (ben.status !== 'active') problems.push('Beneficiary is blocked'); if (ben.placement_status !== 'approved') problems.push('Vendor is not approved: approve them on their page under Vendors');
     return sha([bk?.ifsc, acct, bk?.account_holder, ben.id].join('|'));
   };
   const lines: PreviewLine[] = [];
   const stl = (await db.query(`select s.id, s.settlement_no, s.base_payable_paise::text base, s.gst_paise::text gst, s.beneficiary_id, ben.id ben_id, ben.name ben_name, ben.status, ben.placement_status,
       exists(select 1 from settlement_gst_verifications g where g.settlement_id=s.id) gst_ok,
-      exists(select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='base') base_paid, exists(select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='gst') gst_paid
+      exists(select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='base' and p.status='recorded') base_paid, exists(select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='gst' and p.status='recorded') gst_paid
     from vendor_settlements s join vendors ben on ben.id=s.beneficiary_id where s.status='approved' and s.hold_reason is null order by s.settlement_no`)).rows;
   for (const r of stl) {
     const bk = await bankOf(r.beneficiary_id);
@@ -65,7 +65,7 @@ export async function previewBankBatch(db: Db, actor: Actor, opts: { ignoreBatch
     const bk = await bankOf(r.vendor_id); const problems: string[] = []; const hash = check(bk, { id: r.ven_id, status: r.status, placement_status: r.placement_status }, problems);
     const lrs = (await db.query(`select a.trip_id, t.lr_no, br.advance_id, br.bank_paise::text amt from advance_batch_rows br join advances a on a.id=br.advance_id join trips t on t.id=a.trip_id where br.batch_id=$1 and br.vendor_id=$2 order by t.lr_no`, [r.batch_id, r.vendor_id])).rows.map((x) => ({ trip_id: x.trip_id, lr_no: x.lr_no, advance_id: x.advance_id, amount_paise: x.amt }));
     if (r.bad_adv) problems.push('An advance on this sheet was returned or cancelled');
-    const settled = (await db.query(`select s.settlement_no from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.active and s.status='approved' and sl.trip_id = any($1)`, [lrs.map((x) => x.trip_id)])).rows[0];
+    const settled = (await db.query(`select s.settlement_no from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.active and s.status='approved' and sl.advance_bank_paise = 0 and sl.trip_id = any($1)`, [lrs.map((x) => x.trip_id)])).rows[0];
     if (settled) problems.push(`An LR is already on approved settlement ${settled.settlement_no}; settle it there instead`);
     const inb = live.get(`${r.batch_id}:${r.vendor_id}:advance`); const mine = inb && opts.ignoreBatchId === inb.id;
     lines.push({ key: `adv:${r.batch_id}:${r.vendor_id}`, kind: 'advance', settlement_id: null, advance_batch_id: r.batch_id, ref: r.batch_no, leg: 'advance', beneficiary_id: r.vendor_id, beneficiary: r.name, amount_paise: r.bank, diesel_paise: r.diesel,
@@ -166,11 +166,12 @@ export async function reconcileBatch(db: Db, actor: Actor, id: string) {
   for (const l of ls) {
     let paid: any; let warning: string | null = null;
     if (l.settlement_id) {
-      paid = (await db.query('select amount_paise, beneficiary_id, utr from settlement_payments where settlement_id=$1 and leg=$2', [l.settlement_id, l.leg])).rows[0];
+      paid = (await db.query('select amount_paise, beneficiary_id, utr from settlement_payments where settlement_id=$1 and leg=$2 and status=\'recorded\'', [l.settlement_id, l.leg])).rows[0];
       const s = (await db.query('select status, hold_reason from vendor_settlements where id=$1', [l.settlement_id])).rows[0]; if (!paid && (s?.hold_reason || s?.status !== 'approved')) warning = s?.hold_reason ? `On hold after release: ${s.hold_reason}` : 'Settlement is no longer approved';
     } else {
-      paid = (await db.query(`select amount_paise, vendor_id beneficiary_id, utr from advance_payments where batch_id=$1 and vendor_id=$2 and status='recorded' and kind='bank'`, [l.advance_batch_id, l.beneficiary_id])).rows[0];
+      paid = (await db.query(`select amount_paise + short_paise amount_paise, vendor_id beneficiary_id, utr from advance_payments where batch_id=$1 and vendor_id=$2 and status='recorded' and kind='bank'`, [l.advance_batch_id, l.beneficiary_id])).rows[0];
     }
+    if (!paid && !warning && !l.active && b.status !== 'cancelled') warning = 'The bank returned this payment: put it on a new batch, or record the new payment';
     const ben = (await db.query('select name from vendors where id=$1', [l.beneficiary_id])).rows[0].name;
     rows.push({ settlement_id: l.settlement_id ?? null, advance_batch_id: l.advance_batch_id ?? null, beneficiary_id: l.beneficiary_id, ref: l.bank_ref, source: l.settlement_no ?? l.adv_no, leg: l.leg, beneficiary: ben, amount_paise: String(l.amount_paise), diesel_paise: String(l.diesel_paise), utr: paid?.utr ?? null, warning, lrs: l.lrs,
       state: !paid ? 'awaiting_payment' : (BigInt(paid.amount_paise) === BigInt(l.amount_paise) && paid.beneficiary_id === l.beneficiary_id ? 'paid' : 'mismatch') });
@@ -212,7 +213,7 @@ export async function bankAttention(db: Db, actor: Actor, can: (ability: string)
   const held = (await db.query(`select s.id, s.settlement_no, s.hold_reason, (s.base_payable_paise + s.gst_paise)::text amt, v.name from vendor_settlements s join vendors v on v.id=s.beneficiary_id where s.status='approved' and s.hold_reason is not null order by s.settlement_no`)).rows;
   for (const h of held) out.push({ kind: 'hold', ref: h.settlement_no, who: h.name, reason: h.hold_reason, amount_paise: h.amt, href: stl(h.id), fix: 'Open settlement' });
   const gst = (await db.query(`select s.id, s.settlement_no, s.gst_paise::text amt, v.name from vendor_settlements s join vendors v on v.id=s.beneficiary_id where s.status='approved' and s.hold_reason is null and s.gst_paise > 0
-      and not exists (select 1 from settlement_gst_verifications g where g.settlement_id=s.id) and not exists (select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='gst') order by s.settlement_no`)).rows;
+      and not exists (select 1 from settlement_gst_verifications g where g.settlement_id=s.id) and not exists (select 1 from settlement_payments p where p.settlement_id=s.id and p.leg='gst' and p.status='recorded') order by s.settlement_no`)).rows;
   for (const g of gst) out.push({ kind: 'gst_wait', ref: g.settlement_no, who: g.name, reason: 'GST leg cannot be batched until the vendor invoice is verified in GSTR-2B', amount_paise: g.amt, href: stl(g.id), fix: 'Verify GST' });
   const pv = await previewBankBatch(db, actor);
   for (const l of pv.lines) {

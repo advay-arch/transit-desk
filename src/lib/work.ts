@@ -1,5 +1,5 @@
 import type { Db } from './db';
-import { type Actor, requireAbility, loadActor, isSelf, isAdmin } from './access';
+import { type Actor, can, requireAbility, loadActor, isSelf, isAdmin } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
 
@@ -30,7 +30,7 @@ export async function allocateWork(db: Db, actor: Actor, p: { itemType: string; 
 
 export async function listAllocations(db: Db, actor: Actor) {
   requireAbility(actor, 'master.read');
-  return (await db.query(`select w.*, a.full_name assignee_name, b.full_name approver_name from work_allocations w join employees a on a.id=w.assignee_id join employees b on b.id=w.approver_id order by w.created_at desc`)).rows;
+  return (await db.query(`select w.*, a.full_name assignee_name, b.full_name approver_name from work_allocations w join employees a on a.id=w.assignee_id join employees b on b.id=w.approver_id where $1 or $2 in (w.assignee_id, w.approver_id) order by w.created_at desc`, [can(actor, 'work.assign'), actor.employeeId])).rows;
 }
 
 /** A task ends when its approver (or the Administrator) marks it done; whoever may allocate work can cancel it. */
@@ -48,6 +48,7 @@ export async function requestEdit(db: Db, actor: Actor, p: { targetType: string;
   requireAbility(actor, 'editrequest.create');
   if (p.targetType === 'invoice') throw invalid({ target: 'Invoices are corrected with a credit or debit note, not an edit' });
   if (!p.reason?.trim()) throw invalid({ reason: 'A reason is required' });
+  if ((await db.query(`select 1 from edit_requests where requested_by=$1 and target_type=$2 and target_id=$3 and (decision='pending' or (decision='approved' and consumed_at is null and expires_at > now()))`, [actor.employeeId, p.targetType, p.targetId])).rowCount) throw conflict('You already have an open request for this record. See Edit requests below.');
   const r = await db.query(`insert into edit_requests (org_id, allocation_id, target_type, target_id, requested_by, reason) values ($1,$2,$3,$4,$5,$6) returning *`,
     [actor.orgId, p.allocationId ?? null, p.targetType, p.targetId, actor.employeeId, p.reason.trim()]);
   await audit(db, actor, { entityType: 'edit_request', entityId: r.rows[0].id, action: 'request', to: 'pending', reason: p.reason, detail: { target: `${p.targetType}:${p.targetId}` } });

@@ -23,7 +23,7 @@ afterAll(async () => { // committed rows are removed so no other test sees them
 
 const clone = (paise: bigint, n: string) => owner.query(`insert into trips select (jsonb_populate_record(null::trips, to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'hard_lr_ref', $2::text, 'lr_no', $3::text, 'trip_no', $4::text, 'quote', jsonb_set(t.quote, '{components,revenue}', to_jsonb($5::text))))).* from trips t where t.id=$1`,
   [FIX.trip.lrA, `${tag}-L${n}`, `${tag}-LR${n}`, `${tag}-T${n}`, paise.toString()]);
-const REQ = (n: string) => ({ hard_lr_ref: `${tag}-NEW${n}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Competing writes', tonnes: '10', transit_days: '2', extra: EXTRA });
+const REQ = (n: string) => ({ hard_lr_ref: `${tag}-NEW${n}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Competing writes', tonnes: '10', transit_days: '2', extra: EXTRA });
 const create = (n: string) => withOrg(FIX.orgA, async (db) => saveRequisition(db, (await actors(db)).omar, REQ(n)));
 const total = () => withOrg(FIX.orgA, async (db) => (await podRevenueHold(db, FIX.orgA)).lrs.filter((l) => l.vendor_id === FIX.vendor.roadFleet).reduce((s, l) => s + l.revenue, 0n));
 const made = async (prefix: string) => (await owner.query(`select count(*)::int n from trips where hard_lr_ref like $1`, [`${tag}-NEW${prefix}%`])).rows[0].n as number;

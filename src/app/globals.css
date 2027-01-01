@@ -64,7 +64,7 @@ nav.side a[aria-current] { background: linear-gradient(135deg, oklch(56% 0.2 285
 /* One column for the whole page, set on main itself so nothing inside it can be wider than the rest. */
 main { padding: 0 28px 56px; width: 100%; min-width: 0; max-width: 1440px; margin-inline: auto; }
 header.top { display: flex; align-items: center; gap: 10px; margin: 0 -28px 14px; padding: 14px 28px 10px; position: sticky; top: 0; z-index: var(--z-sticky); -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
-.topsearch input { width: 280px; }
+header.top .topsearch input { width: 280px; max-width: 100%; }
 header.top .topsearch input { border-radius: 999px; padding: 0 16px; background: var(--glass); }
 .scope { background: var(--brand-tint); color: var(--brand2-hover); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
 .skip { position: absolute; left: -999px; } .skip:focus { left: 8px; top: 8px; background: var(--surface); padding: 6px 10px; z-index: var(--z-toast); }
@@ -129,7 +129,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .8; }
 input:disabled, select:disabled, textarea:disabled { background: var(--surface-2); color: var(--muted); cursor: not-allowed; }
 input[type=checkbox], input[type=radio] { width: 16px; height: 16px; accent-color: var(--brand2); }
 .has-err input, .has-err select, .has-err textarea { border-color: var(--err); }
-.goods { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 8px; }
+.goods { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 8px; }
+.goods > button { align-self: end; }
 .goods[hidden] { display: none; }
 .goods + .goods { margin-top: 8px; }
 .goods + button { margin-top: 8px; }
@@ -224,7 +225,7 @@ fieldset.checklist { border: 0; padding: 0; margin: 0; min-width: 0; } fieldset.
 @media (max-width: 1280px) { .kv { grid-template-columns: max-content 1fr; } }
 form.toolbar { padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
 form.toolbar > input[type=text], form.toolbar > input:not([type]) { flex: 1 1 200px; width: auto; }
-form.toolbar > select { flex: 0 1 160px; }
+form.toolbar > select { flex: 0 0 auto; min-width: 160px; max-width: 100%; white-space: nowrap; }
 .toolend, .rowbtns { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .toolbar input[type=month] { width: 190px; }
 .toolbar input[type=checkbox], .toolbar input[type=radio], .inline-form input[type=checkbox], .inline-form input[type=radio], form.toolbar > input[type=checkbox] { width: 16px; min-width: 0; flex: 0 0 auto; }
@@ -266,7 +267,7 @@ form.toolbar > select { flex: 0 1 160px; }
   .subnav { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; } .subnav a { flex: none; min-height: 40px; }
   main { padding: 0 14px 40px; }
   header.top { margin: 0 -14px 14px; padding: 8px 14px; flex-wrap: wrap; position: static; }
-  .topsearch { flex: 1 1 100%; order: 3; } .topsearch input, .toolbar input { width: 100%; }
+  .topsearch { flex: 1 1 100%; order: 3; } header.top .topsearch input, .toolbar input { width: 100%; }
   .acct { margin-left: auto; } .acctname, .acct > summary::after { display: none; } .acct > summary { padding: 3px; } .acctpanel { right: 0; width: min(280px, 88vw); }
   table { display: block; overflow-x: auto; }
   .stats { grid-template-columns: repeat(2, 1fr); } .goods { grid-template-columns: 1fr 1fr; }
@@ -847,6 +848,7 @@ main p.muted:not(:has(button, a, input)) { padding: 14px 16px; border: 1px dashe
 .attach { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; margin-top: 0.35rem; }
 .attach input[type=file] { display: block; max-width: 100%; }
 
+.toolbar .must { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; flex: none; }
 .must > .req { white-space: nowrap; }
 
 /* tabs that switch parts of one form, and the as-you-type message under a box */
@@ -857,3 +859,9 @@ main p.muted:not(:has(button, a, input)) { padding: 14px 16px; border: 1px dashe
 .field.checked > div.err[role=alert] { display: none; }
 small.err.live { display: block; }
 .grid > p.wide { grid-column: 1 / -1; }
+
+/* A box that only matters for one answer in the same form appears with that answer. */
+form:has(select[name="outcome"]):not(:has(select[name="outcome"] option[value="partial"]:checked)) .when-partial,
+form:has(select[name="client_deducting"]):not(:has(select[name="client_deducting"] option[value="yes"]:checked)) .when-yes { display: none; }
+/* a long button wraps on a phone instead of running off the screen */
+@media (max-width: 760px) { main > p > a.btn, main > p > a.btn.sm { white-space: normal; height: auto; min-height: 32px; max-width: 100%; padding-block: 6px; text-align: center; } }

@@ -7,7 +7,7 @@ import { Must } from './Must';
 import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
 import { ChargeFields } from './ChargeFields';
 import { LR_REQUIRED as LR, LR_GATE_BOX } from '@/lib/masters/registry';
-interface Opt { id: string; name: string; extra?: string; fixed?: boolean; driver?: string | null; address?: string | null; gstin?: string | null }
+interface Opt { id: string; name: string; extra?: string; fixed?: boolean; driver?: string | null; out?: string | null; address?: string | null; gstin?: string | null }
 export interface Address { client_id: string; origin_place_id: string | null; destination_place_id: string | null; origin_address: string | null; destination_address: string | null; origin_gstin: string | null; destination_gstin: string | null }
 export interface TripFormProps {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
@@ -15,14 +15,16 @@ export interface TripFormProps {
   options: { clients: Opt[]; vehicles: Opt[]; places: PlaceOpt[]; drivers: Opt[]; addresses: Address[] };
   clientRules: Record<string, { mandatory: string[]; adhoc?: boolean; costByManager?: boolean; category?: string | null }>;
   labels: { mandatory: Record<string, string>; charges: Record<string, string> };
-  canMissing: boolean;
+  canMissing: boolean; managers: { id: string; name: string }[];
   today?: string; savedDate?: string; savedMissing?: boolean;
 }
 
 /** Guided requisition. Groups mirror the paper LR; conditional fields follow the chosen client's switches; values survive an error. */
-export function TripForm({ action, initial, editId, options, clientRules, labels, canMissing, today, savedDate, savedMissing }: TripFormProps) {
+export function TripForm({ action, initial, editId, options, clientRules, labels, canMissing, managers, today, savedDate, savedMissing }: TripFormProps) {
   const [state, formAction, pending] = useActionState(action, undefined);
   const [ver, setVer] = useState(0);
+  const [stray, setStray] = useState<string[]>([]); // problems whose box is not on this form: shown at the top, never dropped
+  const formRef = useRef<HTMLFormElement>(null);
   const v: Record<string, any> = state && !state.ok && state.values ? state.values : initial;
   const [clientId, setClientId] = useState<string>(v.client_id ?? '');
   const [missing, setMissing] = useState(false);
@@ -31,12 +33,12 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   const [lines, setLines] = useState(() => used(v));
   const [vehId, setVehId] = useState<string>(v.vehicle_id ?? ''); const [rev, setRev] = useState<string>(v.manual_revenue ?? ''); const [cost, setCost] = useState<string>(v.manual_vendor_cost ?? '');
   useEffect(() => { if (state && !state.ok && state.values) { setVer((x) => x + 1); setClientId(state.values.client_id ?? ''); setVehId(state.values.vehicle_id ?? ''); setRev(state.values.manual_revenue ?? ''); setCost(state.values.manual_vendor_cost ?? ''); setLines((n) => Math.max(n, used(state.values!))); } }, [state]);
+  useEffect(() => { setStray(Object.entries(state?.errors ?? {}).filter(([k]) => k !== 'goods' && !formRef.current?.elements.namedItem(k)).map(([, m]) => m)); }, [state]);
   const [from, setFrom] = useState<string>(v.origin_place_id ?? ''); const [to, setTo] = useState<string>(v.destination_place_id ?? ''); const [drv, setDrv] = useState<string>(v.driver_id ?? '');
   useEffect(() => { if (state && !state.ok && state.values) { setFrom(state.values.origin_place_id ?? ''); setTo(state.values.destination_place_id ?? ''); setDrv(state.values.driver_id ?? ''); } }, [state]);
   // choosing a vehicle brings its driver; the box stays editable for a last-minute change
   const pickVehicle = (id: string) => { setVehId(id); setDrv(options.vehicles.find((o) => o.id === id)?.driver ?? ''); };
   // a choice made before the page finished loading is already in the box; pick it up so the dependent fields appear
-  const formRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
     const at = (n: string) => (formRef.current?.elements.namedItem(n) as HTMLInputElement | null)?.value;
     setWhen({ date: at('trip_date') ?? '', in: at('extra.gate_in') ?? '', out: at('extra.gate_out') ?? '' });
@@ -45,11 +47,21 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   const err = (k: string) => state?.errors?.[k] ? <span className="err" role="alert" id={`e-${k}`}>{state.errors[k]}</span> : null;
   const d = (k: string) => v[k] ?? '';
   const rules = clientRules[clientId];
+  // removing a line moves the ones below it up, so what is left has no gap; the events let the draft memory see the change
+  const removeLine = (i: number) => {
+    const box = (n: number, k: string) => formRef.current?.elements.namedItem(`goods.${n}.${k}`) as HTMLInputElement;
+    for (let n = i; n < lines; n++) for (const k of ['description', 'packages', 'gross_kg', 'net_kg']) {
+      const e = box(n, k); e.value = n + 1 < lines ? box(n + 1, k).value : '';
+      e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    setLines(lines - 1);
+  };
   const goodsLine = (i: number) => (<div className="goods" key={i} hidden={i >= lines}>
           <label className="f">Description<input name={`goods.${i}.description`} defaultValue={d(`goods.${i}.description`)} />{err(`goods.${i}.description`)}</label>
           <label className="f">Packages<input name={`goods.${i}.packages`} defaultValue={d(`goods.${i}.packages`)} /></label>
           <label className="f">Gross kg<input name={`goods.${i}.gross_kg`} inputMode="decimal" defaultValue={d(`goods.${i}.gross_kg`)} />{err(`goods.${i}.gross_kg`)}</label>
           <label className="f">Net kg<input name={`goods.${i}.net_kg`} inputMode="decimal" defaultValue={d(`goods.${i}.net_kg`)} />{err(`goods.${i}.net_kg`)}</label>
+          {lines > 1 && <button type="button" className="secondary sm" aria-label={`Remove goods line ${i + 1}`} onClick={() => removeLine(i)}>Remove</button>}
         </div>);
   const late = today ? tripDateProblem(when.date, today, missing || !!savedMissing, savedDate) : '';
   const gate = when.in && when.out && when.out < when.in ? 'Gate-out cannot be before gate-in' : '';
@@ -82,7 +94,7 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       const line = /^goods\.(\d)\./.exec(t.name); if (line && t.value) setLines((n) => Math.max(n, Number(line[1]) + 1)); // a restored draft shows its lines
       if (t.name === 'origin_place_id') setFrom(t.value); if (t.name === 'destination_place_id') setTo(t.value); }}>
       {editId && <input type="hidden" name="_id" value={editId} />}
-      {state?.message && !state.ok && <div className="err" role="alert">{state.message}</div>}
+      {state?.message && !state.ok && <div className="err" role="alert">{state.message}{stray.length > 0 && <ul>{stray.map((m) => <li key={m}>{m}</li>)}</ul>}</div>}
       <fieldset className="card"><legend>Client, from and to</legend>
         <div className="grid2">
           <label className="f"><Must>Client</Must><select name="client_id" value={clientId} onChange={(e) => setClientId(e.target.value)} aria-invalid={!!state?.errors?.client_id}><option value="">Select…</option>{options.clients.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select>{err('client_id')}</label>
@@ -91,7 +103,8 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
         </div>
       </fieldset>
       <fieldset className="card"><legend>Vehicle and driver</legend>
-        <div className="grid2">{select('vehicle_id', 'Vehicle', options.vehicles.map((o) => ({ ...o, extra: `${o.extra ?? ''}${o.extra ? ' · ' : ''}${o.fixed ? 'fixed' : 'ad hoc'}` })), { onChange: (e: any) => pickVehicle(e.target.value) })}{select('driver_id', rules?.mandatory.includes('driver') ? 'Driver (required for this client)' : 'Driver', options.drivers, { defaultValue: undefined, value: drv, onChange: (e: any) => setDrv(e.target.value) })}</div>
+        <div className="grid2">{select('vehicle_id', 'Vehicle', options.vehicles.map((o) => ({ ...o, extra: `${o.extra ?? ''}${o.extra ? ' · ' : ''}${o.fixed ? 'fixed' : 'ad hoc'}` })), { onChange: (e: any) => pickVehicle(e.target.value) })}{select('driver_id', rules?.mandatory.includes('driver') ? 'Driver (required for this client)' : 'Driver', options.drivers, { defaultValue: undefined, value: drv, onChange: (e: any) => setDrv(e.target.value) })}
+          {veh?.out && <label className="f"><Must>Still out on {veh.out}: why can it take this trip?</Must><input name="vehicle_busy_reason" maxLength={300} defaultValue={d('vehicle_busy_reason')} aria-invalid={!!state?.errors?.vehicle_busy_reason} /><small className="help">No delivery is recorded there yet. Your approver sees this reason.</small>{err('vehicle_busy_reason')}</label>}</div>
       </fieldset>
       <fieldset className="card"><legend>Consignment</legend>
         <div className="grid2">
@@ -110,8 +123,8 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       {clientExtras.length > 0 && <fieldset className="card"><legend>Required by this client</legend>
         <div className="grid2">{clientExtras.map(extraField)}</div></fieldset>}
       <fieldset className="card"><legend>Container and gate (gate times are needed to submit)</legend><div className="grid2">{LR_GATE_BOX.map(extraField)}</div></fieldset>
-      {rules && lrKeys.length > 0 && <details className="fsec lrextra" open={lrKeys.some((m) => d(`extra.${m}`))}><summary>More details printed on the LR</summary>
-        <div className="grid2">{lrKeys.map(extraField)}</div></details>}
+      {rules && lrKeys.length > 0 && <fieldset className="card"><legend>Details printed on the LR</legend>
+        <div className="grid2">{lrKeys.map(extraField)}</div></fieldset>}
       {rules?.costByManager ? <fieldset className="card"><legend>Charges and vendor cost</legend>
         <p className="muted">Non-cement: the Operations Manager enters the vendor cost and charges when approving.</p>
         {rules.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal' })}</fieldset> : <fieldset className="card"><legend>Charges and vendor cost</legend>
@@ -123,6 +136,7 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       {canMissing && <fieldset className="card"><legend>Missing trip</legend>
         <label><input type="checkbox" checked={missing} onChange={(e) => setMissing(e.target.checked)} /> The truck has already left: raise as a missing trip (Operations Head, then Finance)</label>
         {missing && <label className="f"><Must>Reason</Must><textarea name="missing_reason" rows={2} defaultValue={d('missing_reason')} />{err('missing_reason')}</label>}</fieldset>}
+      {managers.length > 1 && !missing && !savedMissing && <fieldset className="card"><legend>Who reviews it</legend>{select('manager_id', 'Reporting manager (needed to submit)', managers)}</fieldset>}
       <div className="actions">
         {!missing && <button type="submit" name="_intent" value="draft" className="secondary" disabled={pending}>Save draft</button>}
         {!missing && <button type="submit" name="_intent" value="submit" disabled={pending}>Save and submit requisition</button>}

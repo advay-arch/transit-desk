@@ -29,7 +29,7 @@ export function CostFields({ freight, freightFixed, charges, values, litres, pum
     <ChargeFields charges={charges} values={values} />
     <label className="f">Diesel in litres<input name="diesel_litres" inputMode="decimal" defaultValue={litres} placeholder="0.00" /></label>
     {n('diesel_litres') > 0 && <label className="f">Petrol pump<select name="pump_id" required defaultValue={pumpId} onChange={(e) => setV((o) => ({ ...o, pump_id: e.target.value }))}><option value="">Choose…</option>{pumps.map((p) => <option key={p.id} value={p.id}>{p.name}, {p.location}{p.ratePaise === null ? ' (no approved rate)' : ` (${inr(p.ratePaise / 100)}/L)`}</option>)}</select></label>}
-    <label className="chk"><input type="checkbox" name="no_advance" value="1" defaultChecked={noAdvance} /> No advance for this trip <small>(nothing goes to Finance for release)</small></label>
+    <label className="chk"><input type="checkbox" name="no_advance" value="1" defaultChecked={noAdvance} /> No advance for this trip <small>(nothing is released; Finance only confirms that none is needed)</small></label>
     <p role="status"><strong>Total freight paid: {inr(total)}</strong>{advance !== null && <><br />Advance payable: {inr(advance)} ({pct}% of freight, diesel and other charges; the rest in full)</>}</p>
   </div>);
 }

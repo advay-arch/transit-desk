@@ -3,6 +3,7 @@
 // No mail, WhatsApp or other outside channel exists in this build.
 import type { Db } from './db';
 import type { Actor } from './access';
+import { releaseReviews } from './trips';
 
 export const ESCALATE_AFTER_DAYS = 3;
 
@@ -21,6 +22,7 @@ const PENDING = `
     from invoices i where i.status = 'approved' and i.submitted_on is not null and i.client_recorded_on is null`;
 
 export async function runReminderJob(db: Db, orgId: string, forDate: string) {
+  await releaseReviews(db, null); // a scheduled leaving date has no click to act on it
   const made = await db.query(`insert into reminders (org_id, kind, item_id, owner_id, assignee_id, for_date, message)
     select $1, x.kind, x.item_id, x.assignee, x.assignee, $2::date, x.message from (${PENDING}) x where x.since <= $2::date
     on conflict (org_id, kind, item_id, owner_id, for_date) do nothing returning id`, [orgId, forDate]);

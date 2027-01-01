@@ -7,7 +7,7 @@ import { NotifyBell } from './NotifyBell';
 import { FormMemory } from './FormMemory';
 import { LiveCheck } from './LiveCheck';
 import { signOut } from '@/app/actions';
-import { ROLE_LABEL, can, type Actor } from '@/lib/access';
+import { ROLE_LABEL, can, type Actor, canVendorLedger } from '@/lib/access';
 import { fyOf, istDate } from '@/lib/time';
 
 export function Shell({ actor, name, unread, children }: { actor: Actor; name: string; unread: number; children: React.ReactNode }) {
@@ -25,7 +25,7 @@ export function Shell({ actor, name, unread, children }: { actor: Actor; name: s
   const sections: NavSection[] = [
     { title: 'Home', icon: 'grid', flat: true, items: [{ href: '/time', label: 'Dashboard', icon: 'grid' }, { href: '/approvals', label: 'Approvals', icon: 'check' }] },
     { title: 'Trips', icon: 'truck', items: [...it(true, tripsFy, 'Current FY Trips'), ...it(c('trip.create'), '/trips/new', 'New Requisition'), ...it(c('report.counts'), '/pods', 'POD Register'), ...it(c('reading.view'), '/fleet/readings', 'Fixed Vehicle Kms'), ...it(c('trip.create'), '/imports?master=daily_trips', 'Import Trips'), ...it(c('import.history'), '/history', 'Old trips')] },
-    { title: 'Finance', icon: 'money', items: opsNoFinance ? [] : [...it(c('advance.view'), '/advances', 'Advance Approval'), ...it(c('report.vendor_payments'), '/ledger?party=vendor', 'Advance Ledger'), ...it(c('invoice.view'), '/invoices', 'Client Invoicing'), ...it(c('receipt.record'), '/collections', 'Receipts'), ...it(c('report.money'), '/ledger?party=client', 'Client Ledger'), ...it(c('settlement.view'), '/settlements', 'Vendor F&F'), ...it(c('bank.view'), '/bank', 'Bank Payment'), ...it(c('tally.view'), '/tally', 'Tally Export')] },
+    { title: 'Finance', icon: 'money', items: opsNoFinance ? [] : [...it(c('advance.view'), '/advances', 'Advance Approval'), ...it(canVendorLedger(actor), '/ledger?party=vendor', 'Advance Ledger'), ...it(c('invoice.view'), '/invoices', 'Client Invoicing'), ...it(c('receipt.record'), '/collections', 'Receipts'), ...it(c('report.money'), '/ledger?party=client', 'Client Ledger'), ...it(c('settlement.view'), '/settlements', 'Vendor F&F'), ...it(c('bank.view'), '/bank', 'Bank Payment'), ...it(c('tally.view'), '/tally', 'Tally Export')] },
     { title: 'Records', icon: 'data', items: [...m('client', 'Client'), ...(seesRates ? m('rate_line', 'Rates') : []), ...m('vendor', 'Vendor'), ...m('driver', 'Driver'), ...m('vehicle', 'Vehicle'), ...m('place', 'Place'), ...m('petrol_pump', 'Petrol Pump'), ...it(true, '/fuel', 'Diesel'), ...m('truck_type', 'Truck type'), ...m('business_type', 'Business type'), ...it(importAny, '/imports', 'Import data')] },
     { title: 'Reports', icon: 'chart', items: [...it(c('report.money'), '/reports', 'Trip Report'), ...it(c('report.counts'), '/billing?view=pod', 'POD Pending'), ...it(c('report.money'), '/overdue', 'Client Overdue'), ...it(c('receipt.record'), '/collections?view=overdue', 'Overdue Statement'), ...it(c('archive.prepare'), '/archive', 'Year archive')] },
     { title: 'Setup', icon: 'gear', items: [...it(admin, '/admin/access', 'Employee'), ...it(admin, '/admin/access-control', 'Access Control Levels'), ...it(true, '/admin/work-allocation', 'Work allocation'), ...it(admin, '/admin/settings', 'Settings'), ...it(admin, '/admin', 'Admin overview', true)] },
@@ -35,7 +35,7 @@ export function Shell({ actor, name, unread, children }: { actor: Actor; name: s
       <a className="skip" href="#main">Skip to content</a>
       <SideNav sections={sections.filter((g) => g.items.length)} />
       <main id="main">
-        <header className="top"><form action="/search" role="search" className="topsearch"><input name="q" placeholder="Search masters" aria-label="Search masters" /></form><NotifyBell initial={unread} />
+        <header className="top"><form action="/search" role="search" className="topsearch"><input name="q" placeholder="Search LR, client, vehicle…" aria-label="Search trips and records" /></form><NotifyBell initial={unread} />
           <details className="acct"><summary aria-label={`Account: ${name}, ${ROLE_LABEL[actor.role]}`}><span className="avatar" aria-hidden="true">{initials}</span><span className="acctname">{name}<small>{ROLE_LABEL[actor.role]}</small></span></summary>
             <div className="acctpanel">
               <div className="acctwho"><span className="avatar lg" aria-hidden="true">{initials}</span><p><strong>{name}</strong><span className="muted">{ROLE_LABEL[actor.role]}</span></p></div>

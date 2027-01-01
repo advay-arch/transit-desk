@@ -1,8 +1,10 @@
 'use server';
+import { setPartialBill } from '@/lib/invoices';
+import { requestLrCancel, decideLrCancel, setEwayValidity } from '@/lib/trips';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { run, toState, type FormState } from '@/lib/server';
-import { setReportingManager, escalateReview, approveCapException, approveFixedAmount, createMissingTrip, reviewMissingTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip, cancelDraft, tripDateRuleOn } from '@/lib/trips';
+import { setReportingManager, escalateReview, approveCapException, approveFixedAmount, createMissingTrip, reviewMissingTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip, cancelDraft, recallTrip, tripDateRuleOn } from '@/lib/trips';
 import { setAdvancePayee, linkExistingUtr, adminDecide, createBatch, financeDecide, managerDecide, recordPayment, returnPayment, decideReturn, reviewReimbursable, saveAdvance, submitAdvance, verifyBatch } from '@/lib/advances';
 import { correctReading, recordReading } from '@/lib/readings';
 import { closeTrip, confirmZeroAdvance } from '@/lib/trips';
@@ -53,7 +55,12 @@ export async function tripStep(id: string, step: string, _p: FormState, fd: Form
       switch (step) {
         case 'close_trip': return closeTrip(db, a, id);
         case 'zero_advance': return confirmZeroAdvance(db, a, id, reason);
-        case 'submit_requisition': return submitRequisition(db, a, id, new Date(), str(fd, 'manager_id') || null);
+        case 'submit_requisition': return submitRequisition(db, a, id, new Date(), str(fd, 'manager_id') || null, str(fd, 'vehicle_busy_reason'));
+        case 'request_cancel': return requestLrCancel(db, a, id, reason);
+        case 'cancel_approve': return decideLrCancel(db, a, id, 'approve');
+        case 'cancel_reject': return decideLrCancel(db, a, id, 'reject', reason);
+        case 'eway': return setEwayValidity(db, a, id, str(fd, 'eway_valid_date'));
+        case 'partial_bill': return setPartialBill(db, a, id, str(fd, 'amount'), str(fd, 'note'));
         case 'escalate_review': return escalateReview(db, a, id, reason);
         case 'cap_exception': return approveCapException(db, a, id, reason);
         case 'fixed_amount': return approveFixedAmount(db, a, id, str(fd, 'amount'), str(fd, 'note'));
@@ -65,12 +72,13 @@ export async function tripStep(id: string, step: string, _p: FormState, fd: Form
         case 'missing_approve': return reviewMissingTrip(db, a, id, 'approve', { quoteHash, rateLineId, costs: costs(fd) });
         case 'missing_return': return reviewMissingTrip(db, a, id, 'return', { reason });
         case 'cancel': return cancelDraft(db, a, id);
+        case 'recall': return recallTrip(db, a, id, reason);
         default: throw new Error('Unknown step');
       }
     });
-    revalidatePath(`/trips/${id}`); revalidatePath('/trips');
+    revalidatePath(`/trips/${id}`); revalidatePath('/trips'); revalidatePath('/approvals');
     return { ok: true, message: 'Done' };
-  } catch (e) { return toState(e); }
+  } catch (e) { return toState(e, plain(fd)); }
 }
 
 export async function advanceSaveAction(tripId: string, _p: FormState, fd: FormData): Promise<FormState> {
@@ -131,7 +139,7 @@ export async function batchStep(id: string, step: string, _p: FormState, fd: For
   } catch (e) { return toState(e); }
 }
 export async function paymentAction(batchId: string, vendorId: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => recordPayment(db, a, batchId, { vendorId, utr: str(fd, 'utr'), paidOn: str(fd, 'paid_on'), amount: str(fd, 'amount') })); revalidatePath(`/advances/${batchId}`); return { ok: true, message: 'Payment recorded (synthetic; no money moved)' }; } catch (e) { return toState(e, plain(fd)); }
+  try { await run((db, a) => recordPayment(db, a, batchId, { vendorId, utr: str(fd, 'utr'), paidOn: str(fd, 'paid_on'), amount: str(fd, 'amount'), shortTreatment: str(fd, 'short_treatment') })); revalidatePath(`/advances/${batchId}`); return { ok: true, message: 'Payment recorded (synthetic; no money moved)' }; } catch (e) { return toState(e, plain(fd)); }
 }
 export async function paymentReturnAction(batchId: string, paymentId: string, _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => returnPayment(db, a, paymentId, str(fd, 'reason'))); revalidatePath(`/advances/${batchId}`); return { ok: true, message: 'Return saved' }; } catch (e) { return toState(e); }

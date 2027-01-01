@@ -29,7 +29,7 @@ export default async function PrintLr({ params }: { params: Promise<{ id: string
   if (t.status !== 'issued') notFound();
   const own = Object.fromEntries(Object.entries(OWN).map(([k, v]) => [k, (d.lh as Record<string, string>)[k] || v])) as typeof OWN;
   const goods = (t.goods ?? []) as { description: string; packages: string; gross_kg: string; net_kg: string }[];
-  const boxes = goods.reduce((s, g) => s + (Number(g.packages) || 0), 0);
+  const boxes = goods.reduce((s, g) => s + (parseFloat(String(g.packages ?? '')) || 0), 0);
   const place = (n?: string, s?: string) => [n, s].filter(Boolean).join(', ');
   const party = (title: string, name?: string, address?: string) => <><span>{title} :</span><i><b>{name}</b></i><i><b>{address}</b></i><i /></>;
   const sign = <strong className="red sign">For {own.company_name.toUpperCase()}</strong>;

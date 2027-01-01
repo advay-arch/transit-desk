@@ -82,7 +82,7 @@ export const TASKS: { area: string; tasks: Task[] }[] = [
   ] },
   { area: 'Normally only the Administrator', tasks: [
     t('Delete records', 'client.delete', 'vendor.delete', 'rate.delete', 'place.delete', 'vehicle.delete', 'driver.delete', 'petrol_pump.delete'),
-    t('Give the Administrator’s approvals', 'advance.admin', 'trip.cap.exception', 'adjustment.admin', 'receipt.reverse.approve', 'resolution.approve', 'archive.approve_removal'),
+    t('Give the Administrator’s approvals', 'advance.admin', 'trip.cap.exception', 'trip.cancel.approve', 'adjustment.admin', 'receipt.reverse.approve', 'resolution.approve', 'archive.approve_removal'),
     t('Change business settings', 'workflow.write'),
   ] },
 ];
@@ -90,7 +90,7 @@ export const TASKS: { area: string; tasks: Task[] }[] = [
 /** The "see" permission on the left is opened by any of the actions on the right. */
 export const OPENS: Partial<Record<Ability, Ability[]>> = {
   'advance.view': ['advance.finance', 'advance.manager', 'advance.admin', 'advance.prepare', 'advance.verify', 'advance.utr', 'advance.payee'],
-  'invoice.view': ['invoice.create', 'invoice.approve', 'invoice.submit', 'invoice.duedate', 'note.propose', 'note.review', 'followup.write'],
+  'invoice.view': ['invoice.create', 'invoice.approve', 'invoice.submit', 'invoice.duedate', 'note.propose', 'note.review', 'followup.write', 'report.money', 'receipt.record', 'receipt.reverse.request', 'receipt.reverse.approve', 'overdue.acknowledge', 'resolution.propose', 'resolution.approve'], // the money screens list invoices and open them
   'report.money': ['receipt.record', 'receipt.reverse.request', 'receipt.reverse.approve', 'overdue.acknowledge', 'resolution.propose', 'resolution.approve'],
   'settlement.view': ['settlement.prepare', 'settlement.approve', 'settlement.pay', 'settlement.hold', 'settlement.month_close', 'vendor.onboarding_advance', 'vendor.onboarding_advance.approve'],
   'bank.view': ['bank.prepare', 'bank.approve', 'bank.download'],

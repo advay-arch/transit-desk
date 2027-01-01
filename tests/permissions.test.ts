@@ -34,7 +34,7 @@ const EXPECT: Partial<Record<Ability, Role[]>> = {
   // Phase 3 (D-P3-01: inside the existing scoped ceiling until the owner grants more)
   'delivery.record': ['invoicing', 'administrator'], 'pod.record': ['invoicing', 'administrator'], 'pod.review': ['invoicing', 'administrator'],
   'correction.request': ['invoicing', 'administrator'], 'correction.decide': ['finance_head', 'administrator'],
-  'adjustment.propose': ['invoicing', 'administrator'], 'adjustment.review': ['finance_head'], 'adjustment.admin': ['administrator'], 'adjustment.pay': ['finance_head'], 'client.gst.set': ['finance_head', 'administrator'], 'report.margin': ['finance_head', 'administrator'], 'report.export': ['finance_head', 'administrator', 'invoicing'], 'report.vendor_payments': ['finance_head', 'administrator'], 'advance.payee': ['finance_head'], 'fixed.amount': ['finance_head'], 'trip.cap.exception': ['administrator'], 'fy.close': ['finance_head'],
+  'adjustment.propose': ['invoicing', 'administrator'], 'adjustment.review': ['finance_head'], 'adjustment.admin': ['administrator'], 'adjustment.pay': ['finance_head'], 'client.gst.set': ['finance_head', 'administrator'], 'report.margin': ['finance_head', 'administrator'], 'report.export': ['finance_head', 'administrator', 'invoicing'], 'report.vendor_payments': ['finance_head', 'administrator'], 'advance.payee': ['finance_head'], 'fixed.amount': ['finance_head'], 'trip.cap.exception': ['administrator'], 'trip.cancel.approve': ['administrator'], 'fy.close': ['finance_head'],
   'invoice.view': ['invoicing', 'finance_head', 'administrator'], 'invoice.create': ['invoicing'], 'invoice.approve': ['finance_head', 'administrator'], 'invoice.submit': ['invoicing'], 'invoice.duedate': ['finance_head', 'administrator'],
   'receipt.record': ['finance_head'], 'receipt.reverse.request': ['finance_head'], 'receipt.reverse.approve': ['administrator'],
   'note.propose': ['invoicing'], 'note.review': ['finance_head', 'administrator'], 'followup.write': ['invoicing', 'finance_head'],
@@ -109,7 +109,7 @@ describe('client scope, org isolation, revocation and effective dates', () => {
       expect(list.rows.map((r) => r.name)).toEqual(['Client B']);
       await expectAppError(getRecord(db, a, 'client', FIX.client.buildco), 'not_found');
       await expectAppError(updateRecord(db, a, 'client', FIX.client.buildco, { address: 'x' }), 'forbidden');
-      await expectAppError(createRecord(db, a, 'rate_line', { line_ref: 'ZZ-1', client_id: FIX.client.buildco, business_model: 'fixed_term', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }), 'forbidden');
+      await expectAppError(createRecord(db, a, 'rate_line', { line_ref: 'ZZ-1', client_id: FIX.client.buildco, business_model: 'fixed_term', revenue_paise: '100', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }), 'forbidden');
       await expectAppError(createRecord(db, a, 'client', { name: 'New', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' }), 'forbidden');
       const rates = await listRecords(db, a, 'rate_line', { status: 'all' });
       expect(rates.rows.every((r) => r.client_id === FIX.client.clientB)).toBe(true);

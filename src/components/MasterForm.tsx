@@ -5,26 +5,12 @@ import type { FormState } from '@/lib/server';
 import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
 import { CITIES } from '@/lib/masters/standard-lists';
 import { DISTRICTS } from '@/lib/masters/districts';
-import { useFormAction } from './useFormAction';
+import { useFiles, useFormAction } from './useFormAction';
 import { RateRows, LANE_KEYS } from './RateRows';
 import { isNonCement } from '@/lib/business';
 import { nonCementSkipped } from '@/lib/masters/registry';
 
 export type RefOptions = Record<string, PlaceOpt[]>;
-
-/** A phone photo of a document is several MB and one save carries about 4 MB, so large pictures are scaled down as they are chosen. */
-async function shrink(input: HTMLInputElement) {
-  const file = input.files?.[0];
-  if (!file || !/^image\/(png|jpeg)$/.test(file.type) || file.size < 700 * 1024) return;
-  try {
-    const img = await createImageBitmap(file); const k = Math.min(1, 2000 / Math.max(img.width, img.height));
-    const c = Object.assign(document.createElement('canvas'), { width: Math.round(img.width * k), height: Math.round(img.height * k) });
-    const g = c.getContext('2d')!; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-    const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.82));
-    if (!blob || blob.size >= file.size || input.files?.[0] !== file) return;
-    const dt = new DataTransfer(); dt.items.add(new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })); input.files = dt.files;
-  } catch { /* unreadable picture: it goes as chosen and the server says what is wrong */ }
-}
 
 function Err({ m }: { m?: string }) { return m ? <div className="err" role="alert">{m}</div> : null; }
 
@@ -43,7 +29,7 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
   /** A new vendor is entered in three tabs, bank details included; canBank is who may type them. */
   vendorTabs?: { canBank: boolean };
 }) {
-  const [tooBig, setTooBig] = useState('');
+  const { tooBig, onChange, onSubmit } = useFiles();
   const [state, formAction, pending, ref] = useFormAction(action);
   // One id per save attempt, so a double click saves once. It must be random: useId is the same on every page load, which made a second new record replay the first.
   const [requestId, setRequestId] = useState('');
@@ -59,19 +45,13 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
   const groups = sections(fields);
   // which tab each refused box sits on, so the first one with a problem is opened and marked
   const tabOf = (key: string): number => key.startsWith('bank.') || key === 'file.bank_proof' ? 2
-    : /^file\.(kyc_|contract|other)/.test(key) || groups.some((s) => s.title === 'Tax' && s.fields.some((f) => f.key === key)) ? 1 : 0;
+    : /^file\.kyc_/.test(key) || groups.some((s) => s.title === 'Tax' && s.fields.some((f) => f.key === key)) ? 1 : 0;
   const bad = vendorTabs ? Object.keys(e).map(tabOf) : [];
   useEffect(() => { if (bad.length) setTab(Math.min(...bad)); }, [state]);
   const upload = (kind: string, label: string) => <div className="field" key={kind}><label htmlFor={`file-${kind}`}>{label} (PDF or photo)</label><input id={`file-${kind}`} type="file" name={`file.${kind}`} accept=".pdf,.png,.jpg,.jpeg" /><Err m={e[`file.${kind}`]} /></div>;
   const panel = (n: number) => ({ role: 'tabpanel', hidden: !!vendorTabs && tab !== n });
   return (
-    <form ref={ref} data-master={def.entity} action={formAction} onChange={(ev) => { const t = ev.target as unknown as HTMLInputElement; if (t.type === 'file') void shrink(t); }} onSubmit={(ev) => {
-      // shortcut: the host accepts about 4 MB per save; larger files need the direct uploader on the saved record.
-      const bytes = [...ev.currentTarget.querySelectorAll<HTMLInputElement>('input[type=file]')].reduce((n, i) => n + (i.files?.[0]?.size ?? 0), 0);
-      const big = bytes > 4 * 1024 * 1024;
-      setTooBig(big ? `The chosen files add up to ${(bytes / 1048576).toFixed(1)} MB and one save can carry 4 MB. Choose smaller files, or save now and add the rest afterwards.` : '');
-      if (big) ev.preventDefault();
-    }} className="form" aria-busy={pending} key={state?.values ? JSON.stringify(state.errors) : 'f'}>
+    <form ref={ref} data-master={def.entity} action={formAction} onChange={onChange} onSubmit={onSubmit} className="form" aria-busy={pending} key={state?.values ? JSON.stringify(state.errors) : 'f'}>
       <input type="hidden" name="request_id" value={requestId ? `${def.entity}-${requestId}` : ''} />
       {hiddenFields && Object.entries(hiddenFields).map(([k, v]) => <input key={k} type="hidden" name={k} value={v} />)}
       {revision ? <input type="hidden" name="expected_revision" value={revision} /> : null}
@@ -113,7 +93,6 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
             </div>);
         })}
       </div></fieldset>{multiLane && si === 0 && <RateRows options={refOptions.place ?? []} clientId={cl} initial={(state?.values as any)?.lanes ?? []} errors={e} />}</Fragment>)}
-      {vendorTabs && <fieldset className="fsec" {...panel(1)}><legend>Other proofs</legend><div className="grid">{upload('contract', 'Contract')}{upload('other', 'Other document')}</div></fieldset>}
       {vendorTabs && <fieldset className="fsec" {...panel(2)}><legend>Bank details</legend>
         {vendorTabs.canBank ? <div className="grid">
           {[['account_holder', 'Account holder'], ['account_number', 'Account number'], ['ifsc', 'IFSC code'], ['bank_name', 'Bank name']].map(([k, label]) => <div key={k} className={`field ${e[`bank.${k}`] ? 'has-err' : ''}`}><label htmlFor={`bank-${k}`}>{label}</label><input id={`bank-${k}`} name={`bank.${k}`} autoComplete="off" /><Err m={e[`bank.${k}`]} /></div>)}
@@ -136,10 +115,12 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
 
 export function ActionForm({ action, children, label, danger, pendingLabel, className, primary }: { action: (s: FormState, fd: FormData) => Promise<FormState>; children?: React.ReactNode; label: string; danger?: boolean; pendingLabel?: string; className?: string; primary?: boolean }) {
   const [state, formAction, pending, ref] = useFormAction(action);
+  const { tooBig, onChange, onSubmit } = useFiles();
   return (
-    <form ref={ref} action={formAction} className={className ?? 'inline-form'} aria-busy={pending}>
+    <form ref={ref} action={formAction} onChange={onChange} onSubmit={onSubmit} className={className ?? 'inline-form'} aria-busy={pending}>
       {children}
       <button type="submit" disabled={pending} className={danger ? 'danger' : primary ? undefined : 'secondary'}>{pending ? pendingLabel ?? 'Working…' : label}</button>
+      {tooBig && <span className="err" role="alert">{tooBig}</span>}
       {/* the generic line adds nothing when the reason itself is shown beside it */}
       {state?.message && !(state.message === 'Please correct the highlighted fields' && Object.keys(state.errors ?? {}).length) && <span className={state.ok ? 'ok-inline' : 'err'} role="status">{state.message}</span>}
       {state?.errors && Object.entries(state.errors).map(([k, m]) => <span className="err" key={k}>{m}</span>)}

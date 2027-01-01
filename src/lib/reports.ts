@@ -49,7 +49,7 @@ export async function queueRows(db: Db, actor: Actor, q: QueueKey, asOf: string)
       const src = q === 'pod' ? (x.delivery_date ? 'actual delivery date' : 'trip date (delivery missing)') : q === 'delivery' ? 'trip date' : 'POD acceptance date';
       const blocked = q === 'blocked' ? held.get(x.id) ?? null : null;
       return { id: x.id, kind: 'lr' as const, ref: x.lr_no, sub: x.hard_lr_ref, client_id: x.client_id, client_name: x.client_name, route: x.route_name, age: daysBetween(base, asOf), baseDate: base, basis: src,
-        revenue: money ? x.revenue : null, lrCount: 1, overdue: q === 'pod' ? (x.due_date ? x.due_date < asOf : null) : SLA_DAYS[q] === null ? null : daysBetween(base, asOf) > SLA_DAYS[q]!, note: blocked ?? (q === 'pod' && !x.due_date ? 'POD policy missing' : q === 'pod' && !x.delivery_date ? 'Delivery date missing; due date is a forecast' : null), href: `/trips/${x.id}${blocked ? `?tab=${blockerTab(blocked)}` : ''}` };
+        revenue: money ? x.revenue : null, lrCount: 1, overdue: q === 'pod' ? (x.due_date ? x.due_date < asOf : null) : SLA_DAYS[q] === null ? null : daysBetween(base, asOf) > SLA_DAYS[q]!, note: blocked ?? (q === 'pod' && !x.delivery_date ? `Delivery not recorded yet${x.due_date ? '; the due date is a forecast' : ''}` : q === 'pod' && !x.due_date ? 'POD policy missing' : null), href: `/trips/${x.id}${blocked ? `?tab=${blockerTab(blocked)}` : q === 'pod' || q === 'delivery' ? '?tab=dispatch' : ''}` };
     });
   }
   const w = clientScope(actor, p, 'i.client_id');
@@ -125,8 +125,9 @@ export async function salesReport(db: Db, actor: Actor, month: string, asOf: str
     const p2: unknown[] = [f, t]; const w2 = clientScope(actor, p2, 'n.client_id'); const sc2 = w2.length ? ' and ' + w2.join(' and ') : '';
     const nt = (await db.query(`select coalesce(sum(case when kind='credit' then -amount_paise else amount_paise end),0)::text s, count(*)::int n from notes n where status='approved' and tax_treatment='none' and note_date between $1 and $2${sc2}`, p2)).rows[0];
     const p3: unknown[] = [f, t]; const w3 = clientScope(actor, p3, 'i.client_id'); const sc3 = w3.length ? ' and ' + w3.join(' and ') : '';
-    const mg = (await db.query(`select count(*)::int lrs, count(sf.id)::int finalised, coalesce(sum((t.quote->'components'->>'revenue')::bigint) filter (where sf.id is not null),0)::text rev, coalesce(sum(sf.vendor_cost_paise),0)::text cost
-      from invoice_lrs l join invoices i on i.id=l.invoice_id join trips t on t.id=l.trip_id left join settlement_finalisations sf on sf.trip_id=t.id where l.active and i.status='approved' and i.invoice_date between $1 and $2${sc3}`, p3)).rows[0];
+    const mg = (await db.query(`select count(*)::int lrs, count(sf.id)::int finalised, coalesce(sum(l.base_paise + l.adjustments_paise + coalesce((select sum(case when n.kind='credit' then -n.amount_paise else n.amount_paise end) from notes n where n.trip_id=l.trip_id and n.status='approved'),0)) filter (where sf.id is not null),0)::text rev,
+        coalesce(sum(sf.vendor_cost_paise - coalesce((select sum(c.amount_paise) from settlement_carries c join vendor_settlements s on s.id=c.settlement_id where c.trip_id=l.trip_id and c.kind='recovery' and s.status='approved'),0) - coalesce((select sum(k.amount_paise) from carry_collections k where k.trip_id=l.trip_id and k.kind='recovery' and k.status='approved'),0)),0)::text cost
+      from invoice_lrs l join invoices i on i.id=l.invoice_id left join settlement_finalisations sf on sf.trip_id=l.trip_id where l.active and i.status='approved' and i.invoice_date between $1 and $2${sc3}`, p3)).rows[0];
     const sales = BigInt(inv.s) + BigInt(nt.s);
     return { invoiceBase: BigInt(inv.s), invoices: inv.n, notesNet: BigInt(nt.s), notes: nt.n, sales, invoicedLrs: mg.lrs as number, finalisedLrs: mg.finalised as number, finalisedRevenue: BigInt(mg.rev), finalisedVendorCost: BigInt(mg.cost) };
   };

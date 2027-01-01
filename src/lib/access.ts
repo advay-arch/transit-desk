@@ -63,6 +63,7 @@ export const ABILITIES = {
   'advance.payee': ['finance_head', 'finance_executive'], // D-P2-02: Finance chooses the advance beneficiary
   'fixed.amount': ['finance_head'], // P2-02: Finance approves the vendor amount of a fixed LR
   'trip.cap.exception': ['administrator'], // D-P2-03: only Admin approves cost above the base-freight cap
+  'trip.cancel.approve': ['administrator'], // owner decision: only Admin cancels an issued LR
   'fy.close': ['finance_head'], // invoice and note numbering restart after Finance closes the year
   'reading.record': ['operations_executive', 'operations_head'],
   // Phase 3. New actions stay inside the ceiling of existing scoped roles until the owner grants more (D-P3-01).
@@ -151,7 +152,11 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
   };
 }
 
-export function can(actor: Actor, ability: Ability): boolean {
+/** Vendor money, bank files and Tally cover every client in one figure, so these never apply to someone limited to some clients, whatever is switched on. */
+const ALL_CLIENTS = /^(settlement|bank|tally)\.|^(overdue\.vendor|vendor\.onboarding_advance(\.approve)?)$/;
+export const can = (actor: Actor, ability: Ability): boolean => granted(actor, ability) && !(ALL_CLIENTS.test(ability) && isLimited(actor));
+/** What is switched on for this person, before their client limit: the Access Control screen shows and saves this. */
+export function granted(actor: Actor, ability: Ability): boolean {
   if (actor.status !== 'active') return false;
   if (actor.role === 'administrator') return true; // owner decision: the Administrator can do everything
   if (ability === 'employee.manage') return false; // managing access is never granted to anyone else
@@ -160,6 +165,8 @@ export function can(actor: Actor, ability: Ability): boolean {
   // A switched-on action also opens the screen it lives on: nobody can approve what they cannot see. Job-type defaults are unchanged.
   return (ABILITIES[ability] as readonly Role[]).includes(actor.role) || (OPENS[ability] ?? []).some((k) => actor.overrides?.[k] === true);
 }
+/** One vendor's ledger adds up every client; the vendor payment report does not, so only the ledger needs this. */
+export const canVendorLedger = (actor: Actor) => can(actor, 'report.vendor_payments') && !isLimited(actor);
 export const isAdmin = (actor: Actor) => actor.status === 'active' && actor.role === 'administrator';
 /** "You cannot approve your own work": true when the actor is that person and is not the Administrator. */
 export const isSelf = (actor: Actor, employeeId: string | null | undefined) => employeeId === actor.employeeId && !isAdmin(actor);
@@ -167,7 +174,7 @@ export const isSelf = (actor: Actor, employeeId: string | null | undefined) => e
 export const notOwner = (actor: Actor, employeeId: string | null | undefined) => employeeId !== actor.employeeId && !isAdmin(actor);
 export function require_(actor: Actor, ability: Ability, msg?: string): void {
   if (actor.status !== 'active') throw new AppError('unauthenticated', 'Your access is inactive');
-  if (!can(actor, ability)) throw forbidden(msg ?? `Your role (${ROLE_LABEL[actor.role]}) cannot perform ${ability}`);
+  if (!can(actor, ability)) throw forbidden(msg ?? (granted(actor, ability) ? 'This covers every client, so it is not available to someone limited to some clients' : null) ?? `Your role (${ROLE_LABEL[actor.role]}) cannot perform ${ability}`);
 }
 export const requireAbility = require_;
 

@@ -403,8 +403,8 @@ async function main() {
     await step('G3 indent B: returned to its original indent before LR issue (no LR is issued)', async () => {
       await go(omar, `/trips/${tripB}`); await act(omar, 'Submit requisition'); await go(north, `/trips/${tripB}`); await act(north, 'Approve into trip draft');
       await go(omar, `/trips/${tripB}`); await act(omar, 'Submit trip for final review');
-      let rev = north; await go(north, `/trips/${tripB}`); if (!(await btn(north, 'Return to indent').count())) { rev = hari; await go(hari, `/trips/${tripB}`); }
-      await act(rev, 'Return to indent', { reason: 'Consignee address needs correcting' });
+      let rev = north; await go(north, `/trips/${tripB}`); if (!(await btn(north, 'Return').count())) { rev = hari; await go(hari, `/trips/${tripB}`); }
+      await act(rev, 'Return', { reason: 'Consignee address needs correcting' });
       const r = await withOrg(ORG, async (db) => (await db.query(`select status, lr_no from trips where id=$1`, [tripB])).rows[0]); assert(!r.lr_no && /returned|draft/.test(r.status), `indent B after return: ${JSON.stringify(r)}`);
       await go(omar, `/trips/${tripB}`); assert(await btn(omar, 'Submit requisition').count() === 1 && /Consignee address needs correcting/.test(await body(omar)), 'the returned indent does not show its reason and resubmit action to the uploader');
       EV.returnedIndent = { tripId: tripB, status: r.status, lrIssued: false };
@@ -443,7 +443,7 @@ async function reconcile(id: string) {
     const adv = (await rows(`select a.id, a.total_paise::text total, a.bank_paise::text bank, a.diesel_paise::text diesel, a.status, coalesce((select sum(amount_paise) from payment_allocations pa where pa.advance_id=a.id),0)::text allocated from advances a where a.trip_id=$1`, [id]));
     const inv = (await rows(`select i.invoice_no, i.base_paise::text base, i.tax_paise::text tax, i.gross_paise::text gross, i.status, i.id from invoices i join invoice_lrs l on l.invoice_id=i.id where l.trip_id=$1 and l.active`, [id]))[0];
     const st = (await rows(`select s.settlement_no, s.cost_paise::text cost, s.advance_bank_paise::text adv_bank, s.advance_diesel_paise::text adv_diesel, s.tds_paise::text tds, s.base_payable_paise::text base_payable, s.gst_paise::text gst, s.status, s.id from vendor_settlements s join settlement_lrs l on l.settlement_id=s.id where l.trip_id=$1 and l.active`, [id]))[0];
-    const pays = await rows(`select leg, sum(amount_paise)::text amt from settlement_payments where settlement_id=$1 group by leg order by leg`, [st.id]);
+    const pays = await rows(`select leg, sum(amount_paise)::text amt from settlement_payments where settlement_id=$1 and status='recorded' group by leg order by leg`, [st.id]);
     const cl = await rows(`select entry_type, sum(amount_paise)::text s from ledger_entries where party_type='client' and party_id=$1 and invoice_id=$2 group by entry_type order by entry_type`, [CLIENT, inv.id]);
     const ve = await rows(`select entry_type, sum(amount_paise)::text s from ledger_entries where party_type='vendor' and party_id=$1 group by entry_type order by entry_type`, [VENDOR]);
     const clientTotal = B((await rows(`select coalesce(sum(amount_paise),0)::text s from ledger_entries where party_type='client' and party_id=$1`, [CLIENT]))[0].s);

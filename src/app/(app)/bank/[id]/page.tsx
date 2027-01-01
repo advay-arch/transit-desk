@@ -4,6 +4,7 @@ import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can, isAdmin } from '@/lib/access';
 import { reconcileBatch, bankAudit, BATCH_LABEL } from '@/lib/bank';
+import { formatIst } from '@/lib/time';
 import { formatInr } from '@/lib/money';
 import { PageHead, Panel, Pill, Stats } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
@@ -35,6 +36,6 @@ export default async function BankBatch({ params, searchParams }: { params: Prom
     {tab === 'utr' && <Panel title="UTR reconciliation" sub="Each line against the payment recorded for it. A payment that differs in amount or payee shows as a mismatch."><div className="scrollx"><table className="cardrows"><thead><tr><th>Ref</th><th>Beneficiary</th><th className="num">Batch amount</th><th>State</th><th>UTR</th><th>Next step</th></tr></thead><tbody>
       {rec.rows.map((r) => <tr key={r.ref}><td>{r.ref}</td><td>{r.beneficiary}</td><td className="num">{formatInr(r.amount_paise)}</td><td><Pill tone={r.state === 'paid' ? 'good' : r.state === 'mismatch' ? 'bad' : 'warn'}>{r.state.replace('_', ' ')}</Pill></td><td>{r.utr ?? '—'}{r.warning && <small className="badge bad"> {r.warning}</small>}</td>
         <td>{r.state === 'paid' ? '—' : target(r) ? <Link href={target(r)!} aria-label={`${r.state === 'mismatch' ? 'Check payment' : 'Record payment'}: ${r.ref}`}>{r.state === 'mismatch' ? 'Check payment' : 'Record payment'} →</Link> : <span className="muted">Finance records this</span>}</td></tr>)}</tbody></table></div></Panel>}
-    {tab === 'history' && <Panel title="History"><ul className="plainlist">{d.trail.map((t: any) => <li key={t.id}>{String(t.at).slice(0, 16)} · {t.actor ?? 'system'} · {t.action}{t.reason ? ` — ${t.reason}` : ''}</li>)}</ul></Panel>}
+    {tab === 'history' && <Panel title="History"><ul className="plainlist">{d.trail.map((t: any) => <li key={t.id}>{formatIst(t.at)} · {t.actor ?? 'system'} · {t.action}{t.reason ? ` — ${t.reason}` : ''}</li>)}</ul></Panel>}
   </>);
 }

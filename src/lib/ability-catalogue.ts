@@ -55,6 +55,7 @@ export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, stri
   'trip.financials.view': ['Approve and issue LR', 'See the price and vendor cost on a trip'],
   'fixed.amount': ['Approve and issue LR', 'Approve the vendor amount of a fixed-price LR'],
   'trip.cap.exception': ['Approve and issue LR', 'Allow vendor cost above the base-freight limit'],
+  'trip.cancel.approve': ['Approve and issue LR', 'Approve cancelling an issued LR'],
 
   'advance.request': ['Advances', 'Request an advance for an LR'],
   'advance.view': ['Advances', 'See advances'],

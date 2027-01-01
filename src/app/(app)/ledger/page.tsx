@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can } from '@/lib/access';
+import { can, canVendorLedger } from '@/lib/access';
 import { ledgerView } from '@/lib/history';
 import { ledgerEntryDetails } from '@/lib/ledger-detail';
 import { fyStart } from '@/lib/reports';
@@ -14,14 +14,14 @@ export default async function Ledger({ searchParams }: { searchParams: Promise<R
   const sp = await searchParams; const asOf = istDate(new Date());
   const party = sp.party === 'vendor' ? 'vendor' : 'client'; const find = (sp.find ?? '').trim().toLowerCase();
   const d = await runOrDenied(async (db, a) => {
-    const table = party === 'vendor' ? 'vendors' : 'clients'; const ok = party === 'vendor' ? can(a, 'report.vendor_payments') : can(a, 'report.money');
+    const table = party === 'vendor' ? 'vendors' : 'clients'; const ok = party === 'vendor' ? canVendorLedger(a) : can(a, 'report.money');
     if (!ok) return null;
     const all = (await db.query(`select id, name from ${table} order by name`)).rows.filter((p: any) => party === 'vendor' || !a.assignedClientIds.length || a.assignedClientIds.includes(p.id));
     const parties = find ? all.filter((p: any) => p.name.toLowerCase().includes(find) || p.id === sp.id) : all;
     const from = sp.from && isValidDate(sp.from) ? sp.from : undefined; const to = sp.to && isValidDate(sp.to) ? sp.to : undefined;
     const view = sp.id ? await ledgerView(db, a, party, sp.id, { window: { asOf, history: sp.history === '1' }, from, to }) : null;
     const abil = (x: string) => can(a, x as never);
-    return { parties, view, name: all.find((p: any) => p.id === sp.id)?.name as string | undefined, detail: view ? await ledgerEntryDetails(db, view.entries, abil) : null, vendor: can(a, 'report.vendor_payments'), client: can(a, 'report.money') };
+    return { parties, view, name: all.find((p: any) => p.id === sp.id)?.name as string | undefined, detail: view ? await ledgerEntryDetails(db, view.entries, abil) : null, vendor: canVendorLedger(a), client: can(a, 'report.money') };
   });
   if (!d) return <Denied />;
   const v = d.view; const base = `/ledger?party=${party}&id=${sp.id ?? ''}`;

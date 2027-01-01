@@ -19,7 +19,7 @@ const proof = (n: string) => ({ filename: n, bytes: PDF });
 const E = FIX.emp;
 const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 let n = 0;
-const BASE = (over: any = {}) => ({ hard_lr_ref: `T2-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA, ...over });
+const BASE = (over: any = {}) => ({ hard_lr_ref: `T2-${Date.now()}-${++n}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA, ...over });
 
 async function actors(db: Db) {
   const a = async (id: string) => loadActor(db, id);
@@ -201,8 +201,8 @@ describe('approvals, separation, return and issue', () => {
       await expectAppError(submitTrip(db, a.omar, t.id), 'validation', 'vehicle_id');
       await db.query(`update vehicles set permit_valid_to='2027-12-31' where id=$1`, [FIX.vehicle.v1]);
       await submitTrip(db, a.omar, t.id); await reviewTrip(db, a.hari, t.id, 'return', { reason: 'Wrong charge' });
-      expect((await getTrip(db, a.hari, t.id)).events.map((e: any) => e.kind)).toEqual(['created', 'requisition_submitted', 'requisition_returned', 'edited', 'requisition_submitted', 'requisition_approved', 'trip_submitted', 'trip_returned']);
-      expect((await getTrip(db, a.hari, t.id)).trip.status).toBe('requisition_returned'); // back to the original indent, not a trip draft
+      expect((await getTrip(db, a.hari, t.id)).events.map((e: any) => e.kind)).toEqual(['created', 'requisition_submitted', 'requisition_returned', 'edited', 'requisition_submitted', 'requisition_approved', 'trip_submitted', 'returned_to_reviewer']);
+      expect((await getTrip(db, a.hari, t.id)).trip).toMatchObject({ status: 'requisition_submitted', review_level: 'manager' }); // one step back, to the Manager
       await expectAppError(submitTrip(db, a.omar, t.id), 'conflict'); // no direct trip resubmit
     });
   });
@@ -460,7 +460,8 @@ describe('batch, checker, UTR', () => {
       const g = (await getBatch(db, a.finch, batch.id)).groups; expect(g).toHaveLength(1); expect(g[0].bank).toBe(1080000n);
       const pay = { vendorId: FIX.vendor.roadFleet, paidOn: TODAY_IST };
       await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, utr: 'SYNTHUTR0001', amount: '10800' }, new Date()), 'validation', 'utr'); // UTR used by LR-A
-      await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, utr: 'NEWUTR000001', amount: '5400' }, new Date()), 'validation', 'amount'); // mismatch
+      await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, utr: 'NEWUTR000001', amount: '5400' }, new Date()), 'validation', 'short_treatment'); // less, without saying why
+      await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, utr: 'NEWUTR000001', amount: '10800.01' }, new Date()), 'validation', 'amount'); // more than calculated
       await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, paidOn: '2027-12-01', utr: 'NEWUTR000001', amount: '10800' }, new Date()), 'validation', 'paidOn'); // future
       await expectAppError(recordPayment(db, a.finch, batch.id, { ...pay, paidOn: '2026-12-01', utr: 'NEWUTR000001', amount: '10800' }, new Date()), 'validation', 'paidOn'); // before verification
       await saveBank(db, a.finch, { vendor_id: FIX.vendor.roadFleet, account_holder: 'Placeholder Holder', account_number: '000011119999', ifsc: 'TEST0000001', bank_name: 'Placeholder Bank', account_type: 'current' });

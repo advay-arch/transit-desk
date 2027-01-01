@@ -1,6 +1,7 @@
 import type { Db } from './db';
-import { ABILITIES, ROLES, SELECTABLE_ROLES, ROLE_LABEL, can, loadActor, requireAbility, type Ability, type Actor, type Role } from './access';
+import { ABILITIES, ROLES, SELECTABLE_ROLES, ROLE_LABEL, granted, loadActor, requireAbility, type Ability, type Actor, type Role } from './access';
 import { updateEmployee } from './employees';
+import { releaseReviews } from './trips';
 import { CATALOGUE } from './ability-catalogue';
 import { OPENS } from './access-matrix';
 import { audit } from './audit';
@@ -32,12 +33,14 @@ export async function saveRolePreset(db: Db, actor: Actor, role: Role, picked: s
   // two statements however many switches: one query per switch times out against a remote database
   if (clear.length) await db.query('delete from role_abilities where role=$1 and ability = any($2)', [role, clear]);
   if (put.length) await db.query(`insert into role_abilities (org_id, role, ability, allowed, set_by) select $1,$2,x.k,x.v,$3 from unnest($4::text[], $5::boolean[]) x(k, v) on conflict (org_id, role, ability) do update set allowed=excluded.allowed, set_by=excluded.set_by, set_at=now()`, [actor.orgId, role, actor.employeeId, put.map((x) => x[0]), put.map((x) => x[1])]);
+  if (removed.includes('trip.review')) await releaseReviews(db, actor);
   if (added.length || removed.length) await audit(db, actor, { entityType: 'role_preset', entityId: actor.orgId, action: 'change', reason, detail: { role, added, removed } });
   return { added, removed };
 }
 export async function resetRolePreset(db: Db, actor: Actor, role: Role) {
   requireAbility(actor, 'employee.manage');
   await db.query('delete from role_abilities where role=$1', [role]);
+  await releaseReviews(db, actor);
   await audit(db, actor, { entityType: 'role_preset', entityId: actor.orgId, action: 'reset', detail: { role } });
 }
 
@@ -61,12 +64,14 @@ export async function savePersonAccess(db: Db, actor: Actor, employeeId: string,
   }
   if (clear.length) await db.query('delete from employee_abilities where employee_id=$1 and ability = any($2)', [employeeId, clear]);
   if (put.length) await db.query(`insert into employee_abilities (org_id, employee_id, ability, allowed, reason, set_by) select $1,$2,x.k,x.v,$3,$4 from unnest($5::text[], $6::boolean[]) x(k, v) on conflict (employee_id, ability) do update set allowed=excluded.allowed, reason=excluded.reason, set_by=excluded.set_by, set_at=now()`, [actor.orgId, employeeId, reason ?? null, actor.employeeId, put.map((x) => x[0]), put.map((x) => x[1])]);
+  if (removed.includes('trip.review')) await releaseReviews(db, actor);
   if (added.length || removed.length) await audit(db, actor, { entityType: 'employee_access', entityId: employeeId, action: 'abilities', reason, detail: { added, removed } });
   return { added, removed };
 }
 export async function resetPersonAccess(db: Db, actor: Actor, employeeId: string) {
   requireAbility(actor, 'employee.manage'); await target(db, employeeId);
   await db.query('delete from employee_abilities where employee_id=$1', [employeeId]);
+  await releaseReviews(db, actor);
   await audit(db, actor, { entityType: 'employee_access', entityId: employeeId, action: 'abilities_reset', detail: {} });
 }
 
@@ -78,7 +83,7 @@ export async function accessSnapshot(db: Db, actor: Actor) {
   const people: { id: string; name: string; role: Role; on: Ability[] }[] = [];
   for (const p of (await db.query(`select e.id, e.full_name name, a.role ${active} order by e.full_name`)).rows as { id: string; name: string; role: Role }[]) {
     const who = await loadActor(db, p.id);
-    people.push({ ...p, on: (KEYS as Ability[]).filter((k) => can(who, k)) });
+    people.push({ ...p, on: (KEYS as Ability[]).filter((k) => granted(who, k)) });
   }
   const roles: { role: Role; count: number; on: Ability[]; builtin: Ability[] }[] = [];
   for (const role of SELECTABLE_ROLES) {
@@ -106,7 +111,7 @@ export async function saveAccessChanges(db: Db, actor: Actor, changes: AccessCha
       }
       if (Object.keys(p.set).length) {
         const who = await loadActor(db, p.id);
-        await savePersonAccess(db, actor, p.id, onFor(Object.fromEntries((KEYS as Ability[]).map((k) => [k, can(who, k)])), p.set), reason);
+        await savePersonAccess(db, actor, p.id, onFor(Object.fromEntries((KEYS as Ability[]).map((k) => [k, granted(who, k)])), p.set), reason);
       }
     } catch (e) {
       if (e instanceof AppError) throw invalid({ person: `${row.name}: ${Object.values(e.fields)[0] ?? e.message}` }, `${row.name}: ${Object.values(e.fields)[0] ?? e.message}`);
@@ -121,7 +126,7 @@ export async function reportingTree(db: Db) {
   const people = (await db.query(`select e.id, e.full_name name, a.role from employees e left join lateral (select role, status from employee_access_revisions r where r.employee_id=e.id and r.effective_from <= clock_timestamp() order by r.effective_from desc, r.seq desc limit 1) a on true where a.status='active' order by e.full_name`)).rows as { id: string; name: string; role: Role }[];
   const links = (await db.query('select employee_id, manager_id from reporting_managers')).rows as { employee_id: string; manager_id: string }[];
   const kids = new Map<string, string[]>(); links.forEach((l) => kids.set(l.manager_id, [...(kids.get(l.manager_id) ?? []), l.employee_id]));
-  const hasManager = new Set(links.map((l) => l.employee_id)); const byId = new Map(people.map((p) => [p.id, p]));
+  const byId = new Map(people.map((p) => [p.id, p])); const hasManager = new Set(links.filter((l) => byId.has(l.manager_id)).map((l) => l.employee_id)); // a manager who has left no longer hides their team
   type Node = { id: string; name: string; role: Role; reports: Node[] };
   const build = (id: string, seen: string[]): Node => ({ ...byId.get(id)!, reports: (kids.get(id) ?? []).filter((k) => byId.has(k) && !seen.includes(k)).map((k) => build(k, [...seen, id])) });
   return { roots: people.filter((p) => !hasManager.has(p.id)).map((p) => build(p.id, [])), people };

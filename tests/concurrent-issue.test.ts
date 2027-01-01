@@ -29,7 +29,7 @@ describe('two reviewers, one LR', () => {
     const hard = `CONC-${Date.now()}`;
     tripId = await withOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
-      const t = await saveRequisition(db, a.omar, { hard_lr_ref: hard, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Concurrent site', tonnes: '10', transit_days: '2', extra: EXTRA });
+      const t = await saveRequisition(db, a.omar, { hard_lr_ref: hard, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Concurrent site', tonnes: '10', transit_days: '2', extra: EXTRA });
       await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id);
       return t.id;
     });

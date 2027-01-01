@@ -5,7 +5,7 @@ import { run, toState, type FormState } from '@/lib/server';
 import { acknowledgeOverdueItem } from '@/lib/overdue';
 import { proposeResolution, decideResolution, reverseResolution } from '@/lib/resolutions';
 import { prepareArchive, verifyArchive, approveRemoval, cleanupDryRun, retrieveLr } from '@/lib/archive';
-import { prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, decideOnboardingAdvance, recordOnboardingAdvance } from '@/lib/settlements';
+import { prepareSettlement, approveSettlement, cancelSettlement, recordBasePayment, reportPaymentReturn, decidePaymentReturn, postponeCarry, recordCarryCollected, decideCarryCollected, verifyVendorGst, recordGstPayment, placeHold, releaseHold, closeSettlementMonth, decideOnboardingAdvance, recordOnboardingAdvance } from '@/lib/settlements';
 
 const str = (fd: FormData, k: string) => String(fd.get(k) ?? '');
 const plain = (fd: FormData) => Object.fromEntries([...fd.entries()].filter(([, v]) => typeof v === 'string')) as Record<string, string>;
@@ -13,7 +13,7 @@ const ok = (message: string): FormState => { revalidatePath('/settlements'); ret
 
 export async function prepareAction(_p: FormState, fd: FormData): Promise<FormState> {
   let id: string;
-  try { id = (await run((db, a) => prepareSettlement(db, a, { vendor_id: str(fd, 'vendor_id'), month: str(fd, 'month'), onboarding_recovery: str(fd, 'onboarding_recovery') }))).id; } catch (e) { return toState(e, plain(fd)); }
+  try { id = (await run((db, a) => prepareSettlement(db, a, { vendor_id: str(fd, 'vendor_id'), month: str(fd, 'month'), onboarding_recovery: str(fd, 'onboarding_recovery'), shortages: Object.fromEntries([...fd.keys()].filter((k) => k.startsWith('shortage.')).map((k) => [k.slice(9), str(fd, k)])) }))).id; } catch (e) { return toState(e, plain(fd)); }
   redirect(`/settlements/${id}`);
 }
 export async function settlementStep(id: string, step: string, _p: FormState, fd: FormData): Promise<FormState> {
@@ -31,6 +31,24 @@ export async function settlementStep(id: string, step: string, _p: FormState, fd
     revalidatePath(`/settlements/${id}`); return ok('Saved');
   } catch (e) { return toState(e, plain(fd)); }
 }
+export async function paymentReturnStep(settlementId: string, paymentId: string, step: 'report' | 'approve' | 'reject', _p: FormState, fd: FormData): Promise<FormState> {
+  try {
+    await run((db, a) => step === 'report' ? reportPaymentReturn(db, a, paymentId, str(fd, 'reason')) : decidePaymentReturn(db, a, paymentId, step));
+    revalidatePath(`/settlements/${settlementId}`); revalidatePath('/approvals'); revalidatePath('/bank');
+    return ok(step === 'report' ? 'Reported. A different person confirms it' : step === 'approve' ? 'Return confirmed: pay it again with a new UTR' : 'Kept as paid');
+  } catch (e) { return toState(e, plain(fd)); }
+}
+export async function postponeAction(tripId: string, kind: string, resume: boolean, _p: FormState, fd: FormData): Promise<FormState> {
+  try { await run((db, a) => postponeCarry(db, a, tripId, kind, resume ? null : str(fd, 'until'), str(fd, 'reason'))); return ok(resume ? 'It will be deducted from the next F&F' : 'Deduction postponed'); }
+  catch (e) { return toState(e, plain(fd)); }
+}
+export async function paidBackAction(tripId: string, kind: string, _p: FormState, fd: FormData): Promise<FormState> {
+  try { await run((db, a) => recordCarryCollected(db, a, tripId, kind, { amount: str(fd, 'amount'), received_on: str(fd, 'received_on'), reference: str(fd, 'reference') })); revalidatePath('/settlements'); revalidatePath('/approvals'); return ok('Recorded. A different person confirms it'); }
+  catch (e) { return toState(e, plain(fd)); }
+}
+export async function paidBackDecision(id: string, decision: 'approve' | 'reject', _p: FormState, _fd: FormData): Promise<FormState> {
+  try { await run((db, a) => decideCarryCollected(db, a, id, decision)); revalidatePath('/settlements'); revalidatePath('/approvals'); return ok(decision === 'approve' ? 'Confirmed: it will not be deducted' : 'Turned down: it will be deducted from the next F&F'); } catch (e) { return toState(e); }
+}
 export async function closeMonthAction(_p: FormState, fd: FormData): Promise<FormState> {
   try { const r = await run((db, a) => closeSettlementMonth(db, a, str(fd, 'month'))); return ok(`Month ${r.month} closed; ${r.moved} LR(s) moved to ${r.next}`); } catch (e) { return toState(e, plain(fd)); }
 }
@@ -44,7 +62,7 @@ export async function acknowledgeAction(type: 'invoice' | 'settlement', id: stri
 export async function resolutionAction(step: string, id: string, _p: FormState, fd: FormData): Promise<FormState> {
   try {
     await run(async (db, a) => {
-      if (step === 'propose') return proposeResolution(db, a, id, { kind: str(fd, 'kind'), amount: str(fd, 'amount'), reason: str(fd, 'reason'), evidence_ref: str(fd, 'evidence_ref') });
+      if (step === 'propose') return proposeResolution(db, a, id || str(fd, 'invoice_id'), { kind: str(fd, 'kind'), amount: str(fd, 'amount'), reason: str(fd, 'reason'), evidence_ref: str(fd, 'evidence_ref') });
       if (step === 'approve' || step === 'reject') return decideResolution(db, a, id, step, str(fd, 'reason'));
       if (step === 'reverse') return reverseResolution(db, a, id, str(fd, 'reason'));
       throw new Error('Unknown step');

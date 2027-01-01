@@ -21,7 +21,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ entity: string 
     const csv = await withActor(s, async (db, actor) => {
       const rows: Record<string, any>[] = []; // every matching row: listRecords returns at most 200 at a time
       for (let total = 1; rows.length < total;) {
-        const page = await listRecords(db, actor, entity, { filter: u.searchParams.get('filter') ?? undefined, q: u.searchParams.get('q') ?? undefined, status: st === 'archived' || st === 'all' ? st : 'active', limit: 200, offset: rows.length });
+        const page = await listRecords(db, actor, entity, { filter: u.searchParams.get('filter') ?? undefined, q: u.searchParams.get('q') ?? undefined, clientId: u.searchParams.get('client') || undefined, status: st === 'archived' || st === 'all' ? st : 'active', limit: 200, offset: rows.length });
         if (!page.rows.length) break;
         rows.push(...page.rows); total = page.total;
       }
@@ -30,7 +30,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ entity: string 
       await audit(db, actor, { entityType: def.entity, entityId: actor.employeeId, action: 'export', detail: { rows: rows.length } });
       return [cols.map((c) => safe(c.label)).join(','), ...rows.map((r) => cols.map((c) => safe(String(cell(c, r, names) ?? ''))).join(','))].join('\n');
     });
-    return new NextResponse(csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${entity}_export.csv"`, 'cache-control': 'no-store' } });
+    return new NextResponse('\uFEFF' + csv, // the mark that makes Excel read ₹ and Hindi names correctly
+      { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${entity}_export.csv"`, 'cache-control': 'no-store' } });
   } catch (e) {
     if (e instanceof AppError) return NextResponse.json({ error: e.message }, { status: e.code === 'forbidden' ? 403 : 422 });
     throw e;

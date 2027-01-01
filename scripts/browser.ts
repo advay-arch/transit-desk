@@ -70,6 +70,7 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
     if (k.startsWith('charges.claim.')) await omar.getByRole('checkbox', { name: new RegExp(`${k.slice(14)}.*: billable`, 'i') }).check(); // the claim box appears only once ticked
     await omar.locator(`[name="${k}"]`).fill(val);
   }
+  const busy = omar.locator('[name=vehicle_busy_reason]'); if (await busy.count()) await busy.fill('Synthetic second run'); // the same test truck carries every trip
   await omar.getByRole('button', { name: submit ? 'Save and submit requisition' : 'Save draft', exact: true }).click();
   await omar.waitForURL(/\/trips\/[0-9a-f-]{36}/); await omar.locator('main h2').first().waitFor();
   return omar.url().match(/\/trips\/([0-9a-f-]{36})/)![1];
@@ -379,7 +380,7 @@ journey('Delivery → hard POD → accepted → invoice (maker/approver) → sub
   await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
   assert(/Delivery TAT/.test(await body(ines)) && /Proof of delivery/.test(await body(ines)), 'delivery/POD panel missing after delivery');
   assert(/due/.test(await body(ines)) && /45/.test(await body(ines)), 'POD due date or the 45-day cutoff is not shown');
-  await ines.getByText('Record POD receipt').click();
+ 
   await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` });
   assert(/Submitted for review/.test(await body(ines)), 'POD not submitted for review');
   await act(ines, 'Accept POD'); await zero(id);
@@ -423,7 +424,7 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
   await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
+  await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   const q = `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`;
   await go(ines, q); assert((await body(ines)).includes(lr), 'the accepted LR is not in the preview');
   await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
@@ -467,7 +468,7 @@ journey('Whole chain, one record: advance returned → same-LR re-confirmation �
   await rev.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click(); await rev.waitFor({ state: 'detached' });
   await go(finch, `/trips/${id}`); await act(finch, 'Accept');
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
+  await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
   const blocked = (await body(ines));
   assert(/Billing cannot proceed/.test(blocked) && /not on a payment sheet|not yet paid|approved but/i.test(blocked), `the LR page does not show the advance reason: ${blocked.slice(0, 300)}`);
   await go(ines, `/invoices/new?client=${FIX.client.buildco}`); assert(!(await ines.getByLabel(`Select ${lr}`).count()), 'an LR with an unpaid advance was offered for invoicing');
@@ -583,7 +584,7 @@ journey('Overdue popup: red until resolved, dismiss keeps the indicator, returns
   const { id, lr } = await issued(`B-P4B-${U()}`, { trip_date: day(-3) });
   const ines = await as('ines'), finch = await as('finch'), omar = await as('omar'), hari = await as('hari');
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id);
+  await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id);
   await go(ines, `/invoices/new?client=${FIX.client.buildco}`); await ines.getByLabel(`Select ${lr}`).check();
   await ines.getByRole('button', { name: 'Create invoice for approval', exact: true }).click(); await ines.waitForURL(/\/invoices\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
   const inv = ines.url().match(/\/invoices\/([0-9a-f-]{36})/)![1];
@@ -621,7 +622,7 @@ journey('HDFC batch and Tally: prepare, independent approval, hold stops release
   await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
+  await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD'); await zero(id); await invoiceFor(lr);
   await go(ines, `/settlements?vendor=${FIX.vendor.roadFleet}&month=${day(-3).slice(0, 7)}`); assert((await body(ines)).includes(lr), 'LR missing from the preview');
   await act(ines, 'Prepare settlement'); await ines.waitForURL(/\/settlements\/[0-9a-f-]{36}$/); await ines.locator('main h2').first().waitFor();
   const stUrl = ines.url().replace(BASE, ''); const stNo = (await ines.locator('main h2').first().innerText()).replace(/^Settlement\s+/, '').trim();
@@ -1076,7 +1077,7 @@ journey('Access Control Levels: one grid, people across and permissions down, no
   await asha.waitForFunction(() => !/Manager North/.test(document.querySelector('#reports-to ul')?.textContent ?? ''));
 
   // nobody else sees any of it
-  for (const path of ['/admin/access', '/admin/access-control', '/admin/access/managers']) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/could not be found/i.test(t) && !/People & access|Find a permission/.test(t), `${path} was shown to Finance`); }
+  for (const path of ['/admin/access', '/admin/access-control', '/admin/access/managers']) { await finch.goto(path); await finch.waitForLoadState('domcontentloaded'); const t = await finch.locator('body').innerText(); assert(/This record does not exist/i.test(t) && !/People & access|Find a permission/.test(t), `${path} was shown to Finance`); }
   assert(await finch.getByRole('link', { name: 'Access Control Levels', exact: true }).count() === 0, 'Finance sees the Access Control Levels link');
 
   const narrow = await as('asha', 390); await go(narrow, '/admin/access-control');

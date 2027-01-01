@@ -31,7 +31,7 @@ export function cell(f: Field, row: Record<string, any>, names: Record<string, s
   const v = row[f.key];
   if (v === null || v === undefined || v === '') return f.na ? 'NA' : '—';
   switch (f.type) {
-    case 'ref': return names[v] ?? '(archived/unknown)';
+    case 'ref': return names[v] ?? '(no longer listed)';
     case 'money': return f.key.includes('per_km') || f.key.includes('discount') || f.key.includes('per_tonne') || f.key.includes('bonus') ? formatInr(v) : formatInr(v);
     case 'datetime': return formatIst(v);
     case 'bool': return v ? 'Yes' : 'No';

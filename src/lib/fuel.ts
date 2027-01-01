@@ -58,10 +58,14 @@ export async function findDieselRate(db: Db, p: { date: string; location: string
 }
 
 /** Q5: trip creation is blocked until every active pump location has an approved rate for today's IST date. Setting advance_policy.pump_rate_gate = off disables it. */
-export async function pumpRateGate(db: Db, now: Date) {
-  if ((await effectiveSettings(db)).advance_policy.pump_rate_gate === 'off') return; // database clock: a setting saved a moment ago must already apply
+/** Places with an active pump and no approved price for today; empty when the setting does not ask for one. */
+export async function missingPumpRates(db: Db, now: Date): Promise<{ location: string; state: string }[]> {
+  if ((await effectiveSettings(db)).advance_policy.pump_rate_gate === 'off') return []; // database clock: a setting saved a moment ago must already apply
   const today = istDate(now);
-  const missing = (await db.query(`select distinct p.location, p.state from petrol_pumps p where p.status='active'
+  return (await db.query(`select distinct p.location, p.state from petrol_pumps p where p.status='active'
       and not exists (select 1 from diesel_rates d where d.rate_date=$1 and lower(d.location)=lower(p.location) and lower(d.state)=lower(p.state) and d.review_status='approved') order by 1, 2`, [today])).rows;
+}
+export async function pumpRateGate(db: Db, now: Date) {
+  const missing = await missingPumpRates(db, now);
   if (missing.length) throw conflict(`Trips cannot be created until today's pump rates are approved. Waiting for: ${missing.map((m) => `${m.location}, ${m.state}`).join('; ')}.`);
 }

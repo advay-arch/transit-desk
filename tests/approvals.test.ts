@@ -23,7 +23,7 @@ import { D_, V, TODAY, EXTRA, actors, settings, issue, type A } from './settleme
 
 const E = FIX.emp;
 const queue = async (db: Db, who: Actor, key: string) => (await approvalQueues(db, who)).find((q) => q.key === key)?.items ?? [];
-const trip = (tag: string) => ({ hard_lr_ref: `AP-${tag}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
+const trip = (tag: string) => ({ hard_lr_ref: `AP-${tag}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
 
 describe('approvals', () => {
   it('every queue runs for every role, including a client-limited and a region-limited person', async () => {

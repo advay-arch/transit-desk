@@ -7,7 +7,7 @@ import { conflict, invalid, notFound } from './errors';
 import { audit } from './audit';
 import { sha256 } from './crypto';
 import { saveAttachment } from './files';
-import { commitImport, previewImport, readTable, summarise, findUnique, DANGEROUS, type BatchResult, canonicalHeaders, titledColumns, styleSheet } from './imports';
+import { commitImport, previewImport, priorPreview, readTable, summarise, findUnique, DANGEROUS, type BatchResult, canonicalHeaders, titledColumns, styleSheet } from './imports';
 import { postLedger } from './ledger';
 import { rupeesToPaise } from './money';
 import { isValidDate, istDate } from './time';
@@ -16,7 +16,7 @@ import { cleanTripInput, saveRequisition, type TripInput } from './trips';
 import { holdMessage, holdsFor, podRevenueHold } from './podhold';
 import { effectiveBillingVendorId } from './eligibility';
 
-const EXTRA_COLS = ['consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'container_number', 'seal_number', 'gate_in', 'gate_out'];
+const EXTRA_COLS = ['consignor_address', 'consignor_gstin', 'consignee_address', 'consignee_gstin', 'shipment_ref', 'goods_invoice_number', 'goods_invoice_date', 'eway_bill', 'eway_valid_date', 'container_number', 'seal_number', 'gate_in', 'gate_out'];
 interface Col { h: string; req?: boolean; note: string }
 export const HISTORY = {
   historic_trips: {
@@ -42,7 +42,7 @@ export const HISTORY = {
       ...CHARGES.map((c) => ({ h: `charge_${c.key}`, note: `${c.label} charge, rupees (a cost)` })),
       ...CHARGES.map((c) => ({ h: `claim_${c.key}`, note: `${c.label} billable to the client, rupees; leave empty if not billable` })),
     ] as Col[],
-    example: ['LR-12345', '2026-12-24', 'Sample Client', 'DL01AB1234', 'Delhi - Jaipur', 'Sample Consignee', '25.5', 'cement', '2', '', 'Cement bags', '500', '25500', '25400',
+    example: ['LR-12345', '2026-12-24', 'Sample Client', 'DL01AB1234', 'Delhi', 'Jaipur', 'Sample Consignee', '25.5', 'cement', '2', '', 'Cement bags', '500', '25500', '25400',
       ...EXTRA_COLS.map(() => ''), ...CHARGES.map(() => ''), ...CHARGES.map(() => '')],
   },
   opening_balances: {
@@ -97,7 +97,7 @@ export async function previewAny(db: Db, actor: Actor, p: { master: string; file
   const kind = p.master; const def = HISTORY[kind];
   requireAbility(actor, kindAbility(kind));
   const hash = sha256(p.bytes);
-  const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [kind, hash])).rows[0];
+  const prior = await priorPreview(db, kind, hash);
   if (prior) return summarise(db, prior, true);
   const t = await readTable(p.bytes);
   t.headers = canonicalHeaders(t.headers, titled(kind));

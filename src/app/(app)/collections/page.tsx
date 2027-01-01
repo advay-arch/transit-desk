@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
-import { can, isAdmin } from '@/lib/access';
+import { can, clientInScope, isAdmin } from '@/lib/access';
 import { bankMatchingFeed, listReceipts } from '@/lib/collections';
 import { receivables, financeWork } from '@/lib/reports';
 import { effectiveSettings } from '@/lib/workflow';
@@ -20,7 +20,7 @@ export default async function Collections({ searchParams }: { searchParams: Prom
   const d = await runOrDenied(async (db, a) => {
     const rec = await receivables(db, a, asOf);
     return { rec, receipts: await listReceipts(db, a, { asOf: today, history: sp.history === '1' }), /* also the page's gate: refuses anyone with no receipt permission */ feed: can(a, 'receipt.record') ? await bankMatchingFeed(db, a) : [], work: await financeWork(db, a, asOf), me: isAdmin(a) ? '' : a.employeeId, canRecord: can(a, 'receipt.record'), canExport: can(a, 'report.export'), canRev: can(a, 'receipt.reverse.request'), canApprove: can(a, 'receipt.reverse.approve'),
-      clients: (await db.query(`select id, name from clients where status='active' order by name`)).rows, mixedOk: (await effectiveSettings(db)).p3_policy.mixed_invoice_receipts === 'yes' };
+      clients: (await db.query(`select id, name from clients where status='active' order by name`)).rows.filter((c) => clientInScope(a, c.id)), mixedOk: (await effectiveSettings(db)).p3_policy.mixed_invoice_receipts === 'yes' };
   });
   if (!d) return <Denied />;
   const client = sp.client ?? '';

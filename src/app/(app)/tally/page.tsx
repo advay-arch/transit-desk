@@ -5,7 +5,7 @@ import { Denied } from '@/components/Denied';
 import { can } from '@/lib/access';
 import { previewTally, listTallyExports, tallyStatusLabel, type TallyBlocker } from '@/lib/tally';
 import { formatInr } from '@/lib/money';
-import { istDate, isValidDate } from '@/lib/time';
+import { formatIst, istDate, isValidDate } from '@/lib/time';
 import { PageHead, Panel, Pill, Stats } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
 import { tallyGenerateAction } from '@/app/actions-p4c';
@@ -42,7 +42,7 @@ export default async function Tally({ searchParams }: { searchParams: Promise<Re
       {exportsPg.rows.map((e: any) => { const s = tallyStatusLabel(e); return <tr key={e.id}><td data-label="Export"><Link href={`/tally/${e.id}`}>{e.export_no}</Link></td><td data-label="Period">{e.period_from} to {e.period_to}</td><td data-label="Status"><Pill tone={s.tone}>{s.label}</Pill></td><td data-label="Vouchers">{e.voucher_count}</td><td data-label="Total" className="num">{formatInr(e.total_paise)}</td></tr>; })}
       {!live.length && <tr><td colSpan={5} className="muted">No export yet.</td></tr>}</tbody></table><Pager of={exportsPg} path="/tally" sp={sp} param="pl" /></Panel>}
     {tab === 'cancelled' && <Panel title="Cancellation history" sub="A cancelled export frees its vouchers to be exported again."><table className="stacked cardrows"><thead><tr><th>Export</th><th>Period</th><th>Cancelled</th><th>By</th><th>Reason</th></tr></thead><tbody>
-      {gonePg.rows.map((e: any) => <tr key={e.id}><td data-label="Export"><Link href={`/tally/${e.id}`}>{e.export_no}</Link></td><td data-label="Period">{e.period_from} to {e.period_to}</td><td data-label="Cancelled">{e.cancelled_at ? String(e.cancelled_at).slice(0, 10) : '—'}</td><td data-label="By">{e.cancelled_by_name ?? '—'}</td><td data-label="Reason">{e.cancel_reason ?? '—'}</td></tr>)}
+      {gonePg.rows.map((e: any) => <tr key={e.id}><td data-label="Export"><Link href={`/tally/${e.id}`}>{e.export_no}</Link></td><td data-label="Period">{e.period_from} to {e.period_to}</td><td data-label="Cancelled">{e.cancelled_at ? formatIst(e.cancelled_at).slice(0, 10) : '—'}</td><td data-label="By">{e.cancelled_by_name ?? '—'}</td><td data-label="Reason">{e.cancel_reason ?? '—'}</td></tr>)}
       {!gone.length && <tr><td colSpan={5} className="muted">No export has been cancelled.</td></tr>}</tbody></table><Pager of={gonePg} path="/tally" sp={sp} param="pc" /></Panel>}
   </>);
 }

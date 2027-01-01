@@ -34,7 +34,7 @@ let seq = 0;
 const EXTRA = { consignee_address: '9 Synthetic Site Rd', goods_invoice_number: 'INV-1', goods_invoice_date: '2027-01-20', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' };
 /** A fresh issued BuildCo LR through the real approval path. */
 async function freshIssued(db: Db, a: A, tripDate = '2027-01-20') {
-  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `P3-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
+  const t = await saveRequisition(db, a.omar, { hard_lr_ref: `P3-${Date.now()}-${++seq}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: tripDate, consignee: 'BuildCo Site', tonnes: '10', transit_days: '2', extra: EXTRA });
   await submitRequisition(db, a.omar, t.id); await reviewRequisition(db, a.north, t.id, 'approve'); await submitTrip(db, a.omar, t.id); return reviewTrip(db, a.hari, t.id, 'approve');
 }
 
@@ -110,7 +110,7 @@ describe('delivery and POD', () => {
       await expectAppError(recordDelivery(db, a.ines, t3.id, { delivered_at: '2027-01-01T10:00' }, D_('2027-02-01')), 'validation', 'delivered_at');
       await expectAppError(recordDelivery(db, a.ines, t3.id, { delivered_at: '2099-01-01T10:00' }, D_('2027-02-01')), 'validation', 'delivered_at');
       await expectAppError(recordDelivery(db, a.ines, t3.id, { delivered_at: '2027-01-21T10:00', outcome: 'partial' }, D_('2027-02-01')), 'validation', 'exception_note');
-      await recordDelivery(db, a.ines, t3.id, { delivered_at: '2027-01-21T10:00', outcome: 'partial', exception_note: '2 bags short' }, D_('2027-02-01'));
+      await recordDelivery(db, a.ines, t3.id, { delivered_at: '2027-01-21T10:00', outcome: 'partial', delivered_tonnes: '8', exception_note: '2 bags short' }, D_('2027-02-01'));
       await expectAppError(recordDelivery(db, a.ines, t3.id, { delivered_at: '2027-01-22T10:00' }, D_('2027-02-01')), 'conflict');
       await expectAppError(clearException(db, a.casey, t3.id, 'fine'), 'forbidden'); // ability
       await clearException(db, a.asha, t3.id, 'Shortage agreed with consignee');
@@ -204,7 +204,7 @@ describe('invoice, submission, notes and receipts (worked example)', () => {
       const bad = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-09', trip_ids: [FIX.trip.lrA] }, D_('2027-02-09'));
       expect(await eligibleLrs(db, a.ines).then((r) => r.map((x) => x.id))).not.toContain(FIX.trip.lrA);
       await expectAppError(createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-09', trip_ids: [FIX.trip.lrA] }, D_('2027-02-09')), 'conflict'); // one active invoice per LR
-      await expectAppError(rejectInvoice(db, a.ines, bad.id, 'mine'), 'forbidden');
+      await expectAppError(approveInvoice(db, a.ines, bad.id), 'forbidden');
       await rejectInvoice(db, a.casey, bad.id, 'Wrong selection');
       expect(await eligibleLrs(db, a.ines).then((r) => r.map((x) => x.id))).toEqual(expect.arrayContaining([FIX.trip.lrA, FIX.trip.lrB, FIX.trip.clientB]));
       expect((await db.query('select count(*)::int n from invoice_lrs where invoice_id=$1 and not active', [bad.id])).rows[0].n).toBe(1); // history kept

@@ -13,7 +13,7 @@ const BASE = process.env.SMOKE_BASE ?? 'http://localhost:3102';
 const OUT = process.env.OUT ?? 'docs/evidence/revamp/before';
 const WHO: Record<string, string> = { administrator: 'asha', operations_executive: 'omar', operations_manager: 'north', operations_head: 'hari', finance_head: 'finch', invoicing: 'ines' };
 const SHOTS = new Set((process.env.SHOT_ROLES ?? 'administrator,operations_executive,finance_head').split(','));
-const REFUSED = /Not permitted|could not be found|Your role or client scope does not allow|not available to your role|You cannot|not allowed/i;
+const REFUSED = /Not permitted|could not be found|This record does not exist|Your role or client scope does not allow|not available to your role|You cannot|not allowed/i;
 
 const owner = new pg.Client({ connectionString: process.env.DATABASE_OWNER_URL }); await owner.connect();
 const one = async (sql: string) => (await owner.query(sql)).rows[0]?.id as string | undefined;

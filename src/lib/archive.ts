@@ -59,12 +59,17 @@ const dirOf = (a: { package_dir: string; backup_dir: string | null }, which: 'ar
 /** Packages the FY's transactions, ledger entries, PODs and supporting proofs into a company-local folder with a manifest. */
 export async function prepareArchive(db: Db, actor: Actor, fy: string, now = new Date()) {
   requireAbility(actor, 'archive.prepare');
-  if (!FY.test(fy)) throw invalid({ fy: 'Use a financial year such as 2026-27' });
+  if (!FY.test(fy) || Number(fy.slice(5)) !== (Number(fy.slice(0, 4)) + 1) % 100) throw invalid({ fy: 'Use a financial year such as 2026-27' });
   const { from, to } = fyRange(fy);
   if (istDate(now) < `${to.slice(0, 4)}-03-01`) throw conflict(`Archiving ${fy} opens on 1 March ${to.slice(0, 4)}, before the 1 April rollover`);
   const ex = (await db.query('select * from archive_runs where fy=$1 for update', [fy])).rows[0];
   if (ex && !['prepared', 'incomplete'].includes(ex.status)) throw conflict(`This archive is already ${ex.status.replace('_', ' ')} and cannot be repackaged`);
-  const dir = join(archiveRoot(), actor.orgId, fy); await mkdir(join(dir, 'proofs'), { recursive: true });
+  const dir = join(archiveRoot(), actor.orgId, fy); 
+  // the hosted site has no lasting disk: a package written there would be lost, so it is refused and not half-made
+  const NO_DISK = 'The year archive is written to a folder on the company computer, and this hosted site has none. Run TripPe on that computer to package the year';
+  if (process.env.VERCEL) throw conflict(NO_DISK);
+  try { await mkdir(join(dir, 'proofs'), { recursive: true }); }
+  catch (e) { if (['EROFS', 'EACCES', 'EPERM', 'ENOENT'].includes((e as { code?: string }).code ?? '')) throw conflict(NO_DISK); throw e; }
   const rows = async (sql: string, p: unknown[] = []) => (await db.query(sql, p)).rows.map((r) => r.j as Record<string, unknown>);
   const trips = await rows(`select to_jsonb(t) j from trips t where trip_date between $1 and $2 order by lr_no nulls last, id`, [from, to]); const tid = trips.map((t) => t.id as string);
   const inv = await rows(`select to_jsonb(i) j from invoices i where invoice_date between $1 and $2 order by id`, [from, to]); const iid = inv.map((i) => i.id as string);
@@ -95,7 +100,7 @@ export async function prepareArchive(db: Db, actor: Actor, fy: string, now = new
   // balances that stay online with their original FY
   const carried: { item_type: 'invoice' | 'settlement'; item_id: string; original_fy: string; outstanding_paise: string }[] = [];
   for (const i of inv) { if (i.status === 'rejected') continue; const o = i.status === 'approved' ? (await invoiceBalance(db, i.id as string)).outstanding : BigInt(i.gross_paise as number); if (o > 0n) carried.push({ item_type: 'invoice', item_id: i.id as string, original_fy: fy, outstanding_paise: o.toString() }); }
-  for (const s of stl) { if (s.status === 'cancelled') continue; const paid = BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text v from settlement_payments where settlement_id=$1`, [s.id])).rows[0].v); const o = BigInt(s.base_payable_paise as number) + BigInt(s.gst_paise as number) - paid; if (o > 0n) carried.push({ item_type: 'settlement', item_id: s.id as string, original_fy: fy, outstanding_paise: o.toString() }); }
+  for (const s of stl) { if (s.status === 'cancelled') continue; const paid = BigInt((await db.query(`select coalesce(sum(amount_paise),0)::text v from settlement_payments where settlement_id=$1 and status='recorded'`, [s.id])).rows[0].v); const o = BigInt(s.base_payable_paise as number) + BigInt(s.gst_paise as number) - paid; if (o > 0n) carried.push({ item_type: 'settlement', item_id: s.id as string, original_fy: fy, outstanding_paise: o.toString() }); }
   const counts = { ...Object.fromEntries(Object.entries(tx).map(([k, v]) => [k, v.length])), ledger_entries: ledger.length, pod_records: pods.length, proofs: proofs.length };
   const manifest = { fy, org_id: actor.orgId, generated_at: now.toISOString(), counts, files, carried_forward: carried, problems, complete: problems.length === 0 };
   const mtext = JSON.stringify(manifest, null, 1); await writeFile(join(dir, 'manifest.json'), mtext);
@@ -157,7 +162,7 @@ export async function cleanupDryRun(db: Db, actor: Actor, id: string, o: { dryRu
   const invs = (await db.query('select id, status, invoice_no from invoices where invoice_date between $1 and $2', [from, to])).rows;
   const rmInv = new Set<string>(); const keepInv: Record<string, any>[] = [];
   for (const i of invs) { const resolved = i.status === 'rejected' || (i.status === 'approved' && (await invoiceBalance(db, i.id)).outstanding <= 0n); if (resolved) rmInv.add(i.id); else keepInv.push(i); }
-  const stls = (await db.query(`select s.id, s.status, s.settlement_no, s.base_payable_paise, s.gst_paise, (select coalesce(sum(amount_paise),0) from settlement_payments p where p.settlement_id=s.id)::bigint paid from vendor_settlements s where month between $1 and $2`, [from.slice(0, 7), to.slice(0, 7)])).rows;
+  const stls = (await db.query(`select s.id, s.status, s.settlement_no, s.base_payable_paise, s.gst_paise, (select coalesce(sum(amount_paise),0) from settlement_payments p where p.settlement_id=s.id and p.status='recorded')::bigint paid from vendor_settlements s where month between $1 and $2`, [from.slice(0, 7), to.slice(0, 7)])).rows;
   const rmStl = new Set<string>(); const keepStl: Record<string, any>[] = [];
   for (const s of stls) { if (s.status === 'cancelled' || (s.status === 'approved' && BigInt(s.paid) >= BigInt(s.base_payable_paise) + BigInt(s.gst_paise))) rmStl.add(s.id); else keepStl.push(s); }
   const trips = (await db.query('select id from trips where trip_date between $1 and $2', [from, to])).rows.map((r) => r.id as string);

@@ -20,7 +20,7 @@ export const SYNTHETIC_MAP: Record<string, Map1> = {
   vendor_payment: { voucher: 'Payment', counter: 'SYN HDFC Bank' }, vendor_advance_applied: { voucher: 'Journal', counter: 'SYN Vendor Advances' },
   vendor_tds: { voucher: 'Journal', counter: 'SYN TDS Payable' }, vendor_charge: { voucher: 'Journal', counter: 'SYN Other Vendor Charges' },
   vendor_recovery: { voucher: 'Journal', counter: 'SYN Vendor Recoveries' }, extra_payment: { voucher: 'Journal', counter: 'SYN Extra Vendor Payments' },
-  vendor_onboarding_recovery: { voucher: 'Journal', counter: 'SYN Onboarding Recovery' },
+  vendor_refund: { voucher: 'Receipt', counter: 'SYN HDFC Bank' }, vendor_onboarding_recovery: { voucher: 'Journal', counter: 'SYN Onboarding Recovery' },
 };
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const csv = (v: string | number) => { const s = String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };

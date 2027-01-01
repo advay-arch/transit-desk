@@ -64,11 +64,11 @@ export const CHARGES = [
 export const MANDATORY = [
   ['driver', 'Driver'], ['consignor_address', 'Consignor address'], ['consignor_gstin', 'Consignor GSTIN'],
   ['consignee_address', 'Consignee address'], ['consignee_gstin', 'Consignee GSTIN'], ['shipment_ref', 'Shipment reference'], 
-  ['goods_invoice_number', 'Goods invoice number'], ['goods_invoice_date', 'Goods invoice date'], ['eway_bill', 'E-way bill number'],
+  ['goods_invoice_number', 'Goods invoice number'], ['goods_invoice_date', 'Goods invoice date'], ['eway_bill', 'E-way bill number'], ['eway_valid_date', 'E-way bill valid until'],
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
 /** Always optional on a requisition: no client can be set to require these. */
-export const NEVER_REQUIRED = ['shipment_ref'];
+export const NEVER_REQUIRED = ['shipment_ref', 'eway_valid_date'];
 /** Fields that no longer exist; old client records and files may still name them, so they are passed over. */
 const RETIRED_TRIP_FIELDS = ['portal_lr_ref'];
 /** Printed on the LR and compulsory on every requisition, whatever the client's switches say. */
@@ -101,6 +101,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'site_code', label: 'Site code', type: 'text', maxLen: 30, help: 'Printed on the General Mills invoice.' },
       { key: 'bill_prefix', label: 'Own bill-number prefix', type: 'text', pattern: /^[A-Za-z0-9 /-]+$/, patternMsg: 'Letters, digits, spaces, - or / only', help: 'JSW gives numbers like JSW/0001/26-27. Empty uses the company series.' },
       { key: 'bill_start', label: 'Next bill number in that series', type: 'int', help: 'Used for the first bill of the series in a year. For example 264.' },
+      { key: 'hold_limit_paise', label: 'New-trip hold limit (₹, blank = 25,00,000)', type: 'money' },
       { key: 'revenue_mode', section: 'Pricing and charges', label: 'Client revenue method', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'adhoc_rate', label: 'Adhoc rate' }], list: true,
         help: 'Contract rate: the price comes from this client\u2019s rate rows. Adhoc rate: the executive types the client price on each requisition.' },
       { key: 'vendor_cost_mode', label: 'Vendor cost method (retired)', type: 'enum', options: [{ value: 'contract_rate', label: 'Contract rate' }, { value: 'percent_of_revenue', label: 'Percent of revenue' }, { value: 'manual', label: 'Manual' }], hidden: true, import: false },
@@ -159,6 +160,7 @@ export const MASTERS: Record<string, MasterDef> = {
       { key: 'state', label: 'Vendor state', type: 'enum', options: STATES.map((s) => ({ value: s, label: s })) },
       { key: 'address', label: 'Address', type: 'longtext' },
       { key: 'supply_type', label: 'Vehicles this vendor supplies', type: 'enum', options: [{ value: 'fixed', label: 'Fixed vehicles only' }, { value: 'adhoc', label: 'Ad hoc vehicles only' }, { value: 'both', label: 'Both' }], list: true, help: 'A fixed vehicle is on a contract rate with this vendor; an ad hoc vehicle is hired trip by trip with the cost typed on the requisition.' },
+      { key: 'hold_limit_paise', label: 'New-trip hold limit (₹, blank = 1,00,000)', type: 'money' },
       { ...phone('mobile', 'Mobile number'), section: 'Contacts' },
       { key: 'email', label: 'Email address', type: 'text', pattern: EMAIL_RE, patternMsg: 'Enter a valid email address' },
       { key: 'contact_person', label: 'Contact person name', type: 'text', maxLen: 120 },
@@ -209,7 +211,7 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [
       { key: 'number', section: 'Vehicle', label: 'Vehicle number', type: 'text', attach: { kind: 'vehicle_rc', label: 'RC copy' }, required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
       { key: 'primary_vendor_id', label: 'Primary vendor', type: 'ref', refEntity: 'vendor', required: true, list: true },
-      { key: 'vehicle_type', label: 'Truck type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Masters, Truck types.' },
+      { key: 'vehicle_type', label: 'Truck type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Records, Truck types.' },
       { key: 'rated_tonnes', label: 'Rated capacity (tonnes)', type: 'decimal' },
       { key: 'insurance_valid_to', attach: { kind: 'vehicle_insurance', label: 'Insurance copy' }, section: 'Documents', label: 'Insurance valid up to', type: 'date', required: true, list: true },
       { key: 'permit_valid_to', attach: { kind: 'vehicle_permit', label: 'Permit copy' }, label: 'Permit valid up to', type: 'date', required: true },
@@ -240,9 +242,9 @@ export const MASTERS: Record<string, MasterDef> = {
     entity: 'rate_line', table: 'rate_lines', label: 'Rate line', plural: 'Rate Master', writeAbility: 'rate.write', nameField: 'line_ref', clientScoped: 'client_id', importable: true,
     fields: [
       { key: 'line_ref', section: 'What the rate covers', label: 'Rate line reference', type: 'text', maxLen: 80, list: true, readOnlyOnEdit: true, help: 'Leave empty to number it automatically.' },
-      { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120 },
+      { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120, attach: { kind: 'contract', label: 'Signed contract' } },
       { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
-      { key: 'business_type', label: 'Business type', type: 'lookup', lookupEntity: 'business_type', na: true, list: true, help: 'NA means the rate is the same for every business type. Add types under Masters, Business types.' },
+      { key: 'business_type', label: 'Business type', type: 'lookup', lookupEntity: 'business_type', na: true, list: true, help: 'NA means the rate is the same for every business type. Add types under Records, Business types.' },
       { key: 'business_sub_type', label: 'Business sub type', type: 'lookup', lookupEntity: 'business_sub_type', na: true, list: true },
       { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', na: true, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any origin.' },
@@ -293,10 +295,14 @@ export const MASTERS: Record<string, MasterDef> = {
       }
       if ((!o.editing || v.activation_at === null) && !v.activation_at && v.applicable_from) v.activation_at = istLocalToUtc(`${v.applicable_from}T00:00`);
       if (v.applicable_from && v.applicable_to && v.applicable_to < v.applicable_from) e.applicable_to = 'Must be on or after Applicable from';
+      if (!o.editing && v.business_model !== 'monthly_rental' && RATE_PRICES.every((k) => v[k] == null)) e.customer_rate_per_tonne_paise = 'Enter a price: revenue per tonne or per trip, or what the vendor is paid';
       return e;
     },
   },
 };
+
+/** A rate line must carry at least one of these (a monthly rental is priced on the trip). */
+const RATE_PRICES = ['customer_rate_per_tonne_paise', 'revenue_paise', 'customer_rate_paise', 'customer_rent_paise', 'vendor_payable_paise', 'vendor_rate_per_tonne_paise', 'vendor_rate_per_trip_paise', 'vendor_rent_paise'];
 
 /** A non-cement rate records only what it covers and its revenue; these sections are not asked for. */
 export const NONCEMENT_SKIPS = ['Contract terms', 'Dates', 'Vendor cost and other rates'];
@@ -314,6 +320,12 @@ export const deleteAbility = (def: MasterDef): Ability | undefined => sibling(de
 export const ENTITY_ALIASES: Record<string, string> = Object.fromEntries(Object.values(MASTERS).map((m) => [m.table, m.entity]));
 export const masterDef = (e: string): MasterDef => { const d = MASTERS[e]; if (!d) throw new Error(`unknown master ${e}`); return d; };
 
+/** People type codes and numbers with spaces, dashes or small letters; the stored form has none. */
+export const tidy = (key: string, s: string): string =>
+  /(^|_)(gstin|ifsc|pan)$/.test(key) ? s.toUpperCase().replace(/\s+/g, '')
+    : key === 'number' ? s.toUpperCase().replace(/[\s-]+/g, '')
+      : /(^|_)(phone|mobile|whatsapp_number)$/.test(key) ? s.replace(/[\s-]+/g, '')
+        : key === 'account_number' ? s.replace(/\s+/g, '') : s;
 const num = /^\d+(\.\d+)?$/;
 const MAX_PCT_DECIMALS = 2;
 
@@ -353,11 +365,11 @@ export function parseInput(def: MasterDef, raw: Record<string, any>, opts: { edi
     }
     switch (f.type) {
       case 'text': case 'longtext': case 'lookup': {
-        const s = String(v);
+        const s = tidy(f.key, String(v));
         if (typeof raw[f.key] === 'number') { errors[f.key] = 'Enter as text (a numeric value may have lost leading zeros)'; break; }
         if (f.maxLen && s.length > f.maxLen) errors[f.key] = `At most ${f.maxLen} characters`;
-        else if (f.pattern && !f.pattern.test(f.key.endsWith('gstin') || f.key === 'ifsc' || f.key === 'number' ? s.toUpperCase() : s)) errors[f.key] = f.patternMsg ?? 'Invalid format';
-        else values[f.key] = (f.key.endsWith('gstin') || f.key === 'ifsc' || f.key === 'number') ? s.toUpperCase().replace(/\s+/g, '') : s;
+        else if (f.pattern && !f.pattern.test(s)) errors[f.key] = f.patternMsg ?? 'Invalid format';
+        else values[f.key] = s;
         break;
       }
       case 'int': {

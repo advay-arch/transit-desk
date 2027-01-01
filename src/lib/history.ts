@@ -4,6 +4,7 @@ import type { Db } from './db';
 import { type Actor, can, requireAbility, isLimited } from './access';
 import { forbidden } from './errors';
 import { tripScope } from './scope';
+import { LIVE_FORFEITURE } from './delivery';
 import { TRIP_UNRESOLVED, windowSql, activeFrom, onlineFrom, type HistoryWindow } from './retention';
 
 export async function listPods(db: Db, actor: Actor, window?: HistoryWindow) {
@@ -11,7 +12,7 @@ export async function listPods(db: Db, actor: Actor, window?: HistoryWindow) {
   const p: unknown[] = []; const w = tripScope(actor, p);
   if (window) w.push(windowSql(`(p.service_month || '-01')`, `(p.status <> 'accepted' or ${TRIP_UNRESOLVED('t')})`, window, p));
   return (await db.query(`select p.id, p.trip_id, t.lr_no, t.hard_lr_ref, c.name client_name, p.status, p.service_month, p.eligible_month, p.accepted_date::text accepted_date, p.late, p.due_date::text due_date,
-      exists(select 1 from vendor_forfeitures f where f.trip_id=t.id) forfeited, (select count(*)::int from attachments a where a.owner_type='trip' and a.owner_id=t.id and a.kind='pod') proofs
+      exists(select 1 from vendor_forfeitures f where f.trip_id=t.id and ${LIVE_FORFEITURE}) forfeited, (select count(*)::int from attachments a where a.owner_type='trip' and a.owner_id=t.id and a.kind='pod') proofs
     from pod_records p join trips t on t.id=p.trip_id join routes r on r.id=t.route_id join clients c on c.id=t.client_id ${w.length ? 'where ' + w.join(' and ') : ''} order by p.service_month desc, t.lr_no`, p)).rows;
 }
 

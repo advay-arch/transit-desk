@@ -32,6 +32,14 @@ describe('templates', () => {
 
 describe('dry run, problem rows, commit and replay', () => {
   const good = clientRow({ name: 'Import Co', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', revenue_mode: 'contract_rate', default_advance_pct: '70', legacy_id: 'LEG-1' });
+  it('a file with problem rows is checked afresh when it is uploaded again', async () => {
+    await as(FIX.emp.asha, async (db, a) => {
+      const up = () => previewImport(db, a, { master: 'client', filename: 'c.csv', bytes: csv([clientHeader, good]) });
+      const first = await up(); await db.query(`update import_batches set valid_rows=0, error_rows=1 where id=$1`, [first.batchId]); // as if the row had failed
+      const again = await up(); expect(again).toMatchObject({ replayed: false, valid: 1, errors: 0, status: 'previewed' }); expect(again.batchId).not.toBe(first.batchId);
+      expect((await db.query('select status from import_batches where id=$1', [first.batchId])).rows[0].status).toBe('rejected');
+    });
+  });
   it('previews without writing, commits once, and a replay of the same file creates nothing', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const file = csv([clientHeader, good]);
@@ -79,7 +87,7 @@ describe('dry run, problem rows, commit and replay', () => {
     await expectAppError(as(FIX.emp.hari, (db, a) => previewImport(db, a, { master: 'client', filename: 'c.csv', bytes: csv([clientHeader, good]) })), 'forbidden');
     await as(FIX.emp.rohan, async (db, a) => {
       const h = columnsFor(MASTERS.rate_line).map((c) => c.header); const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
-      const p = await previewImport(db, a, { master: 'rate_line', filename: 'r.csv', bytes: csv([h, row({ line_ref: 'SC-1', client_name: 'BuildCo', business_model: 'fixed_term', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }),
+      const p = await previewImport(db, a, { master: 'rate_line', filename: 'r.csv', bytes: csv([h, row({ line_ref: 'SC-1', client_name: 'BuildCo', business_model: 'fixed_term', revenue_rupees: '100', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }),
         row({ line_ref: 'SC-2', client_name: 'Client B', business_model: 'flexible_per_tonne', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', customer_rate_per_tonne_rupees: '800' })]) });
       expect(p.rows[0].errors.join()).toMatch(/outside your assigned scope/);
       expect(p.rows[1].ok).toBe(true);

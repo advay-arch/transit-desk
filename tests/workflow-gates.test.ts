@@ -1,10 +1,13 @@
 // Linked-flow gates: invoicing needs a cleared advance and the right POD; vendor F&F needs an issued, ledger-posted client invoice; new trips pause above Rs 1,00,000 of unproven revenue.
 import { describe, expect, it } from 'vitest';
-import { saveRequisition, submitRequisition, reviewTrip, confirmZeroAdvance, getTrip, listTrips } from '../src/lib/trips';
+import { saveRequisition, submitRequisition, reviewTrip, confirmZeroAdvance, getTrip, listTrips, reviewRequisition, escalateReview, approveCapException } from '../src/lib/trips';
 import { saveAdvance, submitAdvance, financeDecide, createBatch, verifyBatch, recordPayment } from '../src/lib/advances';
 import { createInvoice, approveInvoice, rejectInvoice, eligibleLrs, lrBlockers } from '../src/lib/invoices';
 import { previewSettlement, prepareSettlement, approveSettlement } from '../src/lib/settlements';
+import { approvalQueues } from '../src/lib/approvals';
 import { queueRows } from '../src/lib/reports';
+import { updateRecord } from '../src/lib/masters/service';
+import { paiseToRupees } from '../src/lib/money';
 import { podRevenueHold, holdMessage, holdsFor, VENDOR_HOLD_LIMIT_PAISE, CLIENT_HOLD_LIMIT_PAISE } from '../src/lib/podhold';
 import { commitAny, previewAny, HISTORY } from '../src/lib/history-import';
 import { loadActor } from '../src/lib/access';
@@ -100,7 +103,7 @@ describe('vendor F&F needs an issued, ledger-posted client invoice', () => {
 });
 
 describe('the POD revenue hold: Rs 1,00,000 per vendor, Rs 25,00,000 per client', () => {
-  const REQ = (n: string) => ({ hard_lr_ref: `HOLD-${n}-${Date.now()}`, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: `Hold ${n}`, tonnes: '10', transit_days: '2', extra: EXTRA });
+  const REQ = (n: string) => ({ hard_lr_ref: `HOLD-${n}-${Date.now()}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: `Hold ${n}`, tonnes: '10', transit_days: '2', extra: EXTRA });
   /** An issued LR awaiting its POD with exactly `paise` of recorded ex-GST revenue: a copy of a real issued LR with the revenue replaced. */
   async function lrWith(db: Db, paise: bigint, n: string, vendorId?: string) {
     await db.query(`insert into trips select (jsonb_populate_record(null::trips, to_jsonb(t) || jsonb_build_object('id', gen_random_uuid(), 'hard_lr_ref', $2::text, 'lr_no', $3::text, 'trip_no', $4::text, 'quote', jsonb_set(t.quote, '{components,revenue}', to_jsonb($5::text))) || case when $6::text is null then '{}'::jsonb else jsonb_build_object('billing_vendor_id', $6::text) end)).* from trips t where t.id=$1`,
@@ -141,6 +144,20 @@ describe('the POD revenue hold: Rs 1,00,000 per vendor, Rs 25,00,000 per client'
       expect((await saveRequisition(db, a.omar, REQ('at-client-limit'))).status).toBe('draft');
       await lrWith(db, 1n, 'over', FIX.vendor.unregFleet);
       await expectAppError(saveRequisition(db, a.omar, REQ('over-client-limit')), 'conflict', /on hold for client/);
+    });
+  });
+
+  it('a limit set on the vendor or the client replaces the standard one', async () => {
+    await inOrg(FIX.orgA, async (db) => {
+      const a = await actors(db); await settings(db, a);
+      const vendor = await vendorOfV1(db); const total = await awaiting(db); expect(total > 0n).toBe(true);
+      await updateRecord(db, a.asha, 'vendor', vendor, { hold_limit_paise: paiseToRupees(total) });
+      expect(await held(db)).toBe(false); // at the limit is not above it
+      await updateRecord(db, a.asha, 'vendor', vendor, { hold_limit_paise: paiseToRupees(total - 1n) });
+      await expectAppError(saveRequisition(db, a.omar, REQ('own-vendor-limit')), 'conflict', /on hold for vendor/);
+      await updateRecord(db, a.asha, 'vendor', vendor, { hold_limit_paise: '' });
+      await updateRecord(db, a.asha, 'client', FIX.client.buildco, { hold_limit_paise: '0' });
+      await expectAppError(saveRequisition(db, a.omar, REQ('own-client-limit')), 'conflict', /on hold for client/);
     });
   });
 
@@ -196,6 +213,36 @@ describe('a reopened trip: re-confirmation validates placement and the right rol
       expect(await listed(a.south)).toBe(false);
       await expectAppError(getTrip(db, a.south, t.id), 'not_found');
       await expectAppError(reviewTrip(db, a.south, t.id, 'approve'), 'not_found');
+    });
+  });
+});
+
+describe('a returned requisition', () => {
+  it('shows the reviewer\u2019s comment on the requisitioner\u2019s to-do list', async () => {
+    await inOrg(FIX.orgA, async (db) => {
+      const a = await actors(db); await settings(db, a);
+      const t = await saveRequisition(db, a.omar, { hard_lr_ref: `RET-${Date.now()}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Return note', tonnes: '10', transit_days: '2', extra: EXTRA });
+      await submitRequisition(db, a.omar, t.id);
+      await reviewRequisition(db, a.asha, t.id, 'return', 'Margin too thin, renegotiate the vendor cost');
+      const items = (await approvalQueues(db, a.omar)).find((q) => q.key === 'trip-returned')!.items;
+      expect(items.find((i) => i.href.includes(t.id))?.sub).toMatch(/Margin too thin/);
+    });
+  });
+});
+
+describe('a return goes back one step', () => {
+  it('Administrator to the Manager who sent it up, then the Manager to the Executive; nothing can be approved while it is back', async () => {
+    await inOrg(FIX.orgA, async (db) => {
+      const a = await actors(db); await settings(db, a);
+      const t = await saveRequisition(db, a.omar, { hard_lr_ref: `CHAIN-${Date.now()}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Chain', tonnes: '10', transit_days: '2', extra: EXTRA });
+      await submitRequisition(db, a.omar, t.id);
+      await escalateReview(db, a.north, t.id, 'Needs a look'); await escalateReview(db, a.hari, t.id, 'Margin');
+      expect(await reviewRequisition(db, a.asha, t.id, 'return', 'Head to recheck')).toMatchObject({ status: 'requisition_submitted', review_level: 'operations_head' });
+      await expectAppError(reviewRequisition(db, a.asha, t.id, 'approve'), 'conflict', /returned/);
+      await expectAppError(approveCapException(db, a.asha, t.id, 'no'), 'conflict', /returned/);
+      expect(await reviewRequisition(db, a.hari, t.id, 'return', 'Manager to recheck')).toMatchObject({ status: 'requisition_submitted', review_level: 'manager' });
+      expect((await reviewRequisition(db, a.north, t.id, 'return', 'Fix the rate')).status).toBe('requisition_returned');
+      await expectAppError(approveCapException(db, a.asha, t.id, 'no'), 'conflict', /back with the requisitioner/);
     });
   });
 });

@@ -5,7 +5,7 @@ import type { Role } from './access';
 import { appBaseUrl, mailConfig, sendMail } from './mailer';
 
 export type NotifyKind = 'trip_created' | 'payment_recorded' | 'final_settlement';
-export interface NotifyEvent { key: string; kind: NotifyKind; title: string; body: string; link?: string; roles: Role[]; also?: (string | null | undefined)[] }
+export interface NotifyEvent { key: string; kind: NotifyKind; title: string; body: string; link?: string; roles: Role[]; /** The client it is about. Without one it covers several, so people limited to some clients are left out. */ clientId?: string; also?: (string | null | undefined)[] }
 
 // shortcut: recipients are fixed by role plus the people involved; make them a setting if the owner wants other lists.
 export const RECIPIENT_ROLES: Record<NotifyKind, Role[]> = {
@@ -15,9 +15,9 @@ export const RECIPIENT_ROLES: Record<NotifyKind, Role[]> = {
 export async function notify(db: Db, orgId: string, ev: NotifyEvent) {
   const r = await db.query(
     `select e.id, e.work_email from employees e
-       join lateral (select role, status from employee_access_revisions a where a.employee_id = e.id and a.effective_from <= clock_timestamp() order by a.effective_from desc, a.seq desc limit 1) a on true
-      where e.org_id = $1 and a.status = 'active' and (a.role = any($2::text[]) or e.id = any($3::uuid[]))`,
-    [orgId, ev.roles, (ev.also ?? []).filter(Boolean)]);
+       join lateral (select role, status, assigned_client_ids from employee_access_revisions a where a.employee_id = e.id and a.effective_from <= clock_timestamp() order by a.effective_from desc, a.seq desc limit 1) a on true
+      where e.org_id = $1 and a.status = 'active' and ((a.role = any($2::text[]) and (a.role='administrator' or cardinality(a.assigned_client_ids)=0 or $4::uuid = any(a.assigned_client_ids))) or e.id = any($3::uuid[]))`,
+    [orgId, ev.roles, (ev.also ?? []).filter(Boolean), ev.clientId ?? null]);
   for (const p of r.rows) {
     await db.query(`insert into notifications (org_id, recipient_id, event_key, kind, title, body, link) values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`, [orgId, p.id, ev.key, ev.kind, ev.title, ev.body, ev.link ?? null]);
     await db.query(`insert into email_queue (org_id, event_key, kind, to_email, subject, body, link) values ($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`, [orgId, ev.key, ev.kind, p.work_email, `TripPe: ${ev.title}`, ev.body, ev.link ?? null]);

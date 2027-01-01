@@ -133,12 +133,12 @@ export async function findUnique(db: Db, entity: string, name: string): Promise<
   const r = await db.query(`select * from ${def.table} where lower(${def.nameField}::text) = lower($1) ${st ? 'and lower(state) = lower($2)' : 'and $2 = $2'} limit 2`, [n, st]);
   if (r.rows.length === 0) return { problem: `${def.label} "${name}" not found` };
   if (r.rows.length > 1) return { problem: `${def.label} "${name}" is ambiguous${entity === 'place' ? ' (add the state, like "Aurangabad, Bihar")' : ''}` };
-  if (r.rows[0].status === 'archived') return { problem: `${def.label} "${name}" is archived/inactive` };
+  if (r.rows[0].status === 'archived') return { problem: `${def.label} "${name}" is blocked` };
   return { row: r.rows[0] };
 }
 
 /** A rate on file that would tie with this new one, stopping trips on the lane until someone picks: same lane, terms and start. */
-async function sameRate(db: Db, id: string): Promise<string | null> {
+export async function sameRate(db: Db, id: string): Promise<string | null> {
   const r = await db.query(
     `select r.line_ref from rate_lines r join rate_lines n on n.id = $1
       where r.id <> n.id and r.status = 'active' and r.approval_status <> 'rejected' and r.client_id = n.client_id
@@ -178,12 +178,22 @@ async function toRaw(db: Db, def: MasterDef, cols: Col[], headers: string[], cel
 
 export interface BatchResult { batchId: string; master: string; status: string; replayed: boolean; total: number; valid: number; errors: number; rows: { rowNo: number; ok: boolean; errors: string[]; action: string | null }[]; sourceAttachmentId: string | null; requiresApproval: boolean }
 
+/** The stored preview of this exact file. One with problem rows is checked afresh: what it complained about (a missing client, a duplicate) may have been fixed since, and replaying the old errors left the file stuck. */
+export async function priorPreview(db: Db, master: string, hash: string): Promise<Row | undefined> {
+  const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2 for update', [master, hash])).rows[0];
+  // a refused file was never imported, so sending it again is a new request and not a replay
+  if (prior?.status === 'rejected') { await db.query(`update import_batches set source_hash=source_hash || ':' || id where id=$1`, [prior.id]); return undefined; }
+  if (prior?.status !== 'previewed' || !prior.error_rows) return prior;
+  await db.query(`update import_batches set status='rejected', reject_reason=$2, source_hash=source_hash || ':' || id where id=$1`, [prior.id, RECHECKED]);
+  return undefined;
+}
+export const RECHECKED = 'the same file was uploaded again and checked afresh';
 export async function previewImport(db: Db, actor: Actor, p: { master: string; filename: string; bytes: Buffer }): Promise<BatchResult> {
   const def = masterDef(p.master);
   if (!def.importable) throw invalid({ master: 'This master cannot be imported' });
   if (!canImport(actor, p.master)) requireAbility(actor, def.writeAbility); // each row is then checked for Add or Edit on its own
   const hash = sha256(p.bytes);
-  const prior = (await db.query('select * from import_batches where master=$1 and source_hash=$2', [p.master, hash])).rows[0];
+  const prior = await priorPreview(db, p.master, hash);
   if (prior) return summarise(db, prior, true);
   const cols = columnsFor(def);
   const t = await readTable(p.bytes);

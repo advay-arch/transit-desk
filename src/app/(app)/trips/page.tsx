@@ -23,7 +23,7 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
     res: await listTrips(db, a, { q: sp.q, status: sp.status || undefined, stage: sp.stage || undefined, clientId: sp.client || undefined, sort: sp.sort, mine: sp.mine === '1', forMe: sp.forme === '1', page, limit: 20, vendorId: sp.vendor || undefined, from: dateOk(sp.from), to: dateOk(sp.to), window: { asOf: istDate(new Date()), history: sp.history === '1' || !!(sp.q || sp.status || sp.stage || sp.client || sp.vendor) } }),
     clients: (await db.query(`select id, name from clients where status='active' ${a.assignedClientIds.length ? 'and id = any($1)' : ''} order by name`, a.assignedClientIds.length ? [a.assignedClientIds] : [])).rows,
     // the rows this person can decide right now get a Review button
-    mineToReview: can(a, 'trip.review') ? (await Promise.all(['requisition_submitted', 'trip_submitted'].map((status) => listTrips(db, a, { status, forMe: true, limit: 200 })))).flatMap((r) => r.rows.map((x) => x.id as string)) : [],
+    mineToReview: (await Promise.all([...(can(a, 'trip.review') ? ['requisition_submitted', 'trip_submitted'] : []), ...(can(a, 'trip.missing.head') ? ['missing_head_review'] : []), ...(can(a, 'trip.missing.final') ? ['missing_finance_review'] : [])].map((status) => listTrips(db, a, { status, forMe: true, limit: 200 })))).flatMap((r) => r.rows.map((x) => x.id as string)),
     create: can(a, 'trip.create'), fin: can(a, 'trip.financials.view'), actor: a, hold: can(a, 'trip.create') ? await podRevenueHold(db, a.orgId) : null,
     podQueue: can(a, 'report.counts'),
   }));
@@ -34,10 +34,10 @@ export default async function Trips({ searchParams }: { searchParams: Promise<Re
   const flowHref = (stage: string) => { const q = new URLSearchParams(Object.entries({ q: sp.q, client: sp.client, mine: sp.mine, sort: sp.sort, stage: sp.stage === stage ? '' : stage }).filter(([, v]) => v) as [string, string][]).toString(); return `/trips${q ? `?${q}` : ''}`; };
   return (<><PageHead title="Trips" desc="Every trip from requisition to issued LR. Filter by status, and click a trip for its delivery, POD and billing." action={d.create ? <><Link href="/imports?master=daily_trips" className="btn secondary">Import daily indents (CSV)</Link> <Link href="/trips/new" className="btn">New requisition</Link></> : undefined} />
     <Flow label="Trip stages" steps={FLOW.map(([k, label], i) => ({ label, n: d.counts[i], href: flowHref(k), on: sp.stage === k, info: k === 'issued' }))} />
-    <div className="listbar"><FilterChips clear="/trips" chips={[(dateOk(sp.from) || dateOk(sp.to)) && `Trip date ${dateOk(sp.from) ?? 'start'} to ${dateOk(sp.to) ?? 'today'} (the complete period)`, !!sp.vendor && 'One vendor']} />
-      <RangeSwitch path="/trips" full={sp.history === '1'} /></div>
+    <div className="listbar"><FilterChips clear="/trips" chips={[(dateOk(sp.from) || dateOk(sp.to)) && `Trip date ${dateOk(sp.from) ?? 'start'} to ${dateOk(sp.to) ?? 'today'} (the complete period)`, !!sp.vendor && 'One vendor', sp.forme === '1' && 'Waiting for your decision']} />
+      <RangeSwitch path="/trips" full={sp.history === '1'} sp={sp} /></div>
     {holdsSeen(d.hold, d.actor).map((h) => <div key={`${h.kind}-${h.id}`} className="blocker" role="alert">{holdMessage(h, d.actor)} Existing requisitions and trips can still be worked. {d.podQueue && <Link href="/billing?view=pod">Open the POD queue →</Link>}</div>)}
-    <form className="toolbar" role="search" action="/trips">
+    <form className="toolbar" role="search" action="/trips">{['forme', 'vendor', 'from', 'to', 'history'].map((k) => sp[k] && <input key={k} type="hidden" name={k} value={sp[k]} />)}
       <input name="q" defaultValue={sp.q} placeholder="LR, hard-copy ref, client, vehicle" aria-label="Search trips" />
       <select name="stage" defaultValue={sp.stage ?? ''} aria-label="Stage">{STAGES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
       <select name="status" defaultValue={sp.status ?? ''} aria-label="Status"><option value="">Any status</option>{Object.entries(STATUS_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>

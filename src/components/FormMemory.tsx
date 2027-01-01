@@ -8,7 +8,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 type Draft = { at: number; values: Record<string, string | boolean> };
 const PREFIX = 'draft:'; const KEEP_MS = 7 * 864e5;
-const SECRET = /password|otp|^code$|account_number|token/i;
+const SECRET = /password|otp|^code$|account_n(o|umber)|token/i;
 
 const posts = (f: HTMLFormElement) => f.method === 'post' || (f.getAttribute('action') ?? '').startsWith('javascript:'); // search and filter forms are not data entry
 const fields = (f: HTMLFormElement) => [...f.elements].filter((e): e is Field => (e instanceof HTMLInputElement || e instanceof HTMLSelectElement || e instanceof HTMLTextAreaElement)

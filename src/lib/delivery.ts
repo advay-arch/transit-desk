@@ -67,7 +67,28 @@ async function ensurePod(db: Db, actor: Actor, t: Row, delivery: Row | null, now
     [actor.orgId, t.id, pol.mode, pol.tat, pol.source, baseDate, baseSource, due, pol.revision, monthOf(t.trip_date), !delivery, cutoff])).rows[0];
 }
 
-export interface DeliveryInput { delivered_at?: string; outcome?: string; exception_kind?: string; exception_note?: string }
+export interface DeliveryInput { delivered_at?: string; outcome?: string; delivered_tonnes?: string; exception_kind?: string; exception_note?: string }
+function exceptionErrors(outcome: string, kind: string | null, note: string) {
+  const e: Record<string, string> = {};
+  if (!['delivered', 'partial', 'failed'].includes(outcome)) e.outcome = 'Choose delivered, partial or failed';
+  if (kind && !['shortage', 'damage', 'other'].includes(kind)) e.exception_kind = 'Choose shortage, damage or other';
+  if ((outcome !== 'delivered' || kind) && !note) e.exception_note = 'Describe the exception';
+  return e;
+}
+/** A partial delivery says how much arrived: the bill is based on it. Any other outcome carries no quantity. */
+function partialTonnes(outcome: string, raw: string | undefined, t: Row): { tonnes: string | null; error: Record<string, string> } {
+  if (outcome !== 'partial') return { tonnes: null, error: {} };
+  const v = (raw ?? '').trim();
+  const ok = /^\d{1,7}(\.\d{1,3})?$/.test(v) && Number(v) > 0 && Number(v) < Number(t.tonnes);
+  return ok ? { tonnes: v, error: {} } : { tonnes: null, error: { delivered_tonnes: `Enter the tonnes delivered: above 0 and below the ${Number(t.tonnes)} loaded` } };
+}
+/** A forfeiture counts only while it matches the current delivery and POD dates; older facts stay as history. */
+/** True when this person recorded the delivery problem, so someone else must clear it. */
+async function ownException(db: Db, actor: Actor, tripId: string, d: Row): Promise<boolean> {
+  const by = (await db.query(`select actor_id from p3_events where entity_type='trip' and entity_id=$1 and kind='exception_recorded' order by id desc limit 1`, [tripId])).rows[0]?.actor_id ?? d.recorded_by;
+  return isSelf(actor, by) || (d.outcome !== 'delivered' && isSelf(actor, d.recorded_by));
+}
+export const LIVE_FORFEITURE = `exists (select 1 from deliveries fd join pod_records fp on fp.trip_id=fd.trip_id where fd.trip_id=f.trip_id and fd.delivery_date=f.delivery_date and fp.qualifying_received_date=f.qualifying_date)`;
 export async function recordDelivery(db: Db, actor: Actor, tripId: string, input: DeliveryInput, now = new Date()): Promise<Row> {
   requireAbility(actor, 'delivery.record');
   const t = await issuedTrip(db, actor, tripId, true);
@@ -78,17 +99,16 @@ export async function recordDelivery(db: Db, actor: Actor, tripId: string, input
   else if (at.getTime() > now.getTime()) e.delivered_at = 'Delivery cannot be in the future';
   else if (istDate(at) < t.trip_date) e.delivered_at = `Delivery cannot be before the trip date (${t.trip_date})`;
   const outcome = input.outcome || 'delivered';
-  if (!['delivered', 'partial', 'failed'].includes(outcome)) e.outcome = 'Choose delivered, partial or failed';
-  const kind = input.exception_kind || null;
-  if (kind && !['shortage', 'damage', 'other'].includes(kind)) e.exception_kind = 'Choose shortage, damage or other';
-  const note = (input.exception_note ?? '').trim();
-  if ((outcome !== 'delivered' || kind) && !note) e.exception_note = 'Describe the exception';
+  const kind = input.exception_kind || null; const note = (input.exception_note ?? '').trim();
+  const part = partialTonnes(outcome, input.delivered_tonnes, t);
+  Object.assign(e, exceptionErrors(outcome, kind, note), part.error);
   if (Object.keys(e).length) throw invalid(e);
   if ((await db.query('select 1 from deliveries where trip_id=$1', [tripId])).rowCount) throw conflict('A delivery is already recorded. Use a correction request.');
   const route = (await db.query('select transit_days from routes where id=$1', [t.route_id])).rows[0];
-  const d = (await db.query(`insert into deliveries (org_id, trip_id, delivered_at, delivery_date, outcome, exception_kind, exception_note, commitment_days, recorded_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
-    [actor.orgId, tripId, at, istDate(at!), outcome, kind, note || null, t.transit_days ?? route.transit_days, actor.employeeId])).rows[0];
-  await ensurePod(db, actor, t, d, now);
+  const d = (await db.query(`insert into deliveries (org_id, trip_id, delivered_at, delivery_date, outcome, exception_kind, exception_note, commitment_days, recorded_by, delivered_tonnes) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning *`,
+    [actor.orgId, tripId, at, istDate(at!), outcome, kind, note || null, t.transit_days ?? route.transit_days, actor.employeeId, part.tonnes])).rows[0];
+  const pod = await ensurePod(db, actor, t, d, now);
+  if (pod.status === 'accepted') await redate(db, actor, t, pod, d.delivery_date);
   await ev(db, actor, 'trip', tripId, 'delivery_recorded', { detail: { delivered_at: at!.toISOString(), outcome, exception_kind: kind }, effectiveDate: d.delivery_date });
   await audit(db, actor, { entityType: 'delivery', entityId: d.id, action: 'record', detail: { tripId } });
   return d;
@@ -100,8 +120,8 @@ export async function clearException(db: Db, actor: Actor, tripId: string, reaso
   const t = await issuedTrip(db, actor, tripId, true);
   const d = (await db.query('select * from deliveries where trip_id=$1 for update', [tripId])).rows[0];
   if (!d || (d.outcome === 'delivered' && !d.exception_kind)) throw conflict('This LR has no delivery exception');
-  if (d.outcome === 'failed') throw conflict('A failed delivery cannot be billed');
-  if (isSelf(actor, d.recorded_by)) throw forbidden('A different person must clear a delivery exception you recorded');
+  if (d.outcome === 'failed') throw conflict('A failed delivery cannot be cleared. Once the goods are delivered, request a delivery correction with the new outcome.');
+  if (await ownException(db, actor, tripId, d)) throw forbidden('A different person must clear a delivery exception you recorded');
   if (!reason.trim()) throw invalid({ reason: 'Give the reason the exception is cleared' });
   await db.query(`update deliveries set exception_cleared_by=$2, exception_cleared_reason=$3, exception_cleared_at=now(), revision=revision+1, updated_at=now() where id=$1`, [d.id, actor.employeeId, reason.trim()]);
   await ev(db, actor, 'trip', t.id, 'delivery_exception_cleared', { reason: reason.trim() });
@@ -113,27 +133,38 @@ export async function getDelivery(db: Db, actor: Actor, tripId: string) {
   const pod = (await db.query('select * from pod_records where trip_id=$1', [tripId])).rows[0] ?? null;
   const proofs = Number((await db.query(`select count(*)::int n from attachments where owner_type='trip' and owner_id=$1 and kind='pod'`, [tripId])).rows[0].n);
   const tat = d ? daysBetween(t.trip_date, d.delivery_date) : null;
-  const forfeiture = (await db.query('select * from vendor_forfeitures where trip_id=$1', [tripId])).rows[0] ?? null;
-  return { trip: t, delivery: d, pod, proofs, forfeiture, deliveryTatDays: tat, commitmentDays: d?.commitment_days ?? null,
+  const forfeiture = (await db.query(`select f.* from vendor_forfeitures f where f.trip_id=$1 and ${LIVE_FORFEITURE}`, [tripId])).rows[0] ?? null;
+  const ownProblem = !!d && !d.exception_cleared_at && (!!d.exception_kind || d.outcome !== 'delivered') && await ownException(db, actor, tripId, d);
+  return { trip: t, delivery: d, ownProblem, pod, proofs, forfeiture, deliveryTatDays: tat, commitmentDays: d?.commitment_days ?? null,
     lateVsCommitment: d && d.commitment_days !== null ? tat! > d.commitment_days : null, events: await events(db, 'trip', tripId) };
 }
 
-export interface PodInput { reference?: string; received_date?: string; soft_copy?: boolean; physical_received_date?: string; follow_up_comment?: string; next_action?: string; next_action_date?: string }
+export interface PodInput { reference?: string; received_date?: string; soft_copy?: boolean; physical_received_date?: string; follow_up_comment?: string; next_action?: string; next_action_date?: string; exception_kind?: string; exception_note?: string }
 /** Records what has been received. The status is derived: soft needs reference + date + an uploaded proof; hard needs recorded physical receipt (a soft proof alone is insufficient). */
 export async function recordPod(db: Db, actor: Actor, tripId: string, input: PodInput, now = new Date()): Promise<Row> {
   requireAbility(actor, 'pod.record');
   const t = await issuedTrip(db, actor, tripId, true);
   const delivery = (await db.query('select * from deliveries where trip_id=$1', [tripId])).rows[0] ?? null;
+  if (delivery?.outcome === 'failed') throw conflict('This delivery failed, so there is no proof of delivery. Request a delivery correction once the goods are delivered.');
   let pod = await ensurePod(db, actor, t, delivery, now);
   if (pod.status === 'accepted') throw conflict('This POD is accepted. Use a correction request to change it.');
   const today = istDate(now); const e: Record<string, string> = {};
-  const date = (k: 'received_date' | 'physical_received_date', label: string) => { const v = (input[k] ?? '').trim(); if (!v) return null; if (!isValidDate(v)) e[k] = `${label}: use a valid date`; else if (v > today) e[k] = `${label} cannot be in the future`; else if (v < t.trip_date) e[k] = `${label} cannot be before the trip date`; return v; };
+  const date = (k: 'received_date' | 'physical_received_date', label: string) => { const v = (input[k] ?? '').trim(); if (!v) return null; if (!isValidDate(v)) e[k] = `${label}: use a valid date`; else if (v > today) e[k] = `${label} cannot be in the future`; else if (v < t.trip_date) e[k] = `${label} cannot be before the trip date`; else if (delivery && v < delivery.delivery_date) e[k] = `${label} cannot be before the delivery (${delivery.delivery_date})`; return v; };
   const received = date('received_date', 'Received date'); const physical = date('physical_received_date', 'Physical receipt date');
   const reference = (input.reference ?? '').trim() || null;
   const proofs = Number((await db.query(`select count(*)::int n from attachments where owner_type='trip' and owner_id=$1 and kind='pod'`, [tripId])).rows[0].n);
   if (input.soft_copy && proofs === 0) e.soft_copy = 'Upload the soft-copy proof first; the box can be ticked only after a successful private upload';
   if (input.next_action_date && !isValidDate(input.next_action_date)) e.next_action_date = 'Use a valid date';
+  // a shortage or damage is often found only when the signed POD comes back
+  const kind = input.exception_kind || null, note = (input.exception_note ?? '').trim();
+  const found = !!delivery && input.exception_kind !== undefined && (kind !== delivery.exception_kind || note !== (delivery.exception_note ?? ''));
+  if (found && delivery.exception_kind) e.exception_kind = 'An exception is already recorded. Request a delivery correction to change it; a different person decides.'; // or its recorder could wipe it here, skipping clearance and the F&F deduction
+  else if (found) Object.assign(e, exceptionErrors(delivery.outcome, kind, note));
   if (Object.keys(e).length) throw invalid(e);
+  if (found) {
+    await db.query(`update deliveries set exception_kind=$2, exception_note=$3, exception_cleared_by=null, exception_cleared_reason=null, exception_cleared_at=null, revision=revision+1, updated_at=now() where id=$1`, [delivery.id, kind, note || null]);
+    await ev(db, actor, 'trip', tripId, 'exception_recorded', { reason: note || null, detail: { from: delivery.exception_kind, to: kind } });
+  }
   const soft = !!input.soft_copy;
   let status: string;
   if (pod.mode === 'soft') status = reference && received && soft ? 'submitted' : 'missing';
@@ -143,6 +174,30 @@ export async function recordPod(db: Db, actor: Actor, tripId: string, input: Pod
     [pod.id, reference, received, soft, physical, physical ? actor.employeeId : null, status, actor.employeeId, input.follow_up_comment?.trim() || null, input.next_action?.trim() || null, input.next_action_date || null])).rows[0];
   await ev(db, actor, 'trip', tripId, 'pod_recorded', { detail: { status, mode: pod.mode, reference, received, physical, soft, proofs } });
   return pod;
+}
+
+/** Late, eligible month and the 45-day vendor forfeiture all follow from the delivery and receipt dates, so a corrected date works them out again. Only an ACTUAL delivery date starts the 45-day clock. */
+async function timing(db: Db, actor: Actor, t: Row, pod: Row, qualifying: string, delivered: string | null) {
+  const late = qualifying > pod.due_date; const candidate: string = late ? monthOf(qualifying) : pod.service_month;
+  const eligible = await nextOpenMonth(db, actor.orgId, candidate);
+  const cutoff = delivered ? addDays(delivered, FORFEIT_DAYS) : null; const forfeited = !!cutoff && qualifying > cutoff;
+  if (forfeited) {
+    const days = daysBetween(delivered!, qualifying);
+    await db.query(`insert into vendor_forfeitures (org_id, trip_id, vendor_id, delivery_date, cutoff_date, qualifying_date, days_after_delivery, reason, evidence_ref, recorded_by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      on conflict do nothing`,
+      [actor.orgId, t.id, t.billing_vendor_id ?? null, delivered, cutoff, qualifying, days, `Qualifying POD received ${days} days after actual delivery; the limit is ${FORFEIT_DAYS} days`, pod.reference ?? null, actor.employeeId]);
+  }
+  return { late, eligible, candidate, forfeited };
+}
+
+/** An accepted POD whose delivery date was corrected, or recorded only afterwards. */
+async function redate(db: Db, actor: Actor, t: Row, pod: Row, delivered: string) {
+  const q: string = pod.qualifying_received_date;
+  if (q < delivered) throw invalid({ delivered_at: `The POD was received on ${q}, so the delivery cannot be later. Correct the POD first.` });
+  const due = pod.tat_days === null ? pod.due_date : addDays(delivered, pod.tat_days);
+  const { late, eligible, candidate } = await timing(db, actor, t, { ...pod, due_date: due }, q, delivered);
+  await db.query(`update pod_records set base_date=$2, base_source='delivery', due_date=$3, cutoff_date=$4, late=$5, eligible_month=$6, rolled_from_month=$7, delivery_missing=false, updated_at=now() where id=$1`,
+    [pod.id, delivered, due, addDays(delivered, FORFEIT_DAYS), late, eligible, eligible !== candidate ? candidate : null]);
 }
 
 /** Accept, reject or mark insufficient (P3-03: the Billing Executive records and accepts). Acceptance computes the settlement-eligibility month. */
@@ -161,23 +216,10 @@ export async function reviewPod(db: Db, actor: Actor, tripId: string, decision: 
     const today = istDate(now); const acc = opts.acceptedDate ?? today;
     if (!isValidDate(acc) || acc > today) throw invalid({ accepted_date: 'Acceptance date cannot be in the future' });
     if (acc < qualifying) throw invalid({ accepted_date: 'Acceptance cannot be before the qualifying receipt date' });
-    const late = qualifying > pod.due_date;
-    const candidate = late ? monthOf(qualifying) : pod.service_month;
-    const eligible = await nextOpenMonth(db, actor.orgId, candidate);
     const delivery = (await db.query('select delivery_date from deliveries where trip_id=$1', [tripId])).rows[0] ?? null;
+    const { late, eligible, candidate, forfeited } = await timing(db, actor, t, pod, qualifying, delivery?.delivery_date ?? null);
     const r = (await db.query(`update pod_records set status='accepted', accepted_date=$2, reviewed_by=$3, review_reason=$4, qualifying_received_date=$5, late=$6, eligible_month=$7, rolled_from_month=$8, delivery_missing=$9, updated_at=now() where id=$1 returning *`,
       [pod.id, acc, actor.employeeId, reason.trim() || null, qualifying, late, eligible, eligible !== candidate ? candidate : null, !delivery])).rows[0];
-    // Vendor F&F forfeiture is a fact separate from invoice eligibility, and only an ACTUAL delivery date can start the 45-day clock.
-    let forfeited = false;
-    if (delivery) {
-      const cutoff = addDays(delivery.delivery_date, FORFEIT_DAYS);
-      if (qualifying > cutoff) {
-        forfeited = true; const days = daysBetween(delivery.delivery_date, qualifying);
-        await db.query(`insert into vendor_forfeitures (org_id, trip_id, vendor_id, delivery_date, cutoff_date, qualifying_date, days_after_delivery, reason, evidence_ref, recorded_by)
-          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) on conflict (trip_id) do nothing`,
-          [actor.orgId, tripId, t.billing_vendor_id ?? null, delivery.delivery_date, cutoff, qualifying, days, `Qualifying POD received ${days} days after actual delivery; the limit is ${FORFEIT_DAYS} days`, pod.reference ?? null, actor.employeeId]);
-      }
-    }
     await ev(db, actor, 'trip', tripId, 'pod_accepted', { reason: reason.trim() || null, effectiveDate: acc, detail: { qualifying, due: pod.due_date, late, serviceMonth: pod.service_month, eligibleMonth: eligible, rolledFrom: eligible !== candidate ? candidate : null, deliveryMissing: !delivery, vendorForfeited: forfeited, dateDifference: monthOf(acc) !== monthOf(qualifying) } });
     return r;
   }
@@ -194,6 +236,7 @@ export async function requestCorrection(db: Db, actor: Actor, tripId: string, ta
   if (target === 'delivery') { // refuse a time the approver could never approve
     const x = proposed.delivered_at ?? ''; const at = x ? istLocalToUtc(x) : null;
     if (!at || Number.isNaN(at.getTime()) || at.getTime() > now.getTime() || istDate(at) < t.trip_date) throw invalid({ delivered_at: 'Enter the corrected delivery time: not in the future and not before the trip date' });
+    if (proposed.outcome !== undefined) { const bad = exceptionErrors(proposed.outcome, proposed.exception_kind || null, (proposed.exception_note ?? '').trim()); Object.assign(bad, partialTonnes(proposed.outcome, proposed.delivered_tonnes, t).error); if (Object.keys(bad).length) throw invalid(bad); }
   }
   if (!reason.trim()) throw invalid({ reason: 'Give the reason for the correction' });
   if (target === 'delivery' && !(await db.query('select 1 from deliveries where trip_id=$1', [tripId])).rowCount) throw conflict('No delivery is recorded yet; record it normally');
@@ -217,11 +260,20 @@ export async function decideCorrection(db: Db, actor: Actor, id: string, decisio
       if (at.getTime() > now.getTime() || istDate(at) < t.trip_date) throw invalid({ delivered_at: 'Corrected delivery time is not valid' });
       const old = (await db.query('select * from deliveries where trip_id=$1 for update', [c.trip_id])).rows[0];
       await db.query(`update deliveries set delivered_at=$2, delivery_date=$3, revision=revision+1, updated_at=now() where id=$1`, [old.id, at, istDate(at)]);
+      const x = c.proposed;
+      const tonnes = x.outcome === undefined ? old.delivered_tonnes : x.outcome === 'partial' ? x.delivered_tonnes || null : null;
+      if (x.outcome !== undefined && (Number(tonnes ?? 0) !== Number(old.delivered_tonnes ?? 0) || (x.outcome === 'partial') !== (old.outcome === 'partial'))) { // what is billed follows the quantity
+        if ((await db.query(`select 1 from invoice_lrs where trip_id=$1 and active`, [c.trip_id])).rowCount) throw conflict('This LR is on an active client invoice, and the delivered quantity changes what it bills. Reject the invoice first, or correct an approved one with a note');
+        await db.query(`update deliveries set delivered_tonnes=$2, partial_bill_paise=null, partial_bill_by=null, partial_bill_note=null, exception_cleared_by=null, exception_cleared_reason=null, exception_cleared_at=null where id=$1`, [old.id, tonnes]);
+      }
+      if (x.outcome !== undefined && (x.outcome !== old.outcome || (x.exception_kind || null) !== old.exception_kind || (x.exception_note ?? '').trim() !== (old.exception_note ?? '')))
+        await db.query(`update deliveries set outcome=$2, exception_kind=$3, exception_note=$4, exception_cleared_by=null, exception_cleared_reason=null, exception_cleared_at=null where id=$1`, [old.id, x.outcome, x.exception_kind || null, (x.exception_note ?? '').trim() || null]);
       const delivery = (await db.query('select * from deliveries where id=$1', [old.id])).rows[0];
       const pod = (await db.query('select * from pod_records where trip_id=$1', [c.trip_id])).rows[0];
+      if (delivery.outcome === 'failed' && pod?.status === 'accepted') throw conflict('The POD for this LR is accepted, so the delivery cannot be marked failed. Correct the POD first.');
       if (pod?.settlement_locked) await ev(db, actor, 'trip', c.trip_id, 'exception_locked_settlement', { detail: { target: 'delivery', month: pod.eligible_month } });
       if (pod && pod.status !== 'accepted') await ensurePod(db, actor, t, delivery, now);
-      else if (pod) await db.query(`update pod_records set base_date=$2, base_source='delivery', due_date=case when tat_days is null then null else $2::date + tat_days end, cutoff_date=$2::date + 45, delivery_missing=false, updated_at=now() where id=$1`, [pod.id, delivery.delivery_date]);
+      else if (pod) await redate(db, actor, t, pod, delivery.delivery_date);
     } else {
       const pod = (await db.query('select * from pod_records where trip_id=$1 for update', [c.trip_id])).rows[0];
       if (pod.settlement_locked) await ev(db, actor, 'trip', c.trip_id, 'exception_locked_settlement', { detail: { target: 'pod', month: pod.eligible_month } });
@@ -242,5 +294,5 @@ export async function eligibilityHandoff(db: Db, actor: Actor, month?: string) {
   return (await db.query(`select t.id trip_id, t.lr_no, t.hard_lr_ref, t.billing_vendor_id, p.service_month, p.qualifying_received_date, p.accepted_date, p.eligible_month, p.rolled_from_month, p.late, p.due_date, p.cutoff_date, p.delivery_missing, p.settlement_locked,
       (to_char(p.accepted_date,'YYYY-MM') <> to_char(p.qualifying_received_date,'YYYY-MM')) date_difference,
       f.id is not null vendor_fnf_forfeited, f.reason forfeiture_reason, f.days_after_delivery forfeiture_days, f.evidence_ref forfeiture_evidence
-    from pod_records p join trips t on t.id = p.trip_id join routes r on r.id = t.route_id left join vendor_forfeitures f on f.trip_id = t.id where ${w.join(' and ')} order by t.lr_no`, p)).rows;
+    from pod_records p join trips t on t.id = p.trip_id join routes r on r.id = t.route_id left join vendor_forfeitures f on f.trip_id = t.id and ${LIVE_FORFEITURE} where ${w.join(' and ')} order by t.lr_no`, p)).rows;
 }

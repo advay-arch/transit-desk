@@ -14,7 +14,7 @@ const WHO: Record<string, string> = { administrator: 'asha', operations_executiv
 const short: Record<string, string> = { administrator: 'Admin', operations_executive: 'Exec', operations_manager: 'Manager', operations_head: 'Ops Head', finance_head: 'Finance', invoicing: 'Invoicing' };
 const get = (p: string, cookie: string) => fetch(BASE + p, { redirect: 'manual', headers: { cookie } });
 async function cookieFor(code: string) { const c = (await requestSignIn(FIX.email(code))).code!; return `td_session=${cookieValue((await verifyCode(FIX.email(code), c))!.sessionId)}`; }
-const REFUSED = /Not permitted|could not be found|Your role or client scope does not allow|not available to your role|You cannot|not allowed/i;
+const REFUSED = /Not permitted|could not be found|This record does not exist|Your role or client scope does not allow|not available to your role|You cannot|not allowed/i;
 
 const out: string[] = [];
 const table = (head: string[], rows: string[][]) => { out.push(`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`), ''); };

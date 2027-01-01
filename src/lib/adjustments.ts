@@ -3,7 +3,7 @@ import type { Db } from './db';
 import { type Actor, requireAbility, isSelf, notOwner } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { rupeesToPaise } from './money';
-import { ev, events } from './delivery';
+import { clearException, ev, events } from './delivery';
 import { postLedger } from './ledger';
 import { loadTrip, type Row } from './trips';
 
@@ -35,6 +35,9 @@ async function clean(db: Db, t: Row, i: AdjustmentInput) {
   // never count the unloading already priced into the LR twice
   const included = BigInt(t.quote?.components?.charges?.unloading ?? 0);
   if (category === 'unloading' && ce === 'charge' && included > 0n && !i.is_additional) e.category = `Unloading of ${Number(included) / 100} is already in this LR's revenue. Tick "separate extra amount" only for an additional approved charge.`;
+  // F&F already held back a figure for this loss: a second recovery must be meant
+  const held = ve === 'recovery' && ['shortage', 'damage'].includes(category) ? (await db.query(`select shortage_paise::text p from settlement_lrs where trip_id=$1 and active and shortage_paise > 0`, [t.id])).rows[0] : null;
+  if (held && !i.is_additional) e.category = `The vendor F&F already held back ₹${Number(held.p) / 100} for this. Tick "separate extra amount" only to recover more.`;
   if (i.advance_linked && !(await db.query('select 1 from advances where trip_id=$1', [t.id])).rowCount) e.advance_linked = 'This LR has no advance to pay it with; leave it for final settlement';
   if (Object.keys(e).length) throw invalid(e);
   return { category, ce, ve, ca, va, actual, payer: i.payer || null, liable: i.liable || null, reason: i.reason!.trim(), evidence: (i.evidence_ref ?? '').trim() || null, additional: !!i.is_additional, advanceLinked: !!i.advance_linked };
@@ -48,12 +51,31 @@ export async function proposeAdjustment(db: Db, actor: Actor, tripId: string, in
   const prior = (await db.query('select * from adjustments where org_id=$1 and event_key=$2', [actor.orgId, key])).rows[0];
   if (prior) return { ...prior, replayed: true };
   const c = await clean(db, t, input);
+  return insertProposal(db, actor, tripId, c, key);
+}
+async function insertProposal(db: Db, actor: Actor, tripId: string, c: Awaited<ReturnType<typeof clean>>, key: string): Promise<Row> {
   const quoted = c.ca > 0n ? c.ca : c.va;
   const r = (await db.query(`insert into adjustments (org_id, trip_id, category, client_effect, client_amount_paise, vendor_effect, vendor_amount_paise, payer, liable, quoted_paise, actual_paise, advance_linked, is_additional, reason, evidence_ref, event_key, proposed_by)
     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) returning *`,
     [actor.orgId, tripId, c.category, c.ce, c.ca, c.ve, c.va, c.payer, c.liable, quoted, c.actual, c.advanceLinked, c.additional, c.reason, c.evidence, key, actor.employeeId])).rows[0];
   await ev(db, actor, 'adjustment', r.id, 'proposed', { reason: c.reason, detail: { tripId, category: c.category, client: `${c.ce}:${c.ca}`, vendor: `${c.ve}:${c.va}` } });
   return r;
+}
+
+/** Clearing a shortage or damage asks whether the client is deducting for it. A yes proposes a client credit for Finance; what the vendor bears is decided apart, in the vendor F&F, so the two can differ. */
+export async function clearDeliveryException(db: Db, actor: Actor, tripId: string, reason: string, client: { deducting?: string; amount?: string } = {}): Promise<Row | null> {
+  const t = await loadTrip(db, actor, tripId, true);
+  const d = (await db.query('select id, revision, exception_kind, exception_note from deliveries where trip_id=$1', [tripId])).rows[0];
+  const asked = ['shortage', 'damage'].includes(d?.exception_kind) && !d.exception_cleared_at;
+  if (asked && !['yes', 'no'].includes(client.deducting ?? '')) throw invalid({ client_deducting: 'Say whether the client is deducting for this' });
+  const yes = asked && client.deducting === 'yes';
+  const amount = yes ? rupeesToPaise(client.amount ?? '') : null;
+  if (yes && (amount === null || amount <= 0n)) throw invalid({ client_amount: 'Enter what the client is deducting, in rupees' });
+  await clearException(db, actor, tripId, reason);
+  if (!yes) return null;
+  const pod = (await db.query('select reference from pod_records where trip_id=$1', [tripId])).rows[0];
+  const c = await clean(db, t, { category: d.exception_kind, client_effect: 'credit', client_amount: client.amount, reason: `Client deducts for ${d.exception_kind}: ${d.exception_note ?? reason.trim()}`, evidence_ref: pod?.reference || d.exception_note || reason });
+  return insertProposal(db, actor, tripId, c, `adj:${tripId}:clear:${d.id}:${d.revision}`);
 }
 
 export async function reviewAdjustment(db: Db, actor: Actor, id: string, decision: 'approve' | 'reject' | 'return', reason = '', v: { basis?: string; ref?: string } = {}): Promise<Row> {
@@ -115,6 +137,8 @@ export async function payExtra(db: Db, actor: Actor, id: string, i: { amount?: s
   if (prior) { if (prior.adjustment_id !== id || BigInt(prior.amount_paise) !== amt) throw conflict('This request key was already used for a different payment'); return { ...prior, replayed: true }; }
   if (a.status !== 'approved' || a.vendor_effect !== 'charge') throw conflict('Only an approved vendor charge can be paid');
   if (needsAdmin(a) && !a.admin_approved_by) throw conflict('An Administrator must approve this extra before it is paid: the client will not reimburse it');
+  const inFnf = (await db.query(`select s.settlement_no from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.trip_id=$1 and sl.active and s.prepared_at > $2`, [a.trip_id, a.admin_approved_at ?? a.decided_at])).rows[0];
+  if (inFnf) throw conflict(`This extra is already part of vendor F&F ${inFnf.settlement_no}, so paying it here would pay it twice`);
   if (i.channel === 'advance' && !a.advance_linked) throw invalid({ channel: 'This extra was not marked to be paid with the advance' });
   const paid = BigInt((await db.query('select coalesce(sum(amount_paise),0)::text s from adjustment_payments where adjustment_id=$1', [id])).rows[0].s);
   if (paid + amt! > payable(a)) throw invalid({ amount: `Payments would exceed the approved amount (already paid ${Number(paid) / 100}, payable ${Number(payable(a)) / 100})` });
@@ -157,7 +181,11 @@ export const mismatch = (a: Row): bigint | null => (a.status === 'approved' && a
 
 export async function listAdjustments(db: Db, actor: Actor, tripId: string) {
   await loadTrip(db, actor, tripId);
-  const rows = (await db.query(`select a.*, p.full_name proposer, r.full_name reviewer, coalesce((select sum(amount_paise) from adjustment_payments x where x.adjustment_id=a.id),0)::text paid_paise from adjustments a left join employees p on p.id=a.proposed_by left join employees r on r.id=a.reviewed_by where a.trip_id=$1 order by a.created_at`, [tripId])).rows;
+  const rows = (await db.query(`select a.*, p.full_name proposer, r.full_name reviewer, coalesce((select sum(amount_paise) from adjustment_payments x where x.adjustment_id=a.id),0)::text paid_paise,
+      exists(select 1 from settlement_lrs sl join vendor_settlements s on s.id=sl.settlement_id where sl.trip_id=a.trip_id and sl.active and s.prepared_at > coalesce(a.admin_approved_at, a.decided_at)) in_fnf,
+      (select e.reason from p3_events e where e.entity_type='adjustment' and e.entity_id=a.id and e.kind='left_unbilled' order by e.id desc limit 1) unbilled_reason,
+      (select n.note_no from notes n where n.adjustment_id=a.id and n.status<>'rejected' limit 1) note_no,
+      (select i.id from invoice_lrs l join invoices i on i.id=l.invoice_id where l.trip_id=a.trip_id and l.active and i.status='approved' limit 1) billed_invoice from adjustments a left join employees p on p.id=a.proposed_by left join employees r on r.id=a.reviewed_by where a.trip_id=$1 order by a.created_at`, [tripId])).rows;
   // cost, expected recovery and margin impact are shown together so Finance and Admin see what the extra does to the trip
   return rows.map((a) => ({ ...a, mismatch_paise: mismatch(a)?.toString() ?? null, vendor_cost_paise: payable(a).toString(), expected_recovery_paise: a.client_effect === 'charge' ? String(a.client_amount_paise) : '0',
     margin_impact_paise: ((a.client_effect === 'charge' ? BigInt(a.client_amount_paise) : a.client_effect === 'credit' ? -BigInt(a.client_amount_paise) : 0n) - (a.vendor_effect === 'charge' ? payable(a) : a.vendor_effect === 'recovery' ? -BigInt(a.vendor_amount_paise) : 0n)).toString(),

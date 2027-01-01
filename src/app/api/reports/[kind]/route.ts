@@ -5,7 +5,7 @@ import { withActor } from '@/lib/auth';
 import { AppError, forbidden, invalid } from '@/lib/errors';
 import { requireAbility } from '@/lib/access';
 import { istDate, isValidDate } from '@/lib/time';
-import { QUEUES, bandOf, partyAgeing, queueRows, receivables, salesReport, type QueueKey } from '@/lib/reports';
+import { AGE_LABEL, QUEUES, bandOf, partyAgeing, queueRows, receivables, salesReport, type QueueKey } from '@/lib/reports';
 import { getInvoice } from '@/lib/invoices';
 import { billDoc, billWorkbook } from '@/lib/bill-doc';
 import { eligibilityHandoff } from '@/lib/delivery';
@@ -35,7 +35,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ kind: string }>
       if (kind === 'receivables') {
         requireAbility(a, 'report.money');
         const rows = await receivables(db, a, asOf, { dueTodayInFirstBand: q.get('merge') === '1' });
-        const sheets: Sheet[] = [{ name: 'Invoices', columns: [{ header: 'Invoice', key: 'invoice_no', kind: 'id' }, { header: 'Party', key: 'client_name' }, { header: 'Invoice date', key: 'invoice_date', kind: 'date' }, { header: 'Due date', key: 'due_date', kind: 'date' }, { header: 'Days past due', key: 'days_past_due', kind: 'int' }, { header: 'State / bucket', key: 'bucket' }, { header: 'Gross', key: 'gross', kind: 'money' }, { header: 'Bank received', key: 'bank', kind: 'money' }, { header: 'TDS', key: 'tds', kind: 'money' }, { header: 'Credits', key: 'credits', kind: 'money' }, { header: 'Outstanding', key: 'outstanding', kind: 'money' }], rows: rows as unknown as Record<string, unknown>[] },
+        const sheets: Sheet[] = [{ name: 'Invoices', columns: [{ header: 'Invoice', key: 'invoice_no', kind: 'id' }, { header: 'Party', key: 'client_name' }, { header: 'Invoice date', key: 'invoice_date', kind: 'date' }, { header: 'Due date', key: 'due_date', kind: 'date' }, { header: 'Days past due', key: 'days_past_due', kind: 'int' }, { header: 'State / bucket', key: 'bucket' }, { header: 'Gross', key: 'gross', kind: 'money' }, { header: 'Bank received', key: 'bank', kind: 'money' }, { header: 'TDS', key: 'tds', kind: 'money' }, { header: 'Credits', key: 'credits', kind: 'money' }, { header: 'Outstanding', key: 'outstanding', kind: 'money' }], rows: rows.map((r) => ({ ...r, bucket: AGE_LABEL[r.bucket] ?? r.bucket })) },
           { name: 'Party ageing', columns: [{ header: 'Party', key: 'client_name' }, { header: 'Outstanding', key: 'total', kind: 'money' }], rows: partyAgeing(rows).map((p) => ({ client_name: p.client_name, total: p.total })) }];
         return buildWorkbook('Receivables and ageing', asOf, sheets);
       }
@@ -49,7 +49,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ kind: string }>
           { name: 'LRs', columns: [{ header: 'Trip ID', key: 'trip_id', kind: 'id' }, { header: 'LR no.', key: 'lr_no', kind: 'id' }, { header: 'Hard copy', key: 'hard_lr_ref', kind: 'id' }, { header: 'Trip date', key: 'trip_date', kind: 'date' }, { header: 'LR revenue', key: 'base_paise', kind: 'money' }, { header: 'Approved extras', key: 'adjustments_paise', kind: 'money' }, { header: 'Active', key: 'active' }], rows: g.lrs }]);
       }
       if (kind === 'sales') {
-        const m = /^\d{4}-\d{2}$/.test(q.get('month') ?? '') ? q.get('month')! : asOf.slice(0, 7);
+        const m = /^\d{4}-(0[1-9]|1[0-2])$/.test(q.get('month') ?? '') ? q.get('month')! : asOf.slice(0, 7);
         const r = await salesReport(db, a, m, asOf);
         const line = (label: string, x: typeof r.cur) => ({ label, invoices: x.invoices, invoice_base: x.invoiceBase, notes: x.notesNet, sales: x.sales });
         const g = r.grossMargin;

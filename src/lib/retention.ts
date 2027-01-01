@@ -29,6 +29,6 @@ export function windowSql(col: string, unresolved: string, window: HistoryWindow
   return `(${unresolved} or ${col} >= $${params.length})`;
 }
 /** A trip is resolved only once its client invoice is paid in full AND its vendor settlement is paid in full. Everything else, including every pre-issue trip, stays visible. */
-export const TRIP_UNRESOLVED = (t = 't') => `not (${t}.status = 'issued'
+export const TRIP_UNRESOLVED = (t = 't') => `${t}.status <> 'cancelled' and not (${t}.status = 'issued'
   and exists (select 1 from invoice_lrs l join invoices i on i.id = l.invoice_id where l.trip_id = ${t}.id and l.active and i.status = 'approved' and invoice_outstanding(i.id) <= 0)
   and exists (select 1 from settlement_lrs sl join vendor_settlements s on s.id = sl.settlement_id where sl.trip_id = ${t}.id and sl.active and s.status = 'approved' and settlement_unpaid(s.id) <= 0))`;

@@ -3,6 +3,7 @@ import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can, isSelf } from '@/lib/access';
 import { tallyAudit, tallyStatus, tallyStatusLabel } from '@/lib/tally';
+import { formatIst } from '@/lib/time';
 import { formatInr } from '@/lib/money';
 import { PageHead, Pill, Stats } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
@@ -26,6 +27,6 @@ export default async function TallyExport({ params }: { params: Promise<{ id: st
     {d.e.status === 'generated' && !d.e.approved_by && (d.approve ? <ActionForm action={tallyApproveAction.bind(null, id)} label="Approve export" primary /> : <p className="next" role="status">Waiting for the Finance Head to approve this export before it can be downloaded.</p>)}
     {d.gen && d.e.approved_by && <ActionForm action={tallyOutcomeAction.bind(null, id)} label="Record import result"><label className="f"><Must>Tally test company</Must><input name="company" /></label><label className="f"><Must>Import log reference</Must><input name="evidence_ref" /></label><label className="f"><Must>One voucher per line: voucher no, accepted, Tally id  — or —  voucher no, rejected, reason</Must><textarea name="results" rows={4} /></label></ActionForm>}
     {d.gen && d.e.status === 'generated' && <ActionForm action={tallyCancelAction.bind(null, id)} label="Cancel export" danger><label className="f"><Must>Reason</Must><input name="reason" /></label></ActionForm>}
-    <h3>Audit trail</h3><ul>{d.trail.map((t: any) => <li key={t.id}>{String(t.at).slice(0, 16)} · {t.actor ?? 'system'} · {t.action}{t.reason ? ` — ${t.reason}` : ''}</li>)}</ul>
+    <h3>Audit trail</h3><ul>{d.trail.map((t: any) => <li key={t.id}>{formatIst(t.at)} · {t.actor ?? 'system'} · {t.action}{t.reason ? ` — ${t.reason}` : ''}</li>)}</ul>
   </>);
 }

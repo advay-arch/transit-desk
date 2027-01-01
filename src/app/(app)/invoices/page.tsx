@@ -25,7 +25,7 @@ export default async function Invoices({ searchParams }: { searchParams: Promise
   return (<>
     <PageHead title="Client invoicing" desc="Invoices sent to clients. Each invoice covers one client's LRs. One person prepares it, another approves it, then it is sent." action={d.create ? <Link href="/invoices/new" className="btn">Create invoice</Link> : null} />
     <Flow label="Invoice stages" steps={flow} />
-    <div className="listbar"><span /><RangeSwitch path="/invoices" full={sp.history === '1'} /></div>
+    <div className="listbar"><span /><RangeSwitch path="/invoices" full={sp.history === '1'} sp={sp} /></div>
     <FilterChips clear="/invoices" chips={[(sp.from || sp.to) && `Invoice date ${sp.from ?? 'start'} to ${sp.to ?? 'today'} (the complete period)`]} />
     <form className="toolbar" role="search" action="/invoices">{sp.from && <input type="hidden" name="from" value={sp.from} />}{sp.to && <input type="hidden" name="to" value={sp.to} />}<input name="q" defaultValue={sp.q} placeholder="Invoice number or client" aria-label="Search invoices" />
       <select name="status" defaultValue={sp.status ?? ''} aria-label="Status"><option value="">Any status</option>{Object.entries(INVOICE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
