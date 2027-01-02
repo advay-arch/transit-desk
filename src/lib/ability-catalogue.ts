@@ -5,7 +5,14 @@ export const GROUPS = ['Setup and masters', 'Request a trip', 'Approve and issue
 type Group = (typeof GROUPS)[number];
 
 export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, string]> = {
-  'master.read': ['Setup and masters', 'See clients, vendors, vehicles and other masters'],
+  'master.read': ['Setup and masters', 'Use TripPe'],
+  'client.view': ['Setup and masters', 'See clients'],
+  'rate.view': ['Setup and masters', 'See client rates and business types'],
+  'vendor.view': ['Setup and masters', 'See vendors'],
+  'vehicle.view': ['Setup and masters', 'See vehicles, drivers and vehicle types'],
+  'place.view': ['Setup and masters', 'See places'],
+  'diesel.view': ['Setup and masters', 'See diesel prices and petrol pumps'],
+  'trip.view': ['Request a trip', 'See trips'],
   'client.write': ['Setup and masters', 'Edit clients'],
   'vendor.write': ['Setup and masters', 'Edit vendors'],
   'rate.write': ['Setup and masters', 'Edit client rates'],
@@ -52,7 +59,8 @@ export const CATALOGUE: Record<Exclude<Ability, 'employee.manage'>, [Group, stri
   'trip.missing.head': ['Approve and issue LR', 'Approve a missing trip (first approval)'],
   'trip.missing.final': ['Approve and issue LR', 'Approve a missing trip (final approval)'],
   'trip.payments.view': ['Approve and issue LR', 'See trip price, UTR and vendor balance on a trip'],
-  'trip.financials.view': ['Approve and issue LR', 'See the price and vendor cost on a trip'],
+  'trip.financials.view': ['Approve and issue LR', 'See the price of a trip'],
+  'trip.cost.view': ['Approve and issue LR', 'See and enter vendor cost and charges on a trip'],
   'fixed.amount': ['Approve and issue LR', 'Approve the vendor amount of a fixed-price LR'],
   'trip.cap.exception': ['Approve and issue LR', 'Allow vendor cost above the base-freight limit'],
   'trip.cancel.approve': ['Approve and issue LR', 'Approve cancelling an issued LR'],

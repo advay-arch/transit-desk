@@ -22,7 +22,7 @@ export async function issue(db: Db, a: A, tripDate = '2027-01-20') {
 }
 /** Pays a bank advance of ₹7,000 with a UTR, then records delivery and POD (accepted on `acc`). */
 export async function advanced(db: Db, a: A, tag: string, o: { payee?: string } = {}) {
-  const t = await issue(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+  const t = await issue(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
   if (o.payee) await setAdvancePayee(db, a.finch, adv.id, o.payee, 'Beneficiary chosen by Finance');
   const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
   await recordPayment(db, a.finch, b.id, { vendorId: o.payee ?? V.roadFleet, utr: `STLUTR${tag}`, paidOn: TODAY, amount: '7000' });

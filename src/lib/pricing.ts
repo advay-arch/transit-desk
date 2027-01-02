@@ -5,13 +5,15 @@ import { selectRate, type RateSelection } from './rates';
 import { effectiveBillingVendorId } from './eligibility';
 import { effectiveSettings, resolveAdvancePercent, contractTypeOf, type ContractType } from './workflow';
 import { CHARGES } from './masters/registry';
-import { isNonCement } from './business';
+import { isNonCement, runsOnDiesel } from './business';
 import { findDieselRate } from './fuel';
 
 export interface Blocker { code: string; message: string }
 export interface Quote {
   ok: boolean;
-  needsAdmin?: boolean;            // negative margin (or, on a cement ad hoc trip, no margin): only an Administrator can approve it
+  needsAdmin?: boolean;            // cost at 100% of the revenue or more, or a fixed vehicle below its minimum margin: only an Administrator can approve it
+  costHidden?: boolean;            // this copy was made for someone who may not see the vendor cost
+  noDiesel?: boolean;              // Settings, Business type rule: this type does not run on diesel
   nonCement?: boolean;             // the Operations Manager keys the vendor cost and charges while approving
   blockers: Blocker[];
   warnings?: Blocker[];            // e.g. cost above the cap but covered by an Administrator exception
@@ -63,15 +65,16 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
   if (sel.status === 'none' && !(adhocRevenue && !fixedVeh)) { blockers.push({ code: 'no_eligible_rate', message: fixedVeh && adhocRevenue ? 'A fixed vehicle needs a contract rate row for this client and lane: it supplies the vendor cost. ' + sel.reason : sel.reason }); return seal(q); }
   if (sel.status === 'ambiguous') {
     q.nonCement = sel.candidates.every((c) => isNonCement(c.business_type));
+    q.noDiesel = sel.candidates.every((c) => runsOnDiesel(c.business_type, settings.advance_policy.diesel_types) === false);
     blockers.push({ code: 'ambiguous_rate', message: 'More than one equivalent rate applies. Choose the rate line explicitly.' });
     q.candidates = sel.candidates.map((c) => ({ id: c.id, line_ref: c.line_ref }));
     return seal(q);
   }
   const r = sel.rate ?? { business_model: 'adhoc', advance_category: null, id: null, line_ref: '', revision: 0, signed_ref: null, applicable_from: trip.trip_date } as Record<string, any>;
   const nonCement = isNonCement(r.business_type); q.nonCement = nonCement;
+  const diesels = runsOnDiesel(r.business_type, settings.advance_policy.diesel_types); q.noDiesel = diesels === null ? trip.category === 'non_cement' : !diesels;
   const contractType = contractTypeOf({ category: trip.category ?? (nonCement ? 'non_cement' : r.advance_category), fixedVehicle: !!vehicle.fixed_vehicle, businessModel: r.business_model });
   q.contractType = contractType;
-  q.freightFixed = fixedVeh && !nonCement;
   if (sel.rate) q.rate = { id: r.id, line_ref: r.line_ref, revision: r.revision, business_model: r.business_model, signed_ref: r.signed_ref, applicable_from: r.applicable_from };
   if (sel.rate) q.policySource.rate = `${r.line_ref} rev ${r.revision}${r.signed_ref ? ` (${r.signed_ref})` : ''}`;
 
@@ -94,6 +97,7 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
     q.ok = true; q.components = { ...zero }; q.vendorCostSource = 'fixed_amount_approval';
     return seal(q);
   }
+  q.freightFixed = fixedVeh && !nonCement && rateVendorCost !== null; // a contract rate without the vendor's side leaves the cost to the manager
   if (adhocRevenue) {
     for (let i = blockers.length - 1; i >= 0; i--) if (['rate_incomplete', 'unsupported_basis'].includes(blockers[i].code)) blockers.splice(i, 1);
     base = big(trip.manual_revenue_paise);
@@ -131,34 +135,22 @@ export async function buildQuote(db: Db, actor: Actor, trip: Record<string, any>
     if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: 'The Operations Manager enters the vendor cost when approving the requisition' });
   } else if (!fixedVeh && typed !== null) { cost = typed; source = 'keyed_on_requisition'; }
   else {
-    cost = rateVendorCost;
-    if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: fixedVeh ? 'This fixed vehicle has no vendor rate on its contract row for this client and lane' : 'Enter the vendor cost for this ad hoc vehicle' });
+    cost = rateVendorCost ?? typed; if (rateVendorCost === null && typed !== null) source = 'keyed_by_operations_manager';
+    if (cost === null) blockers.push({ code: 'vendor_cost_missing', message: 'The Operations Manager enters the vendor cost when approving the requisition' });
   }
   const total = cost === null ? null : cost + extra; // the trip's full cost: vendor plus additional charges
   q.components = { base: base.toString(), charges: billed, extraCost, recordedOnly: {}, revenue: revenue.toString(), vendorCost: (cost ?? 0n).toString(), margin: (total === null ? 0n : revenue - total).toString() };
   q.vendorCostSource = source; q.policySource.vendorCostMode = source;
   if (total !== null && revenue > 0n) {
-    const pct = (Number(revenue - total) * 100 / Number(revenue)).toFixed(1);
-    if (fixedVeh && !nonCement) {
-      const minPct = String(settings.advance_policy.min_margin_fixed_pct ?? '5').trim() || '5'; // Administrator setting, up to 2 decimals
-      if ((revenue - total) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100))) {
-        q.needsAdmin = !trip.cap_exception_by;
-        const m = `A fixed vehicle must earn at least ${minPct}% margin. This trip earns ${pct}%. Only an Administrator can approve this.`;
-        if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${m} Approved.` }); else blockers.push({ code: 'fixed_min_margin', message: m });
-      }
-    } else if (nonCement ? total > revenue : revenue <= total) {
+    const pct = (Number(revenue - total) * 100 / Number(revenue)).toFixed(1); const share = (Number(total) * 100 / Number(revenue)).toFixed(1);
+    const minPct = String(settings.advance_policy.min_margin_fixed_pct ?? '5').trim() || '5'; // Administrator setting, up to 2 decimals
+    const thin = fixedVeh && !nonCement && (revenue - total) * 10000n < revenue * BigInt(Math.round(Number(minPct) * 100));
+    // The cost may reach or pass the revenue on any trip, but from 100% of it only the Administrator approves.
+    const held = total >= revenue ? { code: 'margin_not_positive', message: `The vendor cost with charges is ${share}% of the revenue. At 100% or more only the Administrator can approve this.` }
+      : thin ? { code: 'fixed_min_margin', message: `A fixed vehicle must earn at least ${minPct}% margin. This trip earns ${pct}%. Only an Administrator can approve this.` } : null;
+    if (held) {
       q.needsAdmin = !trip.cap_exception_by;
-      const m = `${nonCement ? 'Total cost is more than the revenue' : 'Revenue is not higher than the total cost'} (${pct}% margin). Only an Administrator can approve this.`;
-      if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${m} Approved.` }); else blockers.push({ code: 'margin_not_positive', message: m });
-    }
-  }
-  // Base-freight cap (owner map Q6/D-P2-03): vendor cost above the contract type's cap % of base freight holds the LR; only an Administrator exception releases it.
-  const capKey = ({ cement: 'cap_cement', non_cement: 'cap_non_cement', ad_hoc: 'cap_ad_hoc', fixed: null } as const)[contractType];
-  const capPct = capKey ? String(settings.advance_policy[capKey] ?? '').trim() : '';
-  if (cost !== null && base > 0n && capPct !== '') {
-    if (cost * 10000n > base * bp(capPct)) {
-      const m = `Vendor cost is above ${capPct}% of base freight. Only an Administrator can approve an exception.`;
-      if (trip.cap_exception_by) warnings.push({ code: 'cost_over_cap_excepted', message: `${m} Exception approved.` }); else blockers.push({ code: 'cost_over_cap', message: m });
+      if (trip.cap_exception_by) warnings.push({ code: 'margin_excepted', message: `${held.message} Approved.` }); else blockers.push(held);
     }
   }
   const pct = resolveAdvancePercent({ rateOverride: r.advance_override_pct, clientDefault: client.default_advance_pct, contractType, settings });

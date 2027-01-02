@@ -1,6 +1,6 @@
 // Phase 3: post-delivery adjustments. Client and vendor treatment stay separate; the issued LR is never changed.
 import type { Db } from './db';
-import { type Actor, requireAbility, isSelf, notOwner } from './access';
+import { type Actor, can, requireAbility, isSelf, notOwner } from './access';
 import { conflict, forbidden, invalid, notFound } from './errors';
 import { rupeesToPaise } from './money';
 import { clearException, ev, events } from './delivery';
@@ -15,12 +15,13 @@ export interface AdjustmentInput {
   actual?: string; reason?: string; evidence_ref?: string; is_additional?: boolean; advance_linked?: boolean; request_key?: string;
 }
 
-async function clean(db: Db, t: Row, i: AdjustmentInput) {
+async function clean(db: Db, actor: Actor, t: Row, i: AdjustmentInput) {
   const e: Record<string, string> = {};
   const category = i.category ?? ''; if (!CATEGORIES.some(([k]) => k === category)) e.category = 'Choose a category';
   const ce = i.client_effect || 'none', ve = i.vendor_effect || 'none';
   if (!['none', 'charge', 'credit'].includes(ce)) e.client_effect = 'Choose none, charge or credit';
   if (!['none', 'charge', 'recovery'].includes(ve)) e.vendor_effect = 'Choose none, charge or recovery';
+  if (ve === 'charge' && !can(actor, 'trip.cost.view')) e.vendor_effect = 'Invoicing does not enter vendor costs. The Operations Manager or Operations Head enters a charge by the vendor';
   if (ce === 'none' && ve === 'none') e.client_effect = 'Enter a client side, a vendor side, or both';
   const amt = (k: 'client_amount' | 'vendor_amount', effect: string) => {
     if (effect === 'none') return 0n;
@@ -50,7 +51,7 @@ export async function proposeAdjustment(db: Db, actor: Actor, tripId: string, in
   const key = `adj:${tripId}:${input.request_key ?? crypto.randomUUID()}`;
   const prior = (await db.query('select * from adjustments where org_id=$1 and event_key=$2', [actor.orgId, key])).rows[0];
   if (prior) return { ...prior, replayed: true };
-  const c = await clean(db, t, input);
+  const c = await clean(db, actor, t, input);
   return insertProposal(db, actor, tripId, c, key);
 }
 async function insertProposal(db: Db, actor: Actor, tripId: string, c: Awaited<ReturnType<typeof clean>>, key: string): Promise<Row> {
@@ -74,7 +75,7 @@ export async function clearDeliveryException(db: Db, actor: Actor, tripId: strin
   await clearException(db, actor, tripId, reason);
   if (!yes) return null;
   const pod = (await db.query('select reference from pod_records where trip_id=$1', [tripId])).rows[0];
-  const c = await clean(db, t, { category: d.exception_kind, client_effect: 'credit', client_amount: client.amount, reason: `Client deducts for ${d.exception_kind}: ${d.exception_note ?? reason.trim()}`, evidence_ref: pod?.reference || d.exception_note || reason });
+  const c = await clean(db, actor, t, { category: d.exception_kind, client_effect: 'credit', client_amount: client.amount, reason: `Client deducts for ${d.exception_kind}: ${d.exception_note ?? reason.trim()}`, evidence_ref: pod?.reference || d.exception_note || reason });
   return insertProposal(db, actor, tripId, c, `adj:${tripId}:clear:${d.id}:${d.revision}`);
 }
 
@@ -155,9 +156,10 @@ export async function resubmitAdjustment(db: Db, actor: Actor, id: string, input
   const a = (await db.query('select * from adjustments where id=$1 for update', [id])).rows[0];
   if (!a) throw notFound('Adjustment not found');
   const t = await loadTrip(db, actor, a.trip_id);
-  if (a.status !== 'returned') throw conflict('Only a returned adjustment can be revised');
+  if (!['returned', 'rejected'].includes(a.status)) throw conflict('Only a returned or rejected adjustment can be revised');
+  if (t.status === 'cancelled') throw conflict('This LR is cancelled, so its charges are closed');
   if (notOwner(actor, a.proposed_by)) throw forbidden('Only the person who proposed it can revise it');
-  const c = await clean(db, t, input);
+  const c = await clean(db, actor, t, input);
   const r = (await db.query(`update adjustments set category=$2, client_effect=$3, client_amount_paise=$4, vendor_effect=$5, vendor_amount_paise=$6, payer=$7, liable=$8, quoted_paise=$9, actual_paise=$10, advance_linked=$11, is_additional=$12, reason=$13, evidence_ref=$14, status='proposed', review_reason=null, reviewed_by=null where id=$1 returning *`,
     [id, c.category, c.ce, c.ca, c.ve, c.va, c.payer, c.liable, c.ca > 0n ? c.ca : c.va, c.actual, c.advanceLinked, c.additional, c.reason, c.evidence])).rows[0];
   await ev(db, actor, 'adjustment', id, 'resubmitted', { reason: c.reason });

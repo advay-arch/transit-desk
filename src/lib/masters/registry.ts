@@ -14,7 +14,7 @@ export interface Field {
   type: FieldType;
   required?: boolean;
   /** A document that can be attached beside this field; `kind` is the stored attachment kind. */
-  attach?: { kind: string; label: string };
+  attach?: { kind: string; label: string; required?: boolean };
   options?: { value: string; label: string }[]; // enum
   refEntity?: string;         // ref
   lookupEntity?: string;      // lookup: stored as the list entry's name (spelled as in the list), picked from a managed list
@@ -68,7 +68,7 @@ export const MANDATORY = [
   ['container_number', 'Container number'], ['seal_number', 'Seal number'], ['gate_in', 'Gate-in time'], ['gate_out', 'Gate-out time'],
 ].map(([key, label]) => ({ key, label }));
 /** Always optional on a requisition: no client can be set to require these. */
-export const NEVER_REQUIRED = ['shipment_ref', 'eway_valid_date'];
+export const NEVER_REQUIRED = ['shipment_ref', 'eway_valid_date', 'consignee_gstin'];
 /** Fields that no longer exist; old client records and files may still name them, so they are passed over. */
 const RETIRED_TRIP_FIELDS = ['portal_lr_ref'];
 /** Printed on the LR and compulsory on every requisition, whatever the client's switches say. */
@@ -125,8 +125,8 @@ export const MASTERS: Record<string, MasterDef> = {
     ],
   },
   truck_type: {
-    entity: 'truck_type', table: 'truck_types', label: 'Truck type', plural: 'Truck types', writeAbility: 'vehicle.write', nameField: 'name', importable: true,
-    fields: [{ key: 'name', label: 'Truck type', type: 'text', required: true, maxLen: 80, list: true }],
+    entity: 'truck_type', table: 'truck_types', label: 'Vehicle type', plural: 'Vehicle types', writeAbility: 'vehicle.write', nameField: 'name', importable: true,
+    fields: [{ key: 'name', label: 'Vehicle type', type: 'text', required: true, maxLen: 80, list: true }],
   },
   business_type: {
     entity: 'business_type', table: 'business_types', label: 'Business type', plural: 'Business types', writeAbility: 'rate.write', nameField: 'name', importable: true,
@@ -211,7 +211,7 @@ export const MASTERS: Record<string, MasterDef> = {
     fields: [
       { key: 'number', section: 'Vehicle', label: 'Vehicle number', type: 'text', attach: { kind: 'vehicle_rc', label: 'RC copy' }, required: true, maxLen: 20, pattern: /^[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}$/, patternMsg: 'Letters/digits without spaces, e.g. MH12AB1234', list: true },
       { key: 'primary_vendor_id', label: 'Primary vendor', type: 'ref', refEntity: 'vendor', required: true, list: true },
-      { key: 'vehicle_type', label: 'Truck type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Records, Truck types.' },
+      { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', help: 'Pick from the list. A missing type is added under Records, Vehicle Type.' },
       { key: 'rated_tonnes', label: 'Rated capacity (tonnes)', type: 'decimal' },
       { key: 'insurance_valid_to', attach: { kind: 'vehicle_insurance', label: 'Insurance copy' }, section: 'Documents', label: 'Insurance valid up to', type: 'date', required: true, list: true },
       { key: 'permit_valid_to', attach: { kind: 'vehicle_permit', label: 'Permit copy' }, label: 'Permit valid up to', type: 'date', required: true },
@@ -242,11 +242,11 @@ export const MASTERS: Record<string, MasterDef> = {
     entity: 'rate_line', table: 'rate_lines', label: 'Rate line', plural: 'Rate Master', writeAbility: 'rate.write', nameField: 'line_ref', clientScoped: 'client_id', importable: true,
     fields: [
       { key: 'line_ref', section: 'What the rate covers', label: 'Rate line reference', type: 'text', maxLen: 80, list: true, readOnlyOnEdit: true, help: 'Leave empty to number it automatically.' },
-      { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120, attach: { kind: 'contract', label: 'Signed contract' } },
+      { key: 'signed_ref', label: 'Signed contract reference', type: 'text', maxLen: 120, attach: { kind: 'contract', label: 'Contract copy', required: true } },
       { key: 'client_id', label: 'Client', type: 'ref', refEntity: 'client', required: true, list: true, readOnlyOnEdit: true },
-      { key: 'business_type', label: 'Business type', type: 'lookup', lookupEntity: 'business_type', na: true, list: true, help: 'NA means the rate is the same for every business type. Add types under Records, Business types.' },
+      { key: 'business_type', label: 'Business type', type: 'lookup', lookupEntity: 'business_type', required: true, list: true, help: 'Add types under Records, Business Type.' },
       { key: 'business_sub_type', label: 'Business sub type', type: 'lookup', lookupEntity: 'business_sub_type', na: true, list: true },
-      { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', na: true, list: true },
+      { key: 'vehicle_type', label: 'Vehicle type', type: 'lookup', lookupEntity: 'truck_type', required: true, list: true },
       { key: 'origin_place_id', label: 'Origin', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any origin.' },
       { key: 'destination_place_id', label: 'Destination', type: 'ref', refEntity: 'place', na: true, list: true, help: 'NA means any destination.' },
       { key: 'origin_address', label: 'Pickup (origin) address', type: 'text', maxLen: 200, help: 'Offered as the Consignor on a requisition.' },

@@ -50,7 +50,7 @@ describe('vendor KYC', () => {
 });
 
 describe('rates', () => {
-  const base = { client_id: FIX.client.buildco, business_model: 'flexible_per_tonne', applicable_from: '2027-01-01' };
+  const base = { business_type: 'Cement', vehicle_type: 'Truck 20ft', client_id: FIX.client.buildco, business_model: 'flexible_per_tonne', applicable_from: '2027-01-01' };
   it('refuses a rate with no price, and names the rate an identical one repeats', org(async (db, who) => {
     const a = await who(FIX.emp.ines);
     await expectAppError(createRecord(db, a, 'rate_line', base), 'validation', 'customer_rate_per_tonne_paise');

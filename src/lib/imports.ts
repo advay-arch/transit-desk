@@ -38,7 +38,7 @@ const norm = (h: string) => h.toLowerCase().replace(/\*/g, '').replace(/\s+/g, '
 export function canonicalHeaders(headers: string[], cols: { header: string; title: string }[]): string[] {
   const m = new Map<string, string>();
   for (const c of cols) { m.set(norm(c.title), c.header); m.set(norm(c.header), c.header); }
-  return headers.map((h) => m.get(norm(h)) ?? h);
+  return headers.map((h) => m.get(norm(h)) ?? m.get(norm(h).replace('truck type', 'vehicle type')) ?? h); // templates downloaded before the rename
 }
 export const titledColumns = (def: MasterDef) => columnsFor(def).map((c) => ({ header: c.header, title: titleOf(c), required: !!c.field?.required }));
 

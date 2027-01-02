@@ -8,7 +8,7 @@ describe('advance paid below the calculated amount', () => {
   for (const how of ['discount', 'later'] as const) it(`asks what the difference is and treats it as ${how}`, async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
-      const t = await issue(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      const t = await issue(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
       const pay = (amount: string, shortTreatment?: string) => recordPayment(db, a.finch, b.id, { vendorId: V.roadFleet, utr: `SHORTUTR${how.toUpperCase()}`, paidOn: TODAY, amount, shortTreatment });
       await expectAppError(pay('7000.01'), 'validation', 'amount');

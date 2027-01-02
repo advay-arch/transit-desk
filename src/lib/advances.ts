@@ -10,12 +10,12 @@ import { pumpDiscountOn } from './dated';
 import { getBankSnapshot } from './masters/vendor';
 import { isValidDate, istDate } from './time';
 import { formatInr, paiseToRupees, rupeesToPaise } from './money';
-import { reopenTripApproval, tripVisible, type Row } from './trips';
+import { tripVisible, type Row } from './trips';
 import { effectiveSettings } from './workflow';
 
 export const COMPONENTS = ['cash_trf', 'fastag', 'loading', 'unloading', 'bhatta', 'other'] as const;
 /** Who an advance decision is waiting on (shown to every role that can see the trip; amounts stay behind advance.view). */
-export const ADVANCE_WAITING: Record<string, string> = { draft: 'Requester', returned: 'Requester (revise once the Operations Head re-confirms the trip)', finance_review: 'Finance', pending_manager: 'Operations Manager', pending_admin: 'Administrator', pending_finance: 'Finance', approved: 'Finance (put on a sheet)', in_batch: 'Finance checker', verified: 'Finance (record payment)', paid: '—', cancelled: '—' };
+export const ADVANCE_WAITING: Record<string, string> = { draft: 'Operations', returned: 'Operations Manager (revise and resubmit)', finance_review: 'Finance', pending_manager: 'Operations Manager', pending_admin: 'Administrator', pending_finance: 'Finance', approved: 'Finance (put on a sheet)', in_batch: 'Finance checker', verified: 'Finance (record payment)', paid: '—', cancelled: '—' };
 export const ADVANCE_LABEL: Record<string, string> = {
   draft: 'Draft', finance_review: 'Finance review', pending_manager: 'Awaiting Operations Manager', pending_admin: 'Awaiting Administrator', pending_finance: 'Back with Finance (final)',
   approved: 'Approved, ready for a sheet', returned: 'Returned', in_batch: 'On a sheet', verified: 'Sheet verified', paid: 'Paid', cancelled: 'Cancelled with the LR',
@@ -94,7 +94,8 @@ export async function saveAdvance(db: Db, actor: Actor, tripId: string, raw: Adv
     if (!/^\d+(\.\d{1,2})?$/.test(lStr)) e.diesel_litres = 'Litres must have at most 2 decimals';
     else litres = BigInt(Math.round(Number(lStr) * 100));
   }
-  if (litres > 0n) {
+  if (litres > 0n && q.noDiesel) e.diesel_litres = 'This business type takes no diesel';
+  else if (litres > 0n) {
     pump = raw.pump_id ? (await db.query('select * from petrol_pumps where id=$1 and status=$2', [raw.pump_id, 'active'])).rows[0] : undefined;
     if (!pump) e.pump_id = 'Select an active petrol pump for diesel';
     else {
@@ -129,6 +130,8 @@ export async function saveAdvance(db: Db, actor: Actor, tripId: string, raw: Adv
   let a: Row;
   if (existing) {
     a = (await db.query(`update advances set basis=$2, basis_amount_paise=$3, pct=$4, pct_source=$5, target_paise=$6, diesel_litres=$7, diesel_rate_paise=$8, diesel_rate_source=$9, diesel_rate_id=$10, diesel_rate_reason=$11, pump_id=$12, diesel_paise=$13, diesel_discount_paise=$14, cash_trf_paise=$15, fastag_paise=$16, loading_paise=$17, unloading_paise=$18, bhatta_paise=$19, other_paise=$20, total_paise=$21, bank_paise=$22, vendor_id=$23, status='draft', revision=revision+1, updated_at=now() where id=$1 returning *`, [existing.id, ...vals])).rows[0];
+    // a returned one now belongs to whoever revised it: they submit it, and cannot approve their own figures
+    if (existing.status === 'returned') a = (await db.query('update advances set requested_by=$2 where id=$1 returning *', [existing.id, actor.employeeId])).rows[0];
     await db.query(`update reimbursable_actuals set status='rejected', note='superseded by a revised request' where advance_id=$1 and status='staged'`, [existing.id]);
   } else {
     a = (await db.query(`insert into advances (org_id, trip_id, requested_by, basis, basis_amount_paise, pct, pct_source, target_paise, diesel_litres, diesel_rate_paise, diesel_rate_source, diesel_rate_id, diesel_rate_reason, pump_id, diesel_paise, diesel_discount_paise, cash_trf_paise, fastag_paise, loading_paise, unloading_paise, bhatta_paise, other_paise, total_paise, bank_paise, vendor_id)
@@ -150,8 +153,8 @@ export async function autoAdvance(db: Db, actor: Actor, approver: string, t: Row
   const s = q.split; if (!s || t.charges?.no_advance === '1' || !q.advance || BigInt(q.advance.target) <= 0n) return;
   const target = BigInt(q.advance.target); const diesel = BigInt(s.diesel);
   const discount = s.pumpId ? (Number(s.litres) ? (BigInt(Math.round(Number(s.litres) * 100)) * BigInt(await pumpDiscountOn(db, s.pumpId, t.trip_date)) + 50n) / 100n : 0n) : 0n;
-  // whoever raised the trip corrects a returned advance; if they cannot request one, the approver who cleared the cost can
-  const requestedBy = can(await loadActor(db, t.created_by), 'advance.request') ? t.created_by : approver;
+  // recorded against whoever raised the trip, so the approver stays free to approve it; if it is returned, whoever enters the trip's costs corrects it
+  const requestedBy = (await loadActor(db, t.created_by).catch(() => null))?.status === 'active' ? t.created_by : approver;
   const a = (await db.query(`insert into advances (org_id, trip_id, requested_by, basis, basis_amount_paise, pct, pct_source, target_paise, diesel_litres, diesel_rate_paise, diesel_rate_source, diesel_rate_id, pump_id, diesel_paise, diesel_discount_paise, cash_trf_paise, fastag_paise, loading_paise, unloading_paise, bhatta_paise, other_paise, total_paise, bank_paise, vendor_id, contract_type, status)
     values ($1,$2,$3,'quote',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$7,$21,$22,$23,$24) returning *`,
     [actor.orgId, t.id, requestedBy, q.components.vendorCost, q.advance.pct, q.advance.source, target.toString(), s.litres, s.ratePaise, s.rateSource, s.rateId, s.pumpId, s.diesel, discount.toString(), s.cashTrf, s.fastag, s.loading, s.unloading, s.bhatta, s.other, (target - diesel).toString(), t.billing_vendor_id, q.contractType ?? null, 'finance_review'])).rows[0];
@@ -171,7 +174,7 @@ export async function submitAdvance(db: Db, actor: Actor, id: string): Promise<R
   const { a, t } = await load(db, actor, id, true);
   if (!['draft', 'returned'].includes(a.status)) throw conflict('This advance has already been submitted');
   if (t.status !== 'issued') throw conflict('The returned advance first needs Trip Approval to re-confirm this trip');
-  if (notOwner(actor, a.requested_by)) throw forbidden('Only the requester can submit this advance');
+  if (a.status !== 'returned' && notOwner(actor, a.requested_by)) throw forbidden('Only the requester can submit this advance'); // a returned one goes back to whoever enters the trip's costs
   if (BigInt(a.total_paise) !== BigInt(a.target_paise)) throw invalid({ total: `Components total ${formatInr(a.total_paise)} but the target is ${formatInr(a.target_paise)}. Allocate the difference.` });
   if (BigInt(a.total_paise) <= 0n) throw invalid({ total: 'There is no advance to request' });
   return move(db, actor, a, t, 'finance_review', 'submitted');
@@ -187,7 +190,6 @@ async function move(db: Db, actor: Actor, a: Row, t: Row, to: string, kind: stri
   const r = (await db.query(`update advances set status=$2, updated_at=now()${set} where id=$1 returning *`, [a.id, to])).rows[0];
   await ev(db, actor, a.id, kind, a.status, to, reason);
   await audit(db, actor, { entityType: 'advance', entityId: a.id, action: kind, from: a.status, to, reason, scope: { clientId: t.client_id } });
-  if (to === 'returned') await reopenTripApproval(db, actor, t, reason); // the trip is re-confirmed before the advance is revised
   return r as Row;
 }
 const needReason = (reason?: string) => { if (!reason?.trim()) throw invalid({ reason: 'Give a reason' }); };
@@ -204,7 +206,7 @@ export async function financeDecide(db: Db, actor: Actor, id: string, decision: 
   const { a, t } = await load(db, actor, id, true);
   notRequester(actor, a);
   if (!['finance_review', 'pending_finance'].includes(a.status)) throw conflict('This advance is not with Finance');
-  if (decision === 'return') { needReason(reason); return move(db, actor, a, t, a.status === 'pending_finance' ? 'pending_admin' : 'returned', 'finance_returned', reason); } // one step back, to whoever sent it
+  if (decision === 'return') { needReason(reason); return move(db, actor, a, t, 'returned', 'finance_returned', reason); } // at every stage: straight back to the requester
   const route = await tripRouting(db, a);
   if (a.status === 'pending_finance') {
     if (decision === 'escalate') throw conflict('The advance has already been through the escalation chain');
@@ -223,7 +225,7 @@ export async function managerDecide(db: Db, actor: Actor, id: string, decision: 
   const { a, t } = await load(db, actor, id, true);
   notRequester(actor, a);
   if (a.status !== 'pending_manager') throw conflict('This advance is not awaiting the Operations Manager');
-  if (decision === 'return') { needReason(reason); return move(db, actor, a, t, 'finance_review', 'manager_returned', reason); }
+  if (decision === 'return') { needReason(reason); return move(db, actor, a, t, 'returned', 'manager_returned', reason); }
   await refuseReturnedAdvance(db, actor, a);
   return move(db, actor, a, t, 'pending_admin', 'manager_approved', reason);
 }
@@ -232,7 +234,7 @@ export async function adminDecide(db: Db, actor: Actor, id: string, decision: 'a
   const { a, t } = await load(db, actor, id, true);
   notRequester(actor, a);
   if (a.status !== 'pending_admin') throw conflict('This advance is not awaiting the Administrator');
-  if (decision === 'return') { needReason(reason); return move(db, actor, a, t, 'pending_manager', 'admin_returned', reason); }
+  if (decision === 'return') { needReason(reason); return move(db, actor, a, t, 'returned', 'admin_returned', reason); }
   return move(db, actor, a, t, 'pending_finance', 'admin_approved', reason);
 }
 export async function reviewReimbursable(db: Db, actor: Actor, id: string, decision: 'accepted' | 'rejected'): Promise<Row> {
@@ -332,6 +334,9 @@ export async function verifyBatch(db: Db, actor: Actor, id: string, decision: 'v
   const rows = (await db.query('select br.*, a.revision cur_rev, a.status from advance_batch_rows br join advances a on a.id=br.advance_id where br.batch_id=$1', [id])).rows;
   if (decision === 'return') {
     needReason(reason);
+    // the bank may already have the file: a second sheet for the same LRs could pay the vendor twice
+    const sent = (await db.query(`select bb.batch_no from bank_batch_lines l join bank_batches bb on bb.id=l.batch_id where l.advance_batch_id=$1 and l.active and bb.status='released' limit 1`, [id])).rows[0];
+    if (sent) throw conflict(`Bank file ${sent.batch_no} for this sheet has been downloaded, so the bank may already be paying it. Record the payment, or cancel that bank batch first if the file was never uploaded.`);
     for (const r of rows) { await db.query(`update advances set status='approved', updated_at=now() where id=$1`, [r.advance_id]); await ev(db, actor, r.advance_id, 'sheet_returned', r.status, 'approved', reason); }
     await db.query('delete from advance_batch_rows where batch_id=$1', [id]);
     const out = (await db.query(`update advance_batches set status='returned', return_reason=$2, verified_by=$3, verified_at=now() where id=$1 returning *`, [id, reason, actor.employeeId])).rows[0];
@@ -468,7 +473,7 @@ export async function recoveryInfo(db: Db, actor: Actor, tripId: string) {
 
 /** The requester sees the advance target and their own advance (not revenue or margin); Finance, managers and Admin see every advance in scope. */
 export async function advanceContext(db: Db, actor: Actor, tripId: string) {
-  if (!can(actor, 'advance.request') && !can(actor, 'advance.view')) return null;
+  if (!can(actor, 'trip.cost.view') || (!can(actor, 'advance.request') && !can(actor, 'advance.view'))) return null; // the amounts are the vendor cost and charges
   const t = await tripFor(db, actor, tripId);
   if (t.status !== 'issued' || !t.quote) return null;
   const a = (await db.query('select * from advances where trip_id=$1', [tripId])).rows[0] ?? null;
@@ -478,7 +483,7 @@ export async function advanceContext(db: Db, actor: Actor, tripId: string) {
   const short = own ? (await db.query(`select (br.bank_paise - pa.amount_paise)::text short, p.short_treatment how from payment_allocations pa join advance_batch_rows br on br.id=pa.batch_row_id join advance_payments p on p.id=pa.payment_id
     where pa.advance_id=$1 and p.status='recorded' and br.bank_paise > pa.amount_paise`, [a.id])).rows[0] ?? null : null;
   const pumps = (await db.query(`select id, name, location from petrol_pumps where status='active' order by name`)).rows;
-  return { short, target: t.quote.advance, advance: own ? a : null, events, reimbursables, pumps, routing: a ? (await tripRouting(db, a)).route : null, mine: isSelf(actor, a?.requested_by) };
+  return { short, target: t.quote.advance, advance: own ? a : null, events, reimbursables, pumps, routing: a ? (await tripRouting(db, a)).route : null, mine: isSelf(actor, a?.requested_by) || (a?.status === 'returned' && can(actor, 'advance.request')) };
 }
 
 /** D-P2-02: Finance chooses who is paid the advance. It is stored apart from the GST-billing vendor, which stays on the trip. Allowed until the advance is on a sheet. */

@@ -11,7 +11,7 @@ const BASE = (over: any) => ({ client_id: FIX.client.buildco, vehicle_busy_reaso
 describe('additional charges', () => {
   it('are always a cost, billed only for the claimable amount, and never raise the advance', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = { finch: await loadActor(db, FIX.emp.finch), omar: await loadActor(db, FIX.emp.omar) };
+      const a = { finch: await loadActor(db, FIX.emp.finch), omar: await loadActor(db, FIX.emp.hari) }; // charges are kept only from someone who may see the vendor cost
       const q = async (charges: Record<string, string>, ref: string) => buildQuote(db, a.finch, await saveRequisition(db, a.omar, BASE({ hard_lr_ref: ref, charges })));
       const none = await q({}, 'CHG-0');
       const absorbed = await q({ unloading: '500' }, 'CHG-1');

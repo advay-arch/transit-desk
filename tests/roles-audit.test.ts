@@ -41,12 +41,12 @@ describe('the reporting line', () => {
   }));
   it('shows the Administrator work left by someone who has gone; nobody else', org(async (db, a) => {
     const t = await raise(db, a.omar, 'ROLE-4'); await reviewRequisition(db, a.north, t.id, 'return', 'Fix it');
-    await allocateWork(db, a.hari, { itemType: 'pod', subjectType: 'trip', subjectId: t.id, assigneeId: a.omar.employeeId, approverId: a.ines.employeeId });
+    await allocateWork(db, a.hari, { itemType: 'milestone', subjectType: 'trip', subjectId: t.id, assigneeId: a.omar.employeeId, approverId: a.ines.employeeId });
     const left = async (who: any) => (await approvalQueues(db, who)).find((q) => q.key === 'team-left')?.items.length;
     expect(await left(a.asha)).toBe(0); await off(db, a.asha, a.omar.employeeId); expect(await left(a.asha)).toBe(2); expect(await left(a.hari)).toBeUndefined();
   }));
   it('people see only their own tasks unless they give out work', org(async (db, a) => {
-    const t = await raise(db, a.omar, 'ROLE-5'); await allocateWork(db, a.hari, { itemType: 'pod', subjectType: 'trip', subjectId: t.id, assigneeId: a.omar.employeeId, approverId: a.ines.employeeId });
+    const t = await raise(db, a.omar, 'ROLE-5'); await allocateWork(db, a.hari, { itemType: 'milestone', subjectType: 'trip', subjectId: t.id, assigneeId: a.omar.employeeId, approverId: a.ines.employeeId });
     expect(await listAllocations(db, a.hari)).toHaveLength(1); expect(await listAllocations(db, a.ines)).toHaveLength(1); expect(await listAllocations(db, a.casey)).toHaveLength(0);
   }));
   it('a Finance Head with a limit can be moved to another job', org(async (db, a) => {

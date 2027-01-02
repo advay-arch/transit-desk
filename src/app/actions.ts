@@ -14,7 +14,8 @@ import { MASTERS, masterDef, type MasterDef } from '@/lib/masters/registry';
 import { saveAttachment } from '@/lib/files';
 import { rejectImport, sameRate, titledColumns } from '@/lib/imports';
 import { formToRaw } from '@/lib/form';
-import { createRecord, deleteRecord, loadStandardList, setArchived, updateRecord } from '@/lib/masters/service';
+import { nextTabs } from '@/lib/record-tabs';
+import { createRecord, defFor, deleteRecord, loadStandardList, setArchived, updateRecord } from '@/lib/masters/service';
 import { saveBank, setKyc, setPlacement } from '@/lib/masters/vendor';
 import { approveRate } from '@/lib/rates';
 import { addPumpDiscount } from '@/lib/dated';
@@ -59,10 +60,12 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
   const requestId = String(fd.get('request_id') ?? '') || undefined;
   let target: string;
   try {
+    let next: string | undefined; // a new record leads to the next tab; a change or a revision stays on its record
     const row = await run(async (db, actor) => {
-      const raw = formToRaw(def, fd);
+      if (!id && !fd.get('supersedes')) next = nextTabs(actor, entity)[0]?.href;
+      const raw = formToRaw(defFor(actor, def, !id), fd); // the form this person was given: a locked box is not a change to blank
       const lanes = !id && entity === 'rate_line' ? lanesOf(fd) : [];
-      if (lanes.length) return createLanes(db, actor, raw, lanes, requestId, String(fd.get('supersedes') ?? '') || undefined);
+      if (lanes.length) return createLanes(db, actor, raw, lanes, fd, requestId, String(fd.get('supersedes') ?? '') || undefined);
       const row = id ? await updateRecord(db, actor, entity, id, raw, { expectedRevision: Number(fd.get('expected_revision')) || undefined, reason: String(fd.get('reason') ?? '') || undefined, requestId })
         : await createRecord(db, actor, entity, raw, { requestId, supersedes: String(fd.get('supersedes') ?? '') || undefined });
       if (!(row as { replayed?: boolean }).replayed) {
@@ -74,7 +77,11 @@ export async function saveMaster(entity: string, id: string | null, _p: FormStat
       return row;
     });
     revalidatePath(`/masters/${entity}`);
-    target = entity === 'business_sub_type' ? `/masters/business_type/${row.business_type_id}?saved=1` : entity === 'rate_line' && (row as { rows?: number }).rows! > 1 ? `/masters/client/${row.client_id}?saved=1#rates` : entity === 'client' && fd.get('then') === 'rates' ? `/clients/${row.id}/rates?new=1` : `/masters/${entity}/${row.id}?saved=1`;
+    target = entity === 'business_sub_type' ? `/masters/business_type/${row.business_type_id}?saved=1` 
+      : /^\/masters\/(vehicle|rate_line)\/new(\?[\w=&-]*)?$/.test(String(fd.get('back') ?? '')) ? String(fd.get('back')) // came here to add something missing from that form
+        : entity === 'client' && fd.get('then') === 'rates' ? `/clients/${row.id}/rates?new=1`
+        : next ? `${next}?from=${entity}&rec=${row.id}`
+          : entity === 'rate_line' && (row as { rows?: number }).rows! > 1 ? `/masters/client/${row.client_id}?saved=1#rates` : `/masters/${entity}/${row.id}?saved=1`;
   } catch (e) { return toState(e, { ...formToRaw(def, fd), sub_type: String(fd.get('sub_type') ?? ''), ...(entity === 'rate_line' ? { lanes: lanesOf(fd) } : {}) }); } // echo input so a validation error never wipes what the user typed
   redirect(target);
 }
@@ -101,13 +108,13 @@ async function saveNewVendorBank(db: Db, actor: Actor, vendorId: string, fd: For
   }
 }
 
-/** A validity date is only as good as its document: the record is not saved until every one has its copy. (Bulk imports carry no files.) */
+/** A validity date is only as good as its document, and a rate as its contract: the record is not saved until each has its copy. (Bulk imports carry no files.) */
 async function requireProofs(db: Db, def: MasterDef, row: Record<string, any>) {
-  const need = def.fields.filter((f) => f.type === 'date' && f.attach && row[f.key]);
+  const need = def.fields.filter((f) => f.attach && (f.attach.required || (f.type === 'date' && row[f.key])));
   if (!need.length) return;
   const have = new Set((await db.query('select kind from attachments where owner_type=$1 and owner_id=$2', [def.entity, row.id])).rows.map((r) => r.kind));
   const missing = need.filter((f) => !have.has(f.attach!.kind));
-  if (missing.length) throw invalid(Object.fromEntries(missing.map((f) => [`file.${f.attach!.kind}`, `Attach the ${f.attach!.label.toLowerCase()}. It is needed to save`])), 'Attach the documents for the validity dates. Nothing was saved.');
+  if (missing.length) throw invalid(Object.fromEntries(missing.map((f) => [`file.${f.attach!.kind}`, `Attach the ${f.attach!.label.toLowerCase()}. It is needed to save`])), 'A document is missing. Nothing was saved.');
 }
 
 /** Documents chosen beside a field are saved with the record: a refused file saves neither. */
@@ -133,7 +140,7 @@ function lanesOf(fd: FormData): Record<string, string>[] {
 }
 
 /** One rate line per row, inside one transaction: a bad row saves none of them and says which row it is. */
-async function createLanes(db: Db, actor: Actor, raw: Record<string, any>, lanes: Record<string, string>[], requestId?: string, supersedes?: string) {
+async function createLanes(db: Db, actor: Actor, raw: Record<string, any>, lanes: Record<string, string>[], fd: FormData, requestId?: string, supersedes?: string) {
   let first: Record<string, any> | undefined; const seen = new Set<string>();
   for (const [i, lane] of lanes.entries()) {
     const key = `${lane.origin_place_id}|${lane.destination_place_id}`;
@@ -142,6 +149,7 @@ async function createLanes(db: Db, actor: Actor, raw: Record<string, any>, lanes
       const row = await createRecord(db, actor, 'rate_line', { ...raw, ...lane, line_ref: raw.line_ref && lanes.length > 1 ? `${raw.line_ref}-${i + 1}` : raw.line_ref }, { requestId: requestId && `${requestId}-${i}`, supersedes });
       const clash = supersedes || row.replayed ? null : await sameRate(db, row.id);
       if (clash) throw invalid({ destination_place_id: clash }, clash);
+      if (!row.replayed) { await saveFormFiles(db, actor, masterDef('rate_line'), row.id, fd); await requireProofs(db, masterDef('rate_line'), row); } // the contract covers every row
       first ??= row;
     } catch (e) {
       if (!(e instanceof AppError)) throw e;
@@ -216,15 +224,18 @@ export async function cancelScheduledAction(id: string, seq: number, _p: FormSta
 }
 
 export async function settingsAction(group: SettingGroup, _p: FormState, fd: FormData): Promise<FormState> {
-  const raw = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v)]));
+  const raw: Record<string, any> = Object.fromEntries([...fd.entries()].map(([k, v]) => [k, String(v)]));
+  if (fd.has('diesel_types')) raw.diesel_types = fd.getAll('diesel_types').map(String).filter(Boolean); // the hidden blank says "none ticked"
   const nowIst = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 16);
   if (raw.effective_from && raw.effective_from < nowIst) return { ok: false, message: 'Nothing was saved', errors: { effective_from: '“Starts from” is in the past. Leave it empty to apply the change now, or choose a later time' }, values: raw };
   try { await run((db, a) => saveSettings(db, a, group, raw, { effectiveFromIst: raw.effective_from || undefined, reason: raw.reason || undefined })); revalidatePath('/', 'layout'); return { ok: true, message: 'Saved' }; }
   catch (e) { return toState(e); }
 }
 export async function dieselSubmit(_p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => submitDiesel(db, a, { rate_date: String(fd.get('rate_date')), location: String(fd.get('location')), state: String(fd.get('state')), rate: String(fd.get('rate')) })); revalidatePath('/fuel'); return { ok: true, message: 'Submitted for Finance review' }; }
+  let next: string | undefined;
+  try { await run(async (db, a) => { await submitDiesel(db, a, { rate_date: String(fd.get('rate_date')), location: String(fd.get('location')), state: String(fd.get('state')), rate: String(fd.get('rate')) }); next = nextTabs(a, 'diesel')[0]?.href; }); revalidatePath('/fuel'); }
   catch (e) { return toState(e); }
+  redirect(next ? `${next}?from=diesel` : '/fuel?sent=1');
 }
 export async function dieselReview(id: string, decision: 'approved' | 'rejected', _p: FormState, fd: FormData): Promise<FormState> {
   try { await run((db, a) => reviewDiesel(db, a, id, decision, String(fd.get('reason') ?? ''))); revalidatePath('/fuel'); return { ok: true, message: decision === 'approved' ? 'Approved' : 'Rejected' }; }
@@ -236,7 +247,7 @@ export async function allocateAction(_p: FormState, fd: FormData): Promise<FormS
   catch (e) { return toState(e); }
 }
 export async function correctTripAction(id: string, _p: FormState, fd: FormData): Promise<FormState> {
-  try { await run((db, a) => correctTrip(db, a, id, { driver_id: String(fd.get('driver_id') ?? ''), consignee: String(fd.get('consignee') ?? ''), hard_lr_ref: String(fd.get('hard_lr_ref') ?? '') })); revalidatePath(`/trips/${id}`); return { ok: true, message: 'Saved. The approval is now used up.' }; }
+  try { await run((db, a) => correctTrip(db, a, id, { driver_id: String(fd.get('driver_id') ?? ''), consignee: String(fd.get('consignee') ?? ''), hard_lr_ref: fd.has('hard_lr_ref') ? String(fd.get('hard_lr_ref')) : undefined })); revalidatePath(`/trips/${id}`); return { ok: true, message: 'Saved. The approval is now used up.' }; }
   catch (e) { return toState(e); }
 }
 export async function closeTaskAction(id: string, to: 'done' | 'cancelled', _p: FormState): Promise<FormState> {

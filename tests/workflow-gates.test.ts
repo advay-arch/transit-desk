@@ -1,6 +1,6 @@
 // Linked-flow gates: invoicing needs a cleared advance and the right POD; vendor F&F needs an issued, ledger-posted client invoice; new trips pause above Rs 1,00,000 of unproven revenue.
 import { describe, expect, it } from 'vitest';
-import { saveRequisition, submitRequisition, reviewTrip, confirmZeroAdvance, getTrip, listTrips, reviewRequisition, escalateReview, approveCapException } from '../src/lib/trips';
+import { saveRequisition, submitRequisition, confirmZeroAdvance, reviewRequisition, escalateReview, approveCapException } from '../src/lib/trips';
 import { saveAdvance, submitAdvance, financeDecide, createBatch, verifyBatch, recordPayment } from '../src/lib/advances';
 import { createInvoice, approveInvoice, rejectInvoice, eligibleLrs, lrBlockers } from '../src/lib/invoices';
 import { previewSettlement, prepareSettlement, approveSettlement } from '../src/lib/settlements';
@@ -10,7 +10,6 @@ import { updateRecord } from '../src/lib/masters/service';
 import { paiseToRupees } from '../src/lib/money';
 import { podRevenueHold, holdMessage, holdsFor, VENDOR_HOLD_LIMIT_PAISE, CLIENT_HOLD_LIMIT_PAISE } from '../src/lib/podhold';
 import { commitAny, previewAny, HISTORY } from '../src/lib/history-import';
-import { loadActor } from '../src/lib/access';
 import { FIX, inOrg, expectAppError } from './helpers';
 import { actors, settings, issue, advanced, pod, D_, V, TODAY, EXTRA } from './settlement-helpers';
 import type { Db } from '../src/lib/db';
@@ -38,18 +37,16 @@ describe('invoicing needs a cleared advance and the right POD', () => {
     });
   });
 
-  it('a draft, returned, unpaid or reopened advance blocks; revision and payment clear it; approval rechecks; withdrawing a zero confirmation blocks again', async () => {
+  it('a draft, returned, or unpaid advance blocks; revision and payment clear it; approval rechecks; withdrawing a zero confirmation blocks again', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
       const t = await issue(db, a); const lr = t.lr_no;
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' });
-      expect(await why(db, t.id)).toMatch(/advance is a draft/); await submitAdvance(db, a.omar, adv.id);
+      const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' });
+      expect(await why(db, t.id)).toMatch(/advance is a draft/); await submitAdvance(db, a.hari, adv.id);
       expect(await why(db, t.id)).toMatch(/advance is with Finance/);
       await financeDecide(db, a.finch, adv.id, 'return', 'Wrong beneficiary');
-      expect(await why(db, t.id)).toMatch(/Trip Approval was reopened/); // the LR is not issued-and-clear while it is back with Trip Approval
-      await reviewTrip(db, a.hari, t.id, 'approve');
       expect(await why(db, t.id)).toMatch(/advance was returned and has not been revised and paid/);
-      await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       expect(await why(db, t.id)).toMatch(/approved but not on a payment sheet/);
       const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
       expect(await why(db, t.id)).toMatch(/verified but not yet paid/);
@@ -61,7 +58,7 @@ describe('invoicing needs a cleared advance and the right POD', () => {
       // approval rechecks: Finance confirmed zero, an invoice was drafted, then an advance was requested after all
       const z = await issue(db, a); await accepted(db, a, z.id); await confirmZeroAdvance(db, a.finch, z.id, 'none');
       const draft = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-01-22', trip_ids: [z.id] }, D_('2027-01-22'));
-      await saveAdvance(db, a.omar, z.id, { cash_trf: '7000' }); // withdraws the zero confirmation
+      await saveAdvance(db, a.hari, z.id, { cash_trf: '7000' }); // withdraws the zero confirmation
       expect((await tripRow(db, z.id)).advance_zero_at).toBeNull();
       await expectAppError(approveInvoice(db, a.casey, draft.id, D_('2027-01-22')), 'validation', /advance is a draft/);
     });
@@ -185,38 +182,6 @@ describe('the POD revenue hold: Rs 1,00,000 per vendor, Rs 25,00,000 per client'
   });
 });
 
-describe('a reopened trip: re-confirmation validates placement and the right roles see it', () => {
-  it('a lapsed permit refuses re-confirmation on vehicle_id, keeping the LR; fixing it lets the same LR be re-confirmed', async () => {
-    await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); await settings(db, a);
-      const t = await issue(db, a); const lr = t.lr_no;
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'return', 'Wrong beneficiary');
-      expect((await tripRow(db, t.id)).status).toBe('trip_submitted');
-      await db.query(`update vehicles set permit_valid_to='2027-01-01' where id=$1`, [FIX.vehicle.v1]); // lapses before the trip date
-      await expectAppError(reviewTrip(db, a.hari, t.id, 'approve'), 'validation', 'vehicle_id');
-      expect(await tripRow(db, t.id)).toMatchObject({ status: 'trip_submitted', lr_no: lr });
-      await db.query(`update vehicles set permit_valid_to='2027-12-31' where id=$1`, [FIX.vehicle.v1]);
-      expect(await reviewTrip(db, a.hari, t.id, 'approve')).toMatchObject({ status: 'issued', lr_no: lr });
-    });
-  });
-
-  it('the creator, in-scope manager, Operations Head, Finance and Administrator can open it and find it under Trip Approval; an out-of-scope manager cannot', async () => {
-    await inOrg(FIX.orgA, async (db) => {
-      const a = { ...(await actors(db)), south: await loadActor(db, FIX.emp.manager_south) }; await settings(db, a);
-      const t = await issue(db, a);
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'return', 'Wrong beneficiary');
-      const listed = async (who: any) => (await listTrips(db, who, { stage: 'trip', limit: 200 }) as any).rows.some((r: any) => r.id === t.id);
-      for (const who of [a.omar, a.north, a.hari, a.finch, a.asha]) {
-        expect(await listed(who), who.role).toBe(true);
-        expect((await getTrip(db, who, t.id) as any).trip.lr_no).toBe(t.lr_no);
-      }
-      expect(await listed(a.south)).toBe(false);
-      await expectAppError(getTrip(db, a.south, t.id), 'not_found');
-      await expectAppError(reviewTrip(db, a.south, t.id, 'approve'), 'not_found');
-    });
-  });
-});
-
 describe('a returned requisition', () => {
   it('shows the reviewer\u2019s comment on the requisitioner\u2019s to-do list', async () => {
     await inOrg(FIX.orgA, async (db) => {
@@ -230,18 +195,15 @@ describe('a returned requisition', () => {
   });
 });
 
-describe('a return goes back one step', () => {
-  it('Administrator to the Manager who sent it up, then the Manager to the Executive; nothing can be approved while it is back', async () => {
+describe('a return goes to the creator', () => {
+  it('from whichever level it reached; nothing can be approved while it is back', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
       const t = await saveRequisition(db, a.omar, { hard_lr_ref: `CHAIN-${Date.now()}`, client_id: FIX.client.buildco, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', consignee: 'Chain', tonnes: '10', transit_days: '2', extra: EXTRA });
       await submitRequisition(db, a.omar, t.id);
       await escalateReview(db, a.north, t.id, 'Needs a look'); await escalateReview(db, a.hari, t.id, 'Margin');
-      expect(await reviewRequisition(db, a.asha, t.id, 'return', 'Head to recheck')).toMatchObject({ status: 'requisition_submitted', review_level: 'operations_head' });
-      await expectAppError(reviewRequisition(db, a.asha, t.id, 'approve'), 'conflict', /returned/);
-      await expectAppError(approveCapException(db, a.asha, t.id, 'no'), 'conflict', /returned/);
-      expect(await reviewRequisition(db, a.hari, t.id, 'return', 'Manager to recheck')).toMatchObject({ status: 'requisition_submitted', review_level: 'manager' });
-      expect((await reviewRequisition(db, a.north, t.id, 'return', 'Fix the rate')).status).toBe('requisition_returned');
+      expect(await reviewRequisition(db, a.asha, t.id, 'return', 'Head to recheck')).toMatchObject({ status: 'requisition_returned' });
+      await expectAppError(reviewRequisition(db, a.asha, t.id, 'approve'), 'conflict');
       await expectAppError(approveCapException(db, a.asha, t.id, 'no'), 'conflict', /back with the requisitioner/);
     });
   });

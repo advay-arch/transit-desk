@@ -3,7 +3,7 @@ import { type Actor, clientInScope, requireAbility } from './access';
 import { forbidden, notFound } from './errors';
 import { effectiveSettings, resolveAdvancePercent } from './workflow';
 import { selectRate, type RateQuery, type RateSelection } from './rates';
-import { MANDATORY } from './masters/registry';
+import { MANDATORY, NEVER_REQUIRED } from './masters/registry';
 
 export interface Issue { code: string; message: string }
 
@@ -69,7 +69,7 @@ export async function preLoadingCheck(db: Db, actor: Actor, p: PreLoadingInput) 
     rate,
     billingVendorId: veh.billingVendorId,
     obligations: {
-      requiredTripFields: MANDATORY.filter((m) => client.mandatory_fields?.[m.key] === true).map((m) => m.key),
+      requiredTripFields: MANDATORY.filter((m) => client.mandatory_fields?.[m.key] === true && !NEVER_REQUIRED.includes(m.key)).map((m) => m.key),
       pod: { mode: client.pod_mode, days: podDays, daysSource: podSource, routeHardCopy: !!route?.hard_copy_pod },
       credit: { days: client.credit_days, startChoice: client.credit_start, dueDateRule: 'actual_submission_date_plus_saved_credit_days' },
       vendorCost: { mode: client.vendor_cost_mode, sharePct: client.vendor_share_pct },

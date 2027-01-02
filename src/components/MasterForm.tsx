@@ -26,8 +26,8 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
   files?: { id: string; kind: string; original_name: string }[];
   /** One box shown with the record's own fields but saved by the action, e.g. a business type's sub type. */
   extraField?: { name: string; label: string; value: string };
-  /** A new vendor is entered in three tabs, bank details included; canBank is who may type them. */
-  vendorTabs?: { canBank: boolean };
+  /** A new vendor is entered in three tabs, bank details included, the same for everyone who can add one. */
+  vendorTabs?: boolean;
 }) {
   const { tooBig, onChange, onSubmit } = useFiles();
   const [state, formAction, pending, ref] = useFormAction(action);
@@ -87,19 +87,20 @@ export function MasterForm({ def, values, action, refOptions, revision, editing,
               <Err m={e[f.key]} />
               {f.attach && <div className="attach">
                 {(files ?? []).filter((x) => x.kind === f.attach!.kind).map((x) => <a key={x.id} href={`/api/attachments/${x.id}`}>{x.original_name}</a>)}
-                {!readOnly && <label>{f.attach.label} (PDF or photo{f.type === 'date' && !(files ?? []).some((x) => x.kind === f.attach!.kind) ? ', required' : ''})<input type="file" name={`file.${f.attach.kind}`} accept=".pdf,.png,.jpg,.jpeg" /></label>}
+                {readOnly && !(files ?? []).some((x) => x.kind === f.attach!.kind) && <span className="muted">{f.attach.label}: no file yet</span>}
+                {!readOnly && <label>{f.attach.label} (PDF or photo{(f.type === 'date' || f.attach.required) && !(files ?? []).some((x) => x.kind === f.attach!.kind) ? ', required' : ''})<input type="file" name={`file.${f.attach.kind}`} accept=".pdf,.png,.jpg,.jpeg" /></label>}
                 <Err m={e[`file.${f.attach.kind}`]} />
               </div>}
             </div>);
         })}
       </div></fieldset>{multiLane && si === 0 && <RateRows options={refOptions.place ?? []} clientId={cl} initial={(state?.values as any)?.lanes ?? []} errors={e} />}</Fragment>)}
       {vendorTabs && <fieldset className="fsec" {...panel(2)}><legend>Bank details</legend>
-        {vendorTabs.canBank ? <div className="grid">
+        <div className="grid">
           {[['account_holder', 'Account holder'], ['account_number', 'Account number'], ['ifsc', 'IFSC code'], ['bank_name', 'Bank name']].map(([k, label]) => <div key={k} className={`field ${e[`bank.${k}`] ? 'has-err' : ''}`}><label htmlFor={`bank-${k}`}>{label}</label><input id={`bank-${k}`} name={`bank.${k}`} autoComplete="off" /><Err m={e[`bank.${k}`]} /></div>)}
           <div className="field"><label htmlFor="bank-account_type">Type of account</label><select id="bank-account_type" name="bank.account_type" defaultValue="current"><option value="current">Current</option><option value="savings">Savings</option><option value="cash_credit">Cash credit</option><option value="overdraft">Overdraft</option><option value="other">Other</option></select><Err m={e['bank.account_type']} /></div>
           {upload('bank_proof', 'Cancelled cheque or bank proof')}
           <p className="muted wide">Optional now. If you fill any of these, fill them all.</p>
-        </div> : <p className="muted">Your role cannot enter bank details. Finance adds them on the vendor’s page after you save.</p>}
+        </div>
       </fieldset>}
       {editing && !readOnly && <div className="field"><label htmlFor="reason">Reason for change (optional, recorded in the audit trail)</label><input id="reason" name="reason" /></div>}
       {extraField && <fieldset className="fsec"><div className="grid"><div className={`field ${e[extraField.name] ? 'has-err' : ''}`}><label htmlFor={`f-${extraField.name}`}>{extraField.label}</label><input id={`f-${extraField.name}`} name={extraField.name} defaultValue={(state?.values as any)?.[extraField.name] ?? extraField.value} disabled={readOnly} maxLength={80} /><Err m={e[extraField.name]} /></div></div></fieldset>}

@@ -17,7 +17,7 @@ const isTick = (e: Field): e is HTMLInputElement => e.type === 'checkbox' || e.t
 const slot = (e: Field) => (isTick(e) ? `${e.name}=${(e as HTMLInputElement).value}` : e.name);
 const read = (key: string): Draft | null => { try { const d = JSON.parse(localStorage.getItem(key) ?? 'null') as Draft | null; return d && Date.now() - d.at < KEEP_MS ? d : null; } catch { return null; } };
 
-function fill(e: Field, v: string | boolean) {
+export function fill(e: Field, v: string | boolean) {
   if (isTick(e)) { if (e.checked !== v) e.click(); return; }
   if (e instanceof HTMLSelectElement && ![...e.options].some((o) => o.value === v)) return;
   // the native setter plus an event is what lets React forms that hold their own state see the value

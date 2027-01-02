@@ -9,6 +9,8 @@ import { formatInr } from '@/lib/money';
 import { istDate } from '@/lib/time';
 import { Flow, PageHead, Pill, Stats, Panel } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
+import { Resubmit } from '@/components/Resubmit';
+import { againFrom } from '@/lib/again';
 import { prepareAction, closeMonthAction, onboardingAction, postponeAction, paidBackAction, paidBackDecision, onboardingDecisionAction } from '@/app/actions-p4';
 import { Pager, pageOf } from '@/components/Pager';
 
@@ -17,7 +19,7 @@ const fixHref = (x: { trip_id: string; code: string; reason: string; settlement_
 const STEPS: [string, string, string[]][] = [['approval', 'Awaiting approval', ['prepared']], ['base', 'Pay freight (non-GST)', ['unpaid', 'part_paid']], ['gstr', 'Verify in GSTR-2B', ['gst_awaiting_verification']], ['gst', 'Pay GST', ['gst_payable']], ['paid', 'Paid', ['paid']]];
 export default async function Settlements({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams; const today = istDate(new Date());
-  const d = await runOrDenied(async (db, a) => ({
+  const d = await runOrDenied(async (db, a) => ({ again: await againFrom(db, a, sp.again),
     carries: await listCarries(db, a), approve: can(a, 'settlement.approve'), pay: can(a, 'settlement.pay'), me: a.employeeId, admin: isAdmin(a), rows: await listSettlements(db, a, { asOf: today, history: sp.history === '1' }), overdue: can(a, 'overdue.vendor') ? await overdueVendorBalances(db, a, today) : [], view: can(a, 'settlement.view'), prepare: can(a, 'settlement.prepare'), fin: can(a, 'settlement.month_close'), onboard: can(a, 'vendor.onboarding_advance'), onbOk: can(a, 'vendor.onboarding_advance.approve'),
     pendingOnb: (await db.query(`select o.id, o.amount_paise::text amount_paise, o.reference, v.name from vendor_onboarding_advances o join vendors v on v.id=o.vendor_id where o.status='pending' order by o.created_at`)).rows,
     vendors: (await db.query(`select id, name from vendors where status='active' order by name`)).rows,
@@ -67,6 +69,6 @@ export default async function Settlements({ searchParams }: { searchParams: Prom
       {d.fin && <ActionForm action={closeMonthAction} label="Close settlement month"><label className="f"><Must>Month (ended)</Must><input name="month" type="month" /></label></ActionForm>}
       {(d.onboard || d.onbOk) && d.pendingOnb.map((o: any) => <div key={o.id}><p className="next" role="status">{o.name}: onboarding advance {formatInr(o.amount_paise)} ({o.reference}) is waiting for the Finance Head or Administrator. It is not recovered from settlements until approved.</p>
         {d.onbOk && <><ActionForm action={onboardingDecisionAction.bind(null, o.id, 'approve')} label="Approve advance" primary /><ActionForm action={onboardingDecisionAction.bind(null, o.id, 'reject')} label="Reject advance" danger /></>}</div>)}
-      {d.onboard && <ActionForm action={onboardingAction} label="Record onboarding advance"><label className="f"><Must>Vendor</Must><select name="vendor_id" required defaultValue=""><option value="">Choose a vendor</option>{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f"><Must>Amount ₹</Must><input name="amount" /></label><label className="f"><Must>Reference</Must><input name="reference" /></label></ActionForm>}</div>}
+      {d.onboard && <ActionForm action={onboardingAction} label={d.again ? 'Resubmit onboarding advance' : 'Record onboarding advance'}><Resubmit again={d.again} kind="onboarding" /><label className="f"><Must>Vendor</Must><select name="vendor_id" required defaultValue=""><option value="">Choose a vendor</option>{d.vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><label className="f"><Must>Amount ₹</Must><input name="amount" /></label><label className="f"><Must>Reference</Must><input name="reference" /></label></ActionForm>}</div>}
   </>);
 }

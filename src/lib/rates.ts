@@ -74,7 +74,7 @@ export async function clientsWithoutCurrentRate(db: Db, actor: Actor, at: Date =
 }
 
 export async function ratesForClient(db: Db, actor: Actor, clientId: string, includeArchived = false) {
-  requireAbility(actor, 'master.read');
+  requireAbility(actor, 'rate.view');
   if (!clientInScope(actor, clientId)) throw forbidden('This client is outside your assigned scope');
   return (await db.query(`select * from rate_lines where client_id=$1 ${includeArchived ? '' : `and status='active'`} order by applicable_from desc, activation_at desc`, [clientId])).rows;
 }

@@ -38,7 +38,7 @@ describe('contract-type advance rates and the per-trip limit', () => {
   it('the approval limit is per trip in Settings: unset sends every advance to Manager then Admin; at the limit is direct; one paisa above escalates; a short payment must say why', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const t = await issue(db, a);
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id);
+      const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id);
       await limit(db, a, '');
       expect((await tripRouting(db, adv)).route).toBe('escalate'); await expectAppError(financeDecide(db, a.finch, adv.id, 'accept'), 'forbidden', 'not set');
       await limit(db, a, '6999.99'); expect((await tripRouting(db, adv)).route).toBe('escalate');
@@ -57,7 +57,7 @@ describe('Finance-selected payee and existing UTR', () => {
   it('Finance chooses the beneficiary; the GST-billing vendor stays on the trip; a reason is needed; not after the sheet', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await limit(db, a, '10000'); const t = await issue(db, a);
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       await expectAppError(setAdvancePayee(db, a.omar, adv.id, FIX.vendor.fixedFleet, 'x'), 'forbidden');
       await expectAppError(setAdvancePayee(db, a.finch, adv.id, FIX.vendor.fixedFleet, ''), 'validation', 'reason');
       const u = await setAdvancePayee(db, a.finch, adv.id, FIX.vendor.fixedFleet, 'Owner asked for payment to the fleet operator');
@@ -72,15 +72,15 @@ describe('Finance-selected payee and existing UTR', () => {
       const a = await actors(db); await limit(db, a, '10000');
       const m = await createMissingTrip(db, a.omar, BASE(), 'Truck left before the requisition');
       await reviewMissingTrip(db, a.hari, m.id, 'approve'); const t = await reviewMissingTrip(db, a.finch, m.id, 'approve');
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await expectAppError(linkExistingUtr(db, a.finch, adv.id, { utr: 'EXISTUTR0001', paidOn: TODAY, amount: '7000' }), 'conflict'); // not approved yet
-      await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await expectAppError(linkExistingUtr(db, a.finch, adv.id, { utr: 'EXISTUTR0001', paidOn: TODAY, amount: '7000' }), 'conflict'); // not approved yet
+      await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       await expectAppError(linkExistingUtr(db, a.finch, adv.id, { utr: 'EXISTUTR0001', paidOn: TODAY, amount: '6000' }), 'validation', 'amount'); // no partial
       await expectAppError(linkExistingUtr(db, a.omar, adv.id, { utr: 'EXISTUTR0001', paidOn: TODAY, amount: '7000' }), 'forbidden');
       const p = await linkExistingUtr(db, a.finch, adv.id, { utr: 'EXISTUTR0001', paidOn: TODAY, amount: '7000' });
       expect(p).toMatchObject({ utr: 'EXISTUTR0001', linked_existing: true, amount_paise: '700000' });
       expect((await tripSettlementInputs(db, a.finch, t.id)).advance!.status).toBe('paid');
       await expectAppError(linkExistingUtr(db, a.finch, adv.id, { utr: 'EXISTUTR0002', paidOn: TODAY, amount: '7000' }), 'conflict'); // replay after success
-      const normal = await issue(db, a); const adv2 = await saveAdvance(db, a.omar, normal.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv2.id); await financeDecide(db, a.finch, adv2.id, 'accept');
+      const normal = await issue(db, a); const adv2 = await saveAdvance(db, a.hari, normal.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv2.id); await financeDecide(db, a.finch, adv2.id, 'accept');
       await expectAppError(linkExistingUtr(db, a.finch, adv2.id, { utr: 'EXISTUTR0003', paidOn: TODAY, amount: '7000' }), 'conflict', 'missing-trip'); // not a missing trip
     });
   });
@@ -171,14 +171,14 @@ describe('one complete trip reconciled: advance, beneficiary, UTR, POD, approved
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await limit(db, a, '10000');
       const t = await issue(db, a); // vendor cost 10,000, 70% advance override on the rate => 7,000
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       await setAdvancePayee(db, a.finch, adv.id, FIX.vendor.fixedFleet, 'Beneficiary chosen by Finance');
       const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
       await recordPayment(db, a.finch, b.id, { vendorId: FIX.vendor.fixedFleet, utr: 'RECONUTR0001', paidOn: TODAY, amount: '7000' });
       await recordDelivery(db, a.ines, t.id, { delivered_at: '2027-01-21T10:00' }, new Date('2027-01-23T05:00:00Z'));
       await recordPod(db, a.ines, t.id, { reference: 'P1', physical_received_date: '2027-01-22' }, new Date('2027-01-23T05:00:00Z'));
       await reviewPod(db, a.ines, t.id, 'accept', '', { acceptedDate: '2027-01-23' }, new Date('2027-01-23T05:00:00Z'));
-      const ex = await proposeAdjustment(db, a.ines, t.id, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Wait', request_key: 'rc-1' });
+      const ex = await proposeAdjustment(db, a.hari, t.id, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Wait', request_key: 'rc-1' });
       await reviewAdjustment(db, a.finch, ex.id, 'approve', '', { basis: 'client_approval', ref: 'MAIL-9' });
       const dm = await proposeAdjustment(db, a.ines, t.id, { category: 'damage', client_effect: 'none', vendor_effect: 'recovery', vendor_amount: '500', reason: 'Damaged', evidence_ref: 'D-1', request_key: 'rc-2' });
       await reviewAdjustment(db, a.finch, dm.id, 'approve');

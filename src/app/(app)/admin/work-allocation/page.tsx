@@ -1,12 +1,14 @@
 import { Must } from '@/components/Must';
 import Link from 'next/link';
 import { run } from '@/lib/server';
-import { listAllocations, WORK_LABEL, WORK_TARGETS } from '@/lib/work';
+import { canAskEdit, listAllocations, WORK_LABEL, WORK_TARGETS } from '@/lib/work';
 import { can, isAdmin, loadActor, ROLE_LABEL, type Role } from '@/lib/access';
 import { ActionForm } from '@/components/MasterForm';
 import { allocateAction, closeTaskAction, editDecideAction, editRequestAction } from '@/app/actions';
 import { formatIst } from '@/lib/time';
 import { PageHead, Panel, Pill } from '@/components/ui';
+import { Resubmit } from '@/components/Resubmit';
+import { againFrom } from '@/lib/again';
 import { workRecords } from '@/lib/work-records';
 import { Pager, pageOf } from '@/components/Pager';
 
@@ -15,8 +17,10 @@ export default async function Work({ searchParams }: { searchParams: Promise<Rec
   const d = await run(async (db, a) => {
     const people: { id: string; name: string; role: Role }[] = [];
     for (const e of (await db.query('select id, full_name name from employees order by 2')).rows) { const who = await loadActor(db, e.id).catch(() => null); if (who?.status === 'active') people.push({ ...e, role: who.role }); }
-    return { rows: await listAllocations(db, a), assign: can(a, 'work.assign'), decide: can(a, 'editrequest.decide'), request: can(a, 'editrequest.create'), me: isAdmin(a) ? '' : a.employeeId, uid: a.employeeId, admin: isAdmin(a), people, records: await workRecords(db, a),
-      reqs: (await db.query(`select r.*, e.full_name requester from edit_requests r join employees e on e.id=r.requested_by where $1 or r.requested_by=$2 order by r.requested_at desc`, [can(a, 'editrequest.decide'), a.employeeId])).rows };
+    const reqs = (await db.query(`select r.*, e.full_name requester from edit_requests r join employees e on e.id=r.requested_by where $1 or r.requested_by=$2 order by r.requested_at desc`, [can(a, 'editrequest.decide'), a.employeeId])).rows;
+    const rows = await listAllocations(db, a);
+    const wanted = [...reqs.map((r) => r.target_id as string), ...rows.map((r) => r.subject_id as string), sp.record?.split(':')[1] ?? '', (await againFrom(db, a, sp.again))?.values.target?.split(':')[1] ?? ''].filter((x) => /^[0-9a-f-]{36}$/i.test(x)); // however old, a record already asked about keeps its name
+    return { again: await againFrom(db, a, sp.again), reqs, rows, askOps: canAskEdit(a, 'trip'), assign: can(a, 'work.assign'), decide: can(a, 'editrequest.decide'), request: can(a, 'editrequest.create'), me: isAdmin(a) ? '' : a.employeeId, uid: a.employeeId, admin: isAdmin(a), people, records: await workRecords(db, a, wanted) };
   });
   const byKey = new Map(Object.values(d.records).flat().map((r) => [r.key, r]));
   const hrefOf = (type: string, id: string) => byKey.get(`${type}:${id}`)?.href;
@@ -38,8 +42,8 @@ export default async function Work({ searchParams }: { searchParams: Promise<Rec
           <td data-label="Action">{r.status === 'open' && <>{(d.admin || r.approver_id === d.uid) && <ActionForm action={closeTaskAction.bind(null, r.id, 'done')} label="Mark done" />}{d.assign && <ActionForm action={closeTaskAction.bind(null, r.id, 'cancelled')} label="Cancel task" danger />}{!d.admin && r.approver_id !== d.uid && !d.assign && <span className="muted">{r.approver_name} marks it done</span>}</>}</td></tr>)}
         {!d.rows.length && <tr><td colSpan={7} className="muted">No tasks yet.</td></tr>}</tbody></table><Pager of={pg} path="/admin/work-allocation" sp={sp} /></Panel>
     <span id="ask" />{d.request && <Panel title="Ask to change a locked record" sub="A different person approves or rejects. An approval opens that record to you for one saved change, until the end of the day.">
-      <ActionForm action={editRequestAction} label="Request edit" className="form" primary><div className="grid2">
-        <label className="f"><Must>Record</Must><select name="target" required defaultValue={byKey.has(sp.record ?? '') ? sp.record : ''}><option value="" disabled>Select…</option>{group('Vehicles', 'vehicle')}{group('Drivers', 'driver')}{group('Clients', 'client')}{group('Vendors', 'vendor')}{group('Trips', 'trip')}</select></label>
+      <ActionForm action={editRequestAction} label={d.again ? 'Ask again' : 'Request edit'} className="form" primary><Resubmit again={d.again} kind="edit" /><div className="grid2">
+        <label className="f"><Must>Record</Must><select name="target" required defaultValue={byKey.has(sp.record ?? '') ? sp.record : ''}><option value="" disabled>Select…</option>{d.askOps && <>{group('Vehicles', 'vehicle')}{group('Drivers', 'driver')}</>}{group('Clients', 'client')}{group('Vendors', 'vendor')}{d.askOps && group('Trips', 'trip')}</select></label>
         <label className="f"><Must>Reason</Must><input name="reason" required maxLength={300} /></label></div></ActionForm></Panel>}
     <span id="edit-requests" /><Panel title="Edit requests"><table className="stacked cardrows"><thead><tr><th>Record</th><th>Asked by</th><th>Reason</th><th>Decision</th><th>Action</th></tr></thead><tbody>
       {reqs.rows.map((r) => <tr key={r.id}><td data-label="Record">{record(r.target_type, r.target_id)}</td><td data-label="Asked by">{r.requester}</td><td data-label="Reason">{r.reason}</td>

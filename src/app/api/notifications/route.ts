@@ -8,5 +8,5 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const s = await currentSession();
   if (!s) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
-  return NextResponse.json({ unread: await withActor(s, (db, a) => unreadCount(db, a.employeeId)) });
+  return NextResponse.json({ unread: await withActor(s, (db, a) => unreadCount(db, a)) });
 }

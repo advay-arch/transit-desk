@@ -1,9 +1,10 @@
 import { isNonCement } from '../business';
+import { rupeesToPaise } from '../money';
 import { istDate } from '../time';
 import { randomBytes } from 'crypto';
 import { ensureLane, checkPlaceClient } from '../lanes';
 import type { Db } from '../db';
-import { type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
+import { type Ability, type Actor, requireAbility, requireClientScope, clientInScope, can, isAdmin } from '../access';
 import { AppError, conflict, forbidden, invalid, notFound, type FieldErrors } from '../errors';
 import { audit, idempotent } from '../audit';
 import { consumeEditAuthorisation, liveAuthorisation } from '../work';
@@ -33,6 +34,49 @@ export async function loadRow(db: Db, def: MasterDef, id: string, forUpdate = fa
 }
 
 /** Referenced records must exist in this org and be active (archived records stay readable but cannot be newly selected). */
+/** Operations never sees or keys a vendor's PAN, whatever switches they hold, nor the GSTIN, which has the PAN inside it. */
+export const seesPan = (actor: Actor) => !actor.role.startsWith('operations_');
+const TAX_IDS = ['pan', 'gstin'];
+/** Meaningless to enter without the GSTIN, so Operations only reads these. */
+const GST_KEYS = ['gst_registered', 'gst_registration_date', 'gst_billing', 'gst_effective_from'];
+/** What the vendor is paid, on a contract rate. Whoever may not enter costs (Invoicing) still reads these. */
+const COST_KEYS = ['vendor_payable_paise', 'vendor_rate_per_tonne_paise', 'vendor_rate_per_trip_paise', 'vendor_rent_paise', 'vendor_maint_per_km_paise'];
+const readsOnly = (actor: Actor, def: MasterDef): string[] => def.entity === 'vendor' && !seesPan(actor) ? GST_KEYS : def.entity === 'rate_line' && !can(actor, 'trip.cost.view') ? COST_KEYS : [];
+const hideTaxIds = (actor: Actor, def: MasterDef, row: Row): Row => (def.entity !== 'vendor' || seesPan(actor) ? row : Object.fromEntries(Object.entries(row).filter(([k]) => !TAX_IDS.includes(k))));
+/** The form this person gets: what they may not enter is locked on a saved record and left out of a new one. */
+export function defFor(actor: Actor, def: MasterDef, adding = false): MasterDef {
+  const locked = readsOnly(actor, def); if (!locked.length) return def;
+  let section: string | undefined; // the first field shown of a section carries its heading
+  const fields: MasterDef['fields'] = [];
+  for (const f of def.fields) {
+    section = f.section ?? section;
+    if ((def.entity === 'vendor' && TAX_IDS.includes(f.key)) || (adding && locked.includes(f.key))) continue;
+    const head = section; section = undefined;
+    fields.push({ ...f, section: head, ...(locked.includes(f.key) ? { readOnlyOnEdit: true } : {}) });
+  }
+  return { ...def, fields };
+}
+/** The same limits on what is sent, however it is sent. A locked box sends nothing, which changes nothing. */
+function onlyAllowed(actor: Actor, def: MasterDef, raw: Row, existing?: Row): Row {
+  const locked = readsOnly(actor, def); if (!locked.length) return raw;
+  const given = (k: string) => String(raw[k] ?? '').trim();
+  const errors: FieldErrors = {}; const out = { ...raw };
+  if (def.entity === 'vendor') {
+    for (const k of TAX_IDS) { if (given(k)) errors[k] = 'Operations cannot enter a vendor PAN or GST number. Leave it empty; Finance or Invoicing adds it'; delete out[k]; }
+    const yes = (s: string) => (/^(false|no|off|0|)$/i.test(s) ? '' : /^(true|yes|on|1)$/i.test(s) ? 'yes' : s);
+    for (const k of locked) { if (k in raw && yes(given(k)) !== yes(String(existing?.[k] ?? '')) && !(existing && !given(k))) errors[k] = 'Operations does not change the GST details; Finance or Invoicing does'; delete out[k]; }
+  } else for (const k of locked) {
+    if (given(k) && !(existing && rupeesToPaise(given(k))?.toString() === String(existing[k] ?? ''))) errors[k] = 'Invoicing does not enter vendor costs. Leave it empty: the Operations Manager enters the cost when approving the trip';
+    delete out[k];
+  }
+  if (Object.keys(errors).length) throw invalid(errors);
+  return out;
+}
+
+/** Turned-down work is corrected and sent again by whoever created it, even if they cannot edit other records. */
+export const sentBackTo = (actor: Actor, entity: string, row: Row): boolean => row.created_by === actor.employeeId && can(actor, addAbility(masterDef(entity)))
+  && ((entity === 'rate_line' && row.approval_status === 'rejected') || (entity === 'vendor' && row.kyc_status === 'rejected'));
+
 async function checkRefs(db: Db, def: MasterDef, values: Row, existing?: Row): Promise<FieldErrors> {
   const errors: FieldErrors = {};
   for (const f of def.fields) {
@@ -46,7 +90,7 @@ async function checkRefs(db: Db, def: MasterDef, values: Row, existing?: Row): P
   return errors;
 }
 
-/** A managed-list field (truck type) takes the list's own spelling, matched without letter case; a name not on the list is refused. */
+/** A managed-list field (vehicle type) takes the list's own spelling, matched without letter case; a name not on the list is refused. */
 async function resolveLookups(db: Db, def: MasterDef, values: Row, existing?: Row): Promise<FieldErrors> {
   const errors: FieldErrors = {};
   for (const f of def.fields) {
@@ -171,6 +215,7 @@ export async function adminGuard(db: Db, actor: Actor, entity: string, id: strin
 export async function createRecord(db: Db, actor: Actor, entity: string, raw: Row, opts: { requestId?: string; supersedes?: string; fixedId?: string; approvedImport?: boolean } = {}): Promise<Row & { replayed?: boolean }> {
   const def = masterDef(entity);
   if (!opts.approvedImport) requireAbility(actor, addAbility(def)); // approvedImport: set only by commitImport after a Finance approval
+  raw = onlyAllowed(actor, def, raw);
   return idempotent(db, actor, opts.requestId, `${entity}.create`, async () => {
     const { values, errors } = parseInput(def, nonCementRate(def, raw), { editing: false });
     Object.assign(errors, def.validate?.(values, { editing: false }) ?? {}, errors);
@@ -182,6 +227,7 @@ export async function createRecord(db: Db, actor: Actor, entity: string, raw: Ro
       requireClientScope(actor, old.client_id);
       if (old.client_id !== values.client_id) errors.client_id = 'A revision must keep the same client';
       values.supersedes_id = old.id;
+      for (const k of readsOnly(actor, def)) values[k] = old[k]; // a revision keeps the vendor's side as it was
     }
     if (Object.keys(errors).length) throw invalid(errors);
     if (def.entity === 'client' && actor.assignedClientIds.length) throw forbidden('Users restricted to assigned clients cannot create new clients');
@@ -219,7 +265,10 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
   const def = masterDef(entity);
   // an approved edit request stands in for the write ability for exactly one saved change
   const unlock = opts.approvedImport ? null : await liveAuthorisation(db, actor, def.entity, id);
-  if (!opts.approvedImport && !unlock) requireAbility(actor, def.writeAbility);
+  if (!opts.approvedImport && !unlock && !can(actor, def.writeAbility)) {
+    const own = await loadRow(db, def, id);
+    if (!own || !sentBackTo(actor, entity, own)) requireAbility(actor, def.writeAbility);
+  }
   return idempotent(db, actor, opts.requestId, `${entity}.update`, async () => {
     const existing = await loadRow(db, def, id, true);
     if (!existing) throw notFound();
@@ -227,7 +276,10 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     if (existing.status === 'archived') throw conflict('Blocked records are read-only. Unblock the record to edit it.');
     if (opts.expectedRevision !== undefined && opts.expectedRevision !== existing.revision)
       throw conflict(`This record changed (now revision ${existing.revision}). Reload and re-apply your edit.`);
-    raw = nonCementRate(def, raw, existing);
+    raw = nonCementRate(def, onlyAllowed(actor, def, raw, existing), existing);
+    const resubmit = (def.entity === 'rate_line' && existing.approval_status === 'rejected') || (def.entity === 'vendor' && existing.kyc_status === 'rejected');
+    // rates approved before these were compulsory stay as they are until they are revised
+    if (def.entity === 'rate_line' && existing.approval_status === 'approved') for (const k of ['business_type', 'vehicle_type']) if (existing[k] === null && !String(raw[k] ?? '').trim()) { raw = { ...raw }; delete raw[k]; }
     const editable = new Set(def.fields.filter((f) => !f.readOnlyOnEdit && !f.hidden).map((f) => f.key));
     const errors: FieldErrors = {};
     for (const k of Object.keys(raw)) {
@@ -242,7 +294,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     Object.assign(errors, await checkRefs(db, def, values, existing));
     Object.assign(errors, await entityRules(db, actor, def, merged, existing), await resolveLookups(db, def, values, existing));
     if (def.entity === 'rate_line') Object.assign(errors, await checkSubType(db, { ...existing, ...values }, values, existing));
-    if (def.entity === 'rate_line' && !isAdmin(actor) && new Date(existing.activation_at) <= new Date()) { // issued trips keep their own stored quote
+    if (def.entity === 'rate_line' && !resubmit && !isAdmin(actor) && new Date(existing.activation_at) <= new Date()) { // issued trips keep their own stored quote
       for (const k of Object.keys(values)) {
         if (FROZEN_AFTER_ACTIVATION_EXCEPT.has(k)) continue;
         if (changed(existing[k], values[k])) errors[k] = 'This rate line is active. Create a revision (new rate line) instead of editing price or applicability.';
@@ -253,7 +305,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
 
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     for (const k of Object.keys(values)) if (changed(existing[k], values[k])) changes[k] = { from: existing[k] ?? null, to: values[k] };
-    if (!Object.keys(changes).length) return existing;
+    if (!Object.keys(changes).length && !resubmit) return existing;
     const held = !isAdmin(actor) && !!(await db.query('select 1 from admin_locks where entity_type=$1 and entity_id=$2 and field = any($3) limit 1', [def.entity, id, Object.keys(changes)])).rowCount;
     const spend = !!unlock && (!can(actor, def.writeAbility) || held);
     if (!(held && unlock?.byAdmin)) await adminGuard(db, actor, def.entity, id, Object.keys(changes));
@@ -263,7 +315,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     let row: Row;
     try {
       const r = await db.query(
-        `update ${def.table} set ${cols.map((c, i) => `${c}=$${i + 2}`).join(',')}${def.entity === 'rate_line' ? ", approval_status='pending', approved_by=null, approved_at=null" : ''}, revision = revision + 1, updated_by = $${cols.length + 2}, updated_at = now() where id = $1 returning *`, params);
+        `update ${def.table} set ${cols.map((c, i) => `${c}=$${i + 2}, `).join('')}${def.entity === 'rate_line' ? "approval_status='pending', approved_by=null, approved_at=null, " : def.entity === 'vendor' && resubmit ? "kyc_status='pending', " : ''}revision = revision + 1, updated_by = $${cols.length + 2}, updated_at = now() where id = $1 returning *`, params);
       row = r.rows[0];
     } catch (e: any) {
       if (e.code === '23505') throw invalid(uniqueFieldError(def, e), 'A record with this key already exists');
@@ -274,6 +326,7 @@ export async function updateRecord(db: Db, actor: Actor, entity: string, id: str
     const recheck = def.entity === 'vendor' && !isAdmin(actor) && existing.kyc_status === 'verified' && (changes.pan || changes.gstin);
     if (recheck) row = (await db.query(`update vendors set kyc_status='pending', kyc_note=$2 where id=$1 returning *`, [id, 'PAN or GSTIN changed after KYC was verified'])).rows[0];
     await snapshot(db, actor, def, row, opts.reason);
+    if (resubmit && def.entity === 'vendor') await audit(db, actor, { entityType: 'vendor', entityId: id, action: 'kyc', from: 'rejected', to: 'pending', reason: 'Corrected and sent again', revision: row.revision });
     if (recheck) await audit(db, actor, { entityType: 'vendor', entityId: id, action: 'kyc', from: 'verified', to: 'pending', reason: row.kyc_note, revision: row.revision });
     await audit(db, actor, { entityType: def.entity, entityId: id, action: 'update', reason: opts.reason, revision: row.revision, requestId: opts.requestId,
       scope: scopeOf(def, row), detail: { changes: redact(changes) } });
@@ -334,19 +387,22 @@ function redact(ch: Record<string, { from: unknown; to: unknown }>) {
   return out;
 }
 
-/** Rates carry client revenue and vendor cost: not for people who have no business with money. */
-function requireRates(actor: Actor) {
-  if (!can(actor, 'rate.write') && !can(actor, 'rate.approve') && !can(actor, 'trip.financials.view')) throw forbidden('Your role does not see client rates');
+/** The switch that lets someone see each kind of record. */
+const SEE: Record<string, Ability> = { client: 'client.view', rate_line: 'rate.view', business_type: 'rate.view', business_sub_type: 'rate.view', vendor: 'vendor.view', vendor_bank: 'vendor.view',
+  vehicle: 'vehicle.view', driver: 'vehicle.view', truck_type: 'vehicle.view', place: 'place.view', petrol_pump: 'diesel.view' };
+export const canSee = (actor: Actor, entity: string): boolean => can(actor, SEE[entity] ?? 'master.read');
+function requireSee(actor: Actor, entity: string) {
+  requireAbility(actor, 'master.read');
+  if (!canSee(actor, entity)) throw forbidden(`You have not been given access to see ${masterDef(entity).plural.toLowerCase()}`);
 }
 export async function getRecord(db: Db, actor: Actor, entity: string, id: string): Promise<Row> {
   const def = masterDef(entity);
-  requireAbility(actor, 'master.read');
-  if (entity === 'rate_line') requireRates(actor);
+  requireSee(actor, entity);
   const row = await loadRow(db, def, id);
   if (!row) throw notFound();
   if (def.clientScoped === 'self' && !clientInScope(actor, row.id)) throw notFound(); // out-of-scope looks absent
   if (def.clientScoped === 'client_id' && !clientInScope(actor, row.client_id)) throw notFound();
-  return row;
+  return hideTaxIds(actor, def, row);
 }
 
 /** Named work filters: the dashboard counts and the lists they open use the same definitions. */
@@ -360,8 +416,7 @@ export const WORK_FILTERS: Record<string, { entity: string; sql: string; label: 
 export interface ListOpts { byName?: boolean; filter?: string; q?: string; status?: 'active' | 'archived' | 'all'; limit?: number; offset?: number; clientId?: string }
 export async function listRecords(db: Db, actor: Actor, entity: string, o: ListOpts = {}): Promise<{ rows: Row[]; total: number }> {
   const def = masterDef(entity);
-  requireAbility(actor, 'master.read');
-  if (entity === 'rate_line') requireRates(actor);
+  requireSee(actor, entity);
   const where: string[] = []; const p: any[] = [];
   if (o.status !== 'all') { p.push(o.status ?? 'active'); where.push(`status = $${p.length}`); }
   const nameCol = def.fields.find((f) => f.key === def.nameField)?.type === 'ref' ? undefined : def.nameField;
@@ -378,7 +433,7 @@ export async function listRecords(db: Db, actor: Actor, entity: string, o: ListO
   const total = Number((await db.query(`select count(*)::int n from ${def.table} ${w}`, p)).rows[0].n);
   const limit = Math.min(o.limit ?? 50, 200);
   const rows = (await db.query(`select * from ${def.table} ${w} order by ${o.byName && nameCol ? `lower(${nameCol}::text),` : ''} created_at desc, id limit ${limit} offset ${o.offset ?? 0}`, p)).rows;
-  return { rows, total };
+  return { rows: rows.map((r) => hideTaxIds(actor, def, r)), total };
 }
 
 /** Natural-key lookup used by imports and fixtures. */

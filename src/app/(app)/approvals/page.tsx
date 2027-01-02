@@ -59,7 +59,7 @@ export default async function Approvals({ searchParams }: { searchParams: Promis
     if ((can(a, 'vendor.write') || can(a, 'vendor.kyc.set')) && (await listRecords(db, a, 'vendor', { filter: 'kyc_rejected', limit: 1 })).total) await masters('kyc_rejected', '/masters/vendor?filter=kyc_rejected', undefined, '#kyc');
     if (can(a, 'diesel.review')) { const r = (await db.query(`select id, location, state, rate_date::text d from diesel_rates where review_status='pending' and submitted_by <> $1 order by submitted_at desc`, [isAdmin(a) ? NOBODY : a.employeeId])).rows;
       add({ label: 'Diesel rates awaiting your review', n: r.length, href: '/fuel?filter=awaiting_me', group: 'approval', records: r.slice(0, 3).map((x: any) => ({ href: '/fuel?filter=awaiting_me', title: `${x.location} ${x.d}`, sub: x.state })) }); }
-    if (can(a, 'vehicle.write') || can(a, 'work.assign')) await masters('docs_expiring', '/masters/vehicle?filter=docs_expiring', 'summary');
+    if (can(a, 'vehicle.view') && (can(a, 'vehicle.write') || can(a, 'work.assign'))) await masters('docs_expiring', '/masters/vehicle?filter=docs_expiring', 'summary');
     if (can(a, 'rate.approve')) await masters('rate_pending', '/masters/rate_line?filter=rate_pending', 'approval');
     if (can(a, 'import.approve')) { const r = (await db.query(`select id, filename from import_batches where requires_approval and status='previewed' and valid_rows > 0 and created_by <> $1 order by created_at desc`, [isAdmin(a) ? NOBODY : a.employeeId])).rows;
       add({ label: 'Invoicing uploads awaiting your approval', n: r.length, href: '/imports?filter=approval', group: 'approval', records: r.slice(0, 3).map((x: any) => ({ href: `/imports/${x.id}`, title: x.filename })) }); }
@@ -70,7 +70,7 @@ export default async function Approvals({ searchParams }: { searchParams: Promis
     if (alerts.sections.receipts) add({ label: 'Overdue client receipts', n: alerts.receipts.length, href: '/overdue', group: 'overdue', records: alerts.receipts.slice(0, 3).map((x) => ({ href: x.href, title: x.ref, sub: x.party })) });
     if (can(a, 'settlement.view') && !isLimited(a)) { const h = (await listSettlements(db, a, { asOf: today0, history: false })).filter((r) => r.hold_reason && r.payment_status !== 'paid');
       add({ label: 'Vendor settlements on hold', n: h.length, href: '/settlements?view=holds', group: 'hold', records: h.slice(0, 3).map((s: any) => ({ href: `/settlements/${s.id}`, title: s.settlement_no, sub: s.vendor_name })) }); }
-    const noRate = can(a, 'rate.add') ? await clientsWithoutCurrentRate(db, a) : [];
+    const noRate = can(a, 'rate.add') && can(a, 'client.view') ? await clientsWithoutCurrentRate(db, a) : [];
     const today = istDate(new Date());
     return { setup, items, noRate, alerts, archive: await archivePrompt(db, a, today) };
   });

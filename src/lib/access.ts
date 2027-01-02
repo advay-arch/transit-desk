@@ -18,6 +18,9 @@ const ALL: Role[] = [...ROLES];
  */
 export const ABILITIES = {
   'master.read': ALL,
+  // Seeing each area is its own switch. They start on for the jobs that always saw them; switched off, nothing on that screen works either (OPENS).
+  'trip.view': ALL, 'client.view': ALL, 'vendor.view': ALL, 'vehicle.view': ALL, 'place.view': ALL, 'diesel.view': ALL,
+  'rate.view': ['invoicing', 'finance_head', 'finance_executive', 'operations_head', 'administrator'],
   'client.write': ['invoicing'],
   'vendor.write': ['invoicing'],
   'rate.write': ['invoicing'],
@@ -50,9 +53,10 @@ export const ABILITIES = {
   'trip.missing.head': ['operations_head'],
   'trip.missing.final': ['finance_head'],
   'trip.payments.view': ['operations_manager', 'operations_head', 'finance_head', 'finance_executive', 'invoicing', 'administrator'], // trip price, UTR and vendor balance on the trip
+  'trip.cost.view': ['operations_manager', 'operations_head', 'finance_head', 'finance_executive', 'administrator'], // vendor cost, charges and margin on a trip: never Operations Executives or Invoicing
   'trip.financials.view': ['finance_head', 'administrator', 'invoicing', 'operations_head', 'finance_executive'],
   'trip.evidence': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'],
-  'advance.request': ['operations_executive', 'operations_head'],
+  'advance.request': ['operations_manager', 'operations_head'], // the amounts are the vendor cost, so whoever enters that
   'advance.view': ['finance_head', 'administrator', 'operations_manager', 'operations_head', 'finance_executive'],
   'advance.finance': ['finance_head'],
   'advance.manager': ['operations_manager'],
@@ -72,7 +76,7 @@ export const ABILITIES = {
   'pod.review': ['invoicing', 'administrator'], // P3-03: Billing records and accepts the POD
   'correction.request': ['invoicing', 'administrator'],
   'correction.decide': ['finance_head', 'administrator'], // P3-01: restricted corrections follow the Finance approval rule
-  'adjustment.propose': ['invoicing', 'administrator'], // P3-05: Billing enters adjustments
+  'adjustment.propose': ['invoicing', 'operations_manager', 'operations_head', 'administrator'], // Invoicing enters the client's side; a charge by the vendor also needs trip.cost.view
   'adjustment.review': ['finance_head'], // Finance verifies against contract or client approval
   'adjustment.admin': ['administrator'], // Admin approves extras the client will not reimburse
   'adjustment.pay': ['finance_head', 'finance_executive'],
@@ -152,6 +156,10 @@ export async function loadActor(db: Db, employeeId: string, at?: Date): Promise<
   };
 }
 
+/** Action -> the screens it needs. */
+const SCREENS_OF: Partial<Record<Ability, Ability[]>> = {};
+for (const [view, acts] of Object.entries(OPENS) as [Ability, Ability[]][]) for (const k of acts) (SCREENS_OF[k] ??= []).push(view);
+
 /** Vendor money, bank files and Tally cover every client in one figure, so these never apply to someone limited to some clients, whatever is switched on. */
 const ALL_CLIENTS = /^(settlement|bank|tally)\.|^(overdue\.vendor|vendor\.onboarding_advance(\.approve)?)$/;
 export const can = (actor: Actor, ability: Ability): boolean => granted(actor, ability) && !(ALL_CLIENTS.test(ability) && isLimited(actor));
@@ -160,6 +168,8 @@ export function granted(actor: Actor, ability: Ability): boolean {
   if (actor.status !== 'active') return false;
   if (actor.role === 'administrator') return true; // owner decision: the Administrator can do everything
   if (ability === 'employee.manage') return false; // managing access is never granted to anyone else
+  // fail closed: with its screen switched off, an action is off too, whatever its own switch or the job type says
+  if (SCREENS_OF[ability]?.some((view) => actor.overrides?.[view] === false)) return false;
   const o = actor.overrides?.[ability];
   if (o !== undefined) return o;
   // A switched-on action also opens the screen it lives on: nobody can approve what they cannot see. Job-type defaults are unchanged.

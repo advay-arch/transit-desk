@@ -1,8 +1,7 @@
 import { runOrDenied } from '@/lib/server';
 import { Denied } from '@/components/Denied';
 import { can, clientInScope, notOwner } from '@/lib/access';
-import { listRecords } from '@/lib/masters/service';
-import { MANDATORY, NEVER_REQUIRED, CHARGES } from '@/lib/masters/registry';
+import { MANDATORY, NEVER_REQUIRED } from '@/lib/masters/registry';
 import { TripForm } from '@/components/TripForm';
 import { ReturnNote } from '@/components/ReturnNote';
 import { tripFormAction } from '@/app/actions-p2';
@@ -12,13 +11,13 @@ import { istDate } from '@/lib/time';
 import { forbidden } from '@/lib/errors';
 import { podRevenueHold, holdMessage, holdsSeen } from '@/lib/podhold';
 import { PageHead } from '@/components/ui';
-import { categoryOf, isNonCement } from '@/lib/business';
+import { categoryOf } from '@/lib/business';
 
 export default async function NewTrip({ searchParams }: { searchParams: Promise<{ id?: string }> }) {
   const { id } = await searchParams;
   const d = await runOrDenied(async (db, a) => {
     if (!can(a, 'trip.create')) throw forbidden('Finance does not raise requisitions');
-    const clients = (await listRecords(db, a, 'client', { limit: 200 })).rows;
+    const clients = (await db.query(`select * from clients where status='active' order by created_at desc, id`)).rows.filter((c) => clientInScope(a, c.id)); // a picker: raising trips needs the names even without the Clients screen
     const q = async (sql: string) => (await db.query(sql)).rows;
     const got = id ? await getTrip(db, a, id) : null; const t = got?.trip ?? null;
     return {
@@ -43,17 +42,14 @@ export default async function NewTrip({ searchParams }: { searchParams: Promise<
     Object.assign(initial, d.t, { tonnes: String(d.t.tonnes) });
     (d.t.goods as any[]).forEach((g, i) => { for (const k of ['description', 'packages', 'gross_kg', 'net_kg']) initial[`goods.${i}.${k}`] = g[k]; });
     for (const [k, val] of Object.entries(d.t.extra ?? {})) initial[`extra.${k}`] = val;
-    for (const [k, val] of Object.entries(d.t.charges ?? {})) initial[`charges.${k}`] = String(Number(val) / 100);
     if (d.t.manual_revenue_paise) initial.manual_revenue = String(Number(d.t.manual_revenue_paise) / 100);
-    if (d.t.manual_vendor_cost_paise) initial.manual_vendor_cost = String(Number(d.t.manual_vendor_cost_paise) / 100);
   }
-  const costByManager = (id: string) => { const mine = d.rateTypes.filter((r) => r.client_id === id); return mine.length > 0 && mine.every((r) => isNonCement(r.business_type)); };
-  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([k, v]) => v === true && !NEVER_REQUIRED.includes(k) && k !== 'portal_lr_ref').map(([k]) => k), adhoc: c.revenue_mode === 'adhoc_rate', costByManager: costByManager(c.id), category: categoryOf(d.rateTypes.filter((r) => r.client_id === c.id).map((r) => r.business_type)) }]));
+  const clientRules = Object.fromEntries(d.clients.map((c) => [c.id, { mandatory: Object.entries(c.mandatory_fields ?? {}).filter(([k, v]) => v === true && !NEVER_REQUIRED.includes(k) && k !== 'portal_lr_ref').map(([k]) => k), adhoc: c.revenue_mode === 'adhoc_rate', category: categoryOf(d.rateTypes.filter((r) => r.client_id === c.id).map((r) => r.business_type)) }]));
   return (<><PageHead title={d.t ? 'Edit requisition' : 'New requisition'} desc="Ask for a trip. Save a draft any time and finish later. When you submit, your manager reviews it; the trip number and LR are issued only after approval." />
     {holdsSeen(d.hold, d.actor).map((h) => <div key={`${h.kind}-${h.id}`} className="blocker" role="alert">{holdMessage(h, d.actor)} You can still work on existing requisitions and trips.</div>)}
     {d.t?.status === 'requisition_returned' && <ReturnNote events={d.events} />}
     <TripForm action={tripFormAction} initial={initial} editId={d.t?.id} canMissing={d.canMissing && !d.t} managers={d.managers}
       today={tripDateRuleOn() ? istDate(new Date()) : undefined} savedDate={d.t?.trip_date} savedMissing={!!d.t?.missing_reason}
       options={{ clients: d.clients.map((c) => ({ id: c.id, name: c.name, address: c.address, gstin: c.gstin })), vehicles: d.vehicles, places: d.places, drivers: d.drivers, addresses: d.addresses }}
-      clientRules={clientRules} labels={{ mandatory: Object.fromEntries(MANDATORY.map((m) => [m.key, m.label])), charges: Object.fromEntries(CHARGES.map((c) => [c.key, c.label])) }} /></>);
+      clientRules={clientRules} labels={{ mandatory: Object.fromEntries(MANDATORY.map((m) => [m.key, m.label])) }} /></>);
 }

@@ -140,8 +140,8 @@ describe('post-delivery adjustments', () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const lr = FIX.trip.lrA;
       await expectAppError(proposeAdjustment(db, a.ines, lr, { category: 'unloading', client_effect: 'charge', client_amount: '500', reason: 'again', ...adjProof('k0') }), 'validation', 'category');
-      const extra = await proposeAdjustment(db, a.ines, lr, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', payer: 'company', liable: 'client', reason: 'Detention', ...adjProof('k1') });
-      expect((await proposeAdjustment(db, a.ines, lr, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Detention', request_key: 'k1' })).id).toBe(extra.id); // retry: same record
+      const extra = await proposeAdjustment(db, a.hari, lr, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', payer: 'company', liable: 'client', reason: 'Detention', ...adjProof('k1') });
+      expect((await proposeAdjustment(db, a.hari, lr, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Detention', request_key: 'k1' })).id).toBe(extra.id); // retry: same record
       await expectAppError(reviewAdjustment(db, a.omar, extra.id, 'approve'), 'forbidden'); // only Finance/Administrator
       const ok = await reviewAdjustment(db, a.finch, extra.id, 'approve', '', { basis: 'client_approval', ref: 'MAIL-1' }); expect(ok).toMatchObject({ status: 'approved', approved_paise: '100000' });
       await expectAppError(reviewAdjustment(db, a.finch, extra.id, 'reject', 'late'), 'conflict');
@@ -163,7 +163,7 @@ describe('post-delivery adjustments', () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const lr = FIX.trip.lrA;
       const toll = { category: 'fastag_toll', client_effect: 'charge', client_amount: '500', payer: 'company', liable: 'client', reason: 'Toll at actuals', request_key: 'q6' };
-      const t = await proposeAdjustment(db, a.ines, lr, toll); await reviewAdjustment(db, a.finch, t.id, 'approve', '', { basis: 'contract', ref: 'CT-1 cl.4' });
+      const t = await proposeAdjustment(db, a.hari, lr, toll); await reviewAdjustment(db, a.finch, t.id, 'approve', '', { basis: 'contract', ref: 'CT-1 cl.4' });
       const r = await reconcileAdjustment(db, a.finch, t.id, '450'); expect(r.reconciled_paise).toBe('45000');
       expect((await listAdjustments(db, a.finch, lr))[0].mismatch_paise).toBe('5000');
       await expectAppError(reconcileAdjustment(db, a.finch, t.id, '600'), 'validation', 'recovered');
@@ -172,7 +172,7 @@ describe('post-delivery adjustments', () => {
   it('an extra the client will not reimburse needs Admin approval before Finance pays it; payment is idempotent, capped and never doubles', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); const lr = FIX.trip.lrA;
-      const x = await proposeAdjustment(db, a.ines, lr, { category: 'detention', client_effect: 'none', vendor_effect: 'charge', vendor_amount: '700', payer: 'company', liable: 'company', reason: 'Wait at site', request_key: 'na1' });
+      const x = await proposeAdjustment(db, a.hari, lr, { category: 'detention', client_effect: 'none', vendor_effect: 'charge', vendor_amount: '700', payer: 'company', liable: 'company', reason: 'Wait at site', request_key: 'na1' });
       await reviewAdjustment(db, a.finch, x.id, 'approve', '', { basis: 'contract', ref: 'CT-1' });
       const pay = { amount: '700', channel: 'final_settlement', reference: 'UTR-X1', request_key: 'pk-1' };
       await expectAppError(payExtra(db, a.finch, x.id, pay), 'conflict'); // Admin has not approved the unreimbursed extra
@@ -195,7 +195,7 @@ describe('invoice, submission, notes and receipts (worked example)', () => {
       const a = await actors(db); await clearFixtureAdvances(db, a);
       await acceptHard(db, a, FIX.trip.lrA, '2027-02-08'); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
       await proof(db, a.ines, FIX.trip.clientB); await recordPod(db, a.ines, FIX.trip.clientB, { reference: 'B1', received_date: '2027-02-05', soft_copy: true }, D_('2027-02-05')); await reviewPod(db, a.ines, FIX.trip.clientB, 'accept', '', { acceptedDate: '2027-02-05' }, D_('2027-02-05'));
-      const extra = await proposeAdjustment(db, a.ines, FIX.trip.lrA, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Detention', request_key: 'e1' }); await reviewAdjustment(db, a.finch, extra.id, 'approve', '', { basis: 'client_approval', ref: 'MAIL-1' });
+      const extra = await proposeAdjustment(db, a.hari, FIX.trip.lrA, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Detention', request_key: 'e1' }); await reviewAdjustment(db, a.finch, extra.id, 'approve', '', { basis: 'client_approval', ref: 'MAIL-1' });
       const dmg = await proposeAdjustment(db, a.ines, FIX.trip.lrA, { category: 'damage', client_effect: 'credit', client_amount: '500', vendor_effect: 'recovery', vendor_amount: '500', reason: 'Damage', evidence_ref: 'D1', request_key: 'e2' }); await reviewAdjustment(db, a.finch, dmg.id, 'approve');
       const lrs = [FIX.trip.lrA, FIX.trip.lrB];
       // mixed clients are refused
@@ -316,7 +316,7 @@ describe('queues, bands, ageing and reporting', () => {
       await expectAppError(receivables(db, a.north, '2027-03-14'), 'forbidden');
     });
   });
-  it('reminders: one per item, owner and day; replay changes nothing; escalates to Operations Head after 3 days; stops once resolved', async () => {
+  it('reminders: one per item, owner and day; replay changes nothing; escalates after 3 days to the head who can act; stops once resolved', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await clearFixtureAdvances(db, a); await acceptHard(db, a, FIX.trip.lrB, '2027-02-04');
       const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-02-10', trip_ids: [FIX.trip.lrB] }, D_('2027-02-10')); await approveInvoice(db, a.casey, inv.id, D_('2027-02-10'));
@@ -324,15 +324,15 @@ describe('queues, bands, ageing and reporting', () => {
       const first = await runReminderJob(db, FIX.orgA, '2027-02-11'); expect(first.created).toBeGreaterThan(0);
       expect((await runReminderJob(db, FIX.orgA, '2027-02-11')).created).toBe(0); // idempotent
       expect(await mine(a.ines, '2027-02-11')).toHaveLength(1); expect(await mine(a.hari, '2027-02-11')).toHaveLength(0); // the assignee only, no escalation yet
-      await runReminderJob(db, FIX.orgA, '2027-02-13'); expect(await mine(a.hari, '2027-02-13')).toHaveLength(0); // day 2
-      await runReminderJob(db, FIX.orgA, '2027-02-14'); expect((await mine(a.hari, '2027-02-14')).map((r) => r.escalation)).toEqual([true]); // day 3
-      await runReminderJob(db, FIX.orgA, '2027-02-14'); expect(await mine(a.hari, '2027-02-14')).toHaveLength(1); // replay: still one
+      await runReminderJob(db, FIX.orgA, '2027-02-13'); expect(await mine(a.finch, '2027-02-13')).toHaveLength(0); // day 2
+      await runReminderJob(db, FIX.orgA, '2027-02-14'); expect((await mine(a.finch, '2027-02-14')).map((r) => r.escalation)).toEqual([true]); expect(await mine(a.hari, '2027-02-14')).toHaveLength(0); // day 3: an invoice goes to the Finance Head, not Operations
+      await runReminderJob(db, FIX.orgA, '2027-02-14'); expect(await mine(a.finch, '2027-02-14')).toHaveLength(1); // replay: still one
       await submitInvoice(db, a.ines, inv.id, { submitted_on: '2027-02-14', channel: 'hand' }, D_('2027-02-14'));
       expect((await mine(a.ines, '2027-02-14')).map((r) => r.kind)).toEqual([]); // the unsent reminder resolved on sending
       await runReminderJob(db, FIX.orgA, '2027-02-15');
       await recordClientDate(db, a.ines, inv.id, '2027-02-14', '', D_('2027-02-15'));
       await runReminderJob(db, FIX.orgA, '2027-02-16');
-      expect(await mine(a.ines, '2027-02-16')).toHaveLength(0); expect(await mine(a.hari, '2027-02-16')).toHaveLength(0); // resolved: nothing left to chase
+      expect(await mine(a.ines, '2027-02-16')).toHaveLength(0); expect(await mine(a.finch, '2027-02-16')).toHaveLength(0); // resolved: nothing left to chase
     });
   });
   it('Excel export matches the source rows, keeps identifiers as text and neutralises formulas', async () => {

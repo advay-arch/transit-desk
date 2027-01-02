@@ -61,8 +61,8 @@ async function actStay(p: Page, name: string, fill: Record<string, string> = {})
 const money = (s: string) => Number(s.replace(/[^\d.]/g, ''));
 
 async function requestAdvance(id: string, f: Record<string, string>) {
-  const omar = await as('omar'); await go(omar, `/trips/${id}`);
-  const d = omar.locator('details', { hasText: 'Request the advance' }); await d.waitFor();
+  const north = await as('north'); await go(north, `/trips/${id}`); // whoever enters the costs asks for the advance
+  const d = north.locator('details', { hasText: 'Request the advance' }); await d.waitFor();
   for (const [k, v] of Object.entries(f)) { const el = d.locator(`[name=${k}]`); if (k === 'pump_id' || k === 'basis') await el.selectOption(v); else await el.fill(v); }
   await d.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click();
   await Promise.race([d.waitFor({ state: 'detached' }), d.locator('.err').first().waitFor().then(async () => { throw new Error(`advance form: ${(await d.locator('.err').allInnerTexts()).join(' | ')}`); })]);
@@ -132,22 +132,18 @@ async function chain(id: string, lr: string) {
   const fin = async () => { await go(finch, `/trips/${id}`); return body(finch); };
   const asha = await as('asha'); await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
-  // 1. the advance is requested, then Finance returns it: Trip Approval reopens on the same record and the LR stays
+  // 1. the advance is requested, then Finance returns it to the manager: the trip and its LR stay as they are
   await requestAdvance(id, { basis: 'actual', basis_amount: '6000', basis_reason: 'Vendor billed actuals', cash_trf: '3200', fastag: '1000' });
-  await go(finch, `/trips/${id}`); await act(finch, 'Return', { reason: 'Beneficiary needs correcting' });
-  await go(hari, `/trips/${id}`); assert(await btn(hari, 'Re-confirm (LR stays)').count() === 1 && !(await btn(hari, 'Approve and issue LR').count()), 'Trip Approval was not reopened with the LR kept');
-  assert((await hari.locator('main h2').first().innerText()).includes(lr), 'the reopened trip lost its LR');
-  await go(north, `/trips/${id}`); assert(await btn(north, 'Re-confirm (LR stays)').count() === 1 || /routed to/.test(await body(north)), 'the in-scope manager neither sees the reopened trip nor the reason'); // the routed reviewer is offered it; others see it read-only
-  assert(/advance was returned|Trip Approval was reopened/i.test(await fin()), 'Finance does not see why the LR is not clear');
-  // 2. while reopened, nothing downstream can proceed
-  await go(ines, `/trips/${id}`); assert(await btn(ines, 'Save delivery').count() === 0 || /reopened|Trip Approval/i.test(await body(ines)), 'delivery was open on a reopened trip');
-  // 3. re-confirmation keeps the LR; the advance is revised, accepted, put on a sheet, verified and paid
-  await act(hari, 'Re-confirm (LR stays)'); assert((await hari.locator('main h2').first().innerText()).includes(lr), 'LR changed on re-confirmation');
-  await go(omar, `/trips/${id}`); const rev = omar.locator('details', { hasText: 'Revise the advance' }); await rev.waitFor(); await rev.locator('summary').click(); await rev.locator('[name=basis]').selectOption('actual'); for (const [k, v] of Object.entries({ basis_amount: '6000', basis_reason: 'Vendor billed actuals, beneficiary corrected', cash_trf: '3200', fastag: '1000' })) await rev.locator(`[name=${k}]`).fill(v);
+  await go(finch, `/trips/${id}`); await act(finch, 'Return to Operations Manager', { reason: 'Beneficiary needs correcting' });
+  await go(hari, `/trips/${id}`); assert((await hari.locator('main h2').first().innerText()).includes(lr) && !(await btn(hari, 'Approve and issue LR').count()), 'the LR did not stay issued');
+  assert(/returned/i.test(await fin()), 'Finance does not see that the advance is returned');
+  // 2. the executive is shown none of it; the manager, who enters the costs, corrects it: accepted, put on a sheet, verified and paid
+  await go(omar, `/trips/${id}?tab=all`); assert(!/Revise the advance|Vendor cost|Beneficiary needs/.test(await body(omar)), 'the executive is shown the advance or the vendor cost');
+  await go(north, `/trips/${id}`); const rev = north.locator('details', { hasText: 'Revise the advance' }); await rev.waitFor(); await rev.locator('summary').click(); await rev.locator('[name=basis]').selectOption('actual'); for (const [k, v] of Object.entries({ basis_amount: '6000', basis_reason: 'Vendor billed actuals, beneficiary corrected', cash_trf: '3200', fastag: '1000' })) await rev.locator(`[name=${k}]`).fill(v);
   await rev.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click(); await rev.waitFor({ state: 'detached' });
   await go(finch, `/trips/${id}`); await act(finch, 'Accept');
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
-  await ines.getByText('Record POD receipt').click(); await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
+  await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
   const blocked = (await body(ines));
   assert(/Billing cannot proceed/.test(blocked) && /not on a payment sheet|not yet paid|approved but/i.test(blocked), `the LR page does not show the advance reason: ${blocked.slice(0, 300)}`);
   await go(ines, `/invoices/new?client=${CLIENT}`); assert(!(await ines.getByLabel(`Select ${lr}`).count()), 'an LR with an unpaid advance was offered for invoicing');
@@ -274,7 +270,7 @@ async function createStaff(asha: Page, o: { code: string; name: string; role: st
   await go(asha, '/admin/access/new');
   await asha.locator('[name=full_name]').fill(o.name); await asha.locator('[name=work_email]').fill(emailOf(o.code)); await asha.locator('[name=role]').selectOption(o.role);
   if (o.manager) await asha.locator('[name=reporting_manager_id]').selectOption({ label: `${o.manager} (Operations Manager)` });
-  if (o.scope) { await asha.locator('details.fsec summary', { hasText: 'Advanced' }).click(); await asha.locator('[name=manager_scope_type]').selectOption(o.scope.type); await asha.locator('[name=manager_scope_value]').fill(o.scope.value); }
+  if (o.scope) { await asha.locator('[name=manager_scope_type]').selectOption(o.scope.type); if (o.scope.value) await asha.locator('[name=manager_scope_value]').fill(o.scope.value); }
   await asha.getByRole('button', { name: 'Save', exact: true }).click(); await asha.waitForURL(/\/admin\/access\/[0-9a-f-]{36}\?saved=1/);
   return asha.url().match(/access\/([0-9a-f-]{36})/)![1];
 }
@@ -295,7 +291,7 @@ async function main() {
     const asha = await step('G1 Admin (bootstrapped) signs in by emailed code', () => as('asha'));
     const ids: Record<string, string> = {};
     await step('G1 Admin adds staff with role, scope and reporting manager', async () => {
-      ids.north = await createStaff(asha, { code: 'north', name: 'Manager North', role: 'operations_manager', scope: { type: 'region', value: 'North' } });
+      ids.north = await createStaff(asha, { code: 'north', name: 'Manager North', role: 'operations_manager', scope: { type: 'all', value: '' } });
       ids.omar = await createStaff(asha, { code: 'omar', name: 'Omar Operations', role: 'operations_executive', manager: 'Manager North' });
       ids.hari = await createStaff(asha, { code: 'hari', name: 'Hari Head', role: 'operations_head' });
       ids.finch = await createStaff(asha, { code: 'finch', name: 'Finch Finance', role: 'finance_head' });
@@ -320,31 +316,43 @@ async function main() {
 
     // ===== Gate 2: masters from CSV =====
     await step('G2 clients: template -> preview -> Finance approval -> record', () => loadMaster('client', 'clients', ines, finch, [
-      { name: 'BuildCo Accept', gstin: '07AAAAB0001C1Z5', address: '1 Synthetic Road, New Delhi', client_type: 'Infrastructure', billing_contact: 'Billing Desk', whatsapp_number: '9000000101', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', revenue_mode: 'contract_rate', require_driver: 'yes', require_consignee_address: 'yes', require_goods_invoice_number: 'yes', require_goods_invoice_date: 'yes', require_eway_bill: 'yes' },
-      { name: 'Retail Accept', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', client_type: 'Retail', billing_contact: 'AP Team', whatsapp_number: '9000000102', credit_days: '30', credit_start: 'invoice_submission', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate' }], 'Clients'));
+      { name: 'BuildCo Accept', bill_format: 'standard', gstin: '07AAAAB0001C1Z5', address: '1 Synthetic Road, New Delhi', billing_contact: 'Billing Desk', whatsapp_number: '9000000101', credit_days: '30', pod_mode: 'hard', pod_days: '3', default_advance_pct: '75', revenue_mode: 'contract_rate', require_driver: 'yes', require_consignee_address: 'yes', require_goods_invoice_number: 'yes', require_goods_invoice_date: 'yes', require_eway_bill: 'yes' },
+      { name: 'Retail Accept', bill_format: 'standard', gstin: '07AAAAB0002C1Z4', address: '2 Synthetic Lane, New Delhi', billing_contact: 'AP Team', whatsapp_number: '9000000102', credit_days: '30', pod_mode: 'soft', pod_days: '7', revenue_mode: 'contract_rate' }], 'Clients'));
     await step('G2 places', () => loadMaster('place', 'places', hari, null, [{ name: 'Delhi', state: 'Delhi', allowed_as: 'both' }, { name: 'Jaipur', state: 'Rajasthan', allowed_as: 'destination' }, { name: 'Ludhiana', state: 'Punjab', allowed_as: 'origin' }], 'Places'));
     await step('G2 vendors', () => loadMaster('vendor', 'vendors', ines, finch, [
       { name: 'RoadFleet Accept', supplier_code: 'SUP-A01', state: 'Delhi', address: '3 Fleet Yard, Delhi', mobile: '9000000200', email: 'sup-a01@accept.example', contact_person: 'Synthetic Contact', pan: 'AAAAA0001A', gst_registered: 'yes', gstin: '07AAAAV0001C1Z1', gst_registration_date: '2020-04-01', trade_name: 'Trade One', gst_billing: 'yes', gst_effective_from: '2020-04-01T00:00', tds_pct: '2' },
       { name: 'PendingFleet Accept', supplier_code: 'SUP-A02', state: 'Delhi', mobile: '9000000201', email: 'sup-a02@accept.example', contact_person: 'Synthetic Contact', gst_registered: 'no' }], 'Vendors'));
-    await step('G2 drivers', () => loadMaster('driver', 'drivers', hari, null, [{ name: 'Driver One', phone: '9000000301', vendor_name: 'RoadFleet Accept' }], 'Drivers'));
-    await step('G2 truck types', () => loadMaster('truck_type', 'truck_types', hari, null, [{ name: 'Truck 20ft' }], 'Truck types'));
+    await step('G2 drivers', () => loadMaster('driver', 'drivers', hari, null, [{ name: 'Driver One', phone: '9000000301', vendor_name: 'RoadFleet Accept' }, { name: 'Driver Two', phone: '9000000302', vendor_name: 'RoadFleet Accept' }], 'Drivers'));
+    await step('G2 truck types', () => loadMaster('truck_type', 'truck_types', hari, null, [{ name: 'Truck 20ft' }], 'Vehicle types'));
     await step('G2 vehicles', () => loadMaster('vehicle', 'vehicles', hari, null, [
       { number: 'DL01AC0001', primary_vendor_name: 'RoadFleet Accept', vehicle_type: 'Truck 20ft', rated_tonnes: '10', insurance_valid_to: day(300), permit_valid_to: day(300), fitness_valid_to: day(300), default_driver_name: 'Driver One' },
+      { number: 'DL01AC0002', primary_vendor_name: 'RoadFleet Accept', vehicle_type: 'Truck 20ft', rated_tonnes: '10', insurance_valid_to: day(300), permit_valid_to: day(300), fitness_valid_to: day(300), default_driver_name: 'Driver Two' },
       { number: 'DL01AC0009', primary_vendor_name: 'PendingFleet Accept', vehicle_type: 'Truck 20ft', rated_tonnes: '10', insurance_valid_to: day(300), permit_valid_to: day(300), fitness_valid_to: day(300) }], 'Vehicles'));
     await step('G2 petrol pumps', () => loadMaster('petrol_pump', 'petrol_pumps', finch, null, [{ name: 'Accept Fuel Station', location: 'Delhi', state: 'Delhi', discount_rupees: '1.50' }], 'Petrol pumps'));
+    await step('G2 business types', () => loadMaster('business_type', 'business_types', ines, finch, [{ name: 'Cement' }], 'Business types'));
     await step('G2 rates (created pending; Finance approves each; the future-dated line does not price today)', async () => {
       await loadMaster('rate_line', 'rate_lines', ines, finch, [
-        { line_ref: 'R1-A', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', vendor_name: 'RoadFleet Accept', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(-30), applicable_to: day(9), activation_at: `${day(-30)}T00:00`, revenue_rupees: '12000', vendor_payable_rupees: '10000', advance_override_pct: '70', invoice_prep_days: '5' },
-        { line_ref: 'R1-B', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', vendor_name: 'RoadFleet Accept', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(10), activation_at: `${day(-1)}T00:00`, revenue_rupees: '13000', vendor_payable_rupees: '10000', advance_override_pct: '70', invoice_prep_days: '5' }], 'Rates');
+        { line_ref: 'R1-A', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', vendor_name: 'RoadFleet Accept', business_type: 'Cement', vehicle_type: 'Truck 20ft', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(-30), applicable_to: day(9), activation_at: `${day(-30)}T00:00`, revenue_rupees: '12000', advance_override_pct: '70', invoice_prep_days: '5' },
+        { line_ref: 'R1-B', signed_ref: 'AGR-ACCEPT-2027', client_name: 'BuildCo Accept', origin_place_name: 'Delhi', destination_place_name: 'Jaipur', vendor_name: 'RoadFleet Accept', business_type: 'Cement', vehicle_type: 'Truck 20ft', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: day(10), activation_at: `${day(-1)}T00:00`, revenue_rupees: '13000', advance_override_pct: '70', invoice_prep_days: '5' }], 'Rates');
       assert(await dbCount(`select count(*)::int n from rate_lines where approval_status='pending'`) === 2, 'imported rates are not pending approval');
       const ids2 = await withOrg(ORG, async (db) => (await db.query(`select id from rate_lines order by line_ref`)).rows.map((r) => r.id as string));
       for (const id of ids2) { await go(casey, `/masters/rate_line/${id}`); await act(casey, 'Approve'); }
       assert(await dbCount(`select count(*)::int n from rate_lines where approval_status='approved'`) === 2, 'rates are not approved after the Finance review');
+      for (const id of ids2) { // the vendor's side is not Invoicing's to enter: the Administrator adds it
+        await go(ines, `/masters/rate_line/${id}`); assert(!(await ines.locator('[name=vendor_payable_paise]:enabled').count()), 'Invoicing can type a vendor cost on a rate');
+        await go(asha, `/masters/rate_line/${id}`); await asha.locator('[name=vendor_payable_paise]').fill('10000');
+        await asha.locator('[name="file.contract"]').setInputFiles({ name: 'contract.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') }); // an imported rate has no contract copy yet
+        await btn(asha, 'Save').click(); await asha.waitForURL(/saved=1/);
+      }
+      assert(await dbCount(`select count(*)::int n from rate_lines where vendor_payable_paise=1000000 and approval_status='approved'`) === 2, 'the vendor cost was not saved on the rates');
     });
     await step('G2 vendor placement (Operations Head) and bank details (Finance) through the normal screens', async () => {
       const vid = await withOrg(ORG, async (db) => (await db.query(`select id from vendors where name='RoadFleet Accept'`)).rows[0].id as string); VENDOR = vid;
       CLIENT = await withOrg(ORG, async (db) => (await db.query(`select id from clients where name='BuildCo Accept'`)).rows[0].id as string);
-      await go(hari, `/masters/vendor/${vid}`); await hari.locator('form:has(select[name=status])').first().locator('select[name=status]').selectOption('approved'); await actStay(hari, 'Set placement');
+      // KYC first: a document on the record, then Finance verifies it, then the Head approves the vendor
+      await go(ines, `/masters/vendor/${vid}`); await ines.locator('[name="file.kyc_pan"]').setInputFiles({ name: 'pan.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') }); await actStay(ines, 'Save');
+      await go(finch, `/masters/vendor/${vid}`); await actStay(finch, 'Save KYC status');
+      await go(hari, `/masters/vendor/${vid}`); await actStay(hari, 'Save approval');
       await go(finch, `/masters/vendor/${vid}`); const bf = finch.locator('form:has([name=account_number])'); for (const [k, v] of Object.entries({ account_holder: 'Placeholder Holder', account_number: '000011110001', ifsc: 'TEST0000001', bank_name: 'Placeholder Bank' })) await bf.locator(`[name=${k}]`).fill(v); await actStay(finch, 'Save bank details');
       assert(await dbCount(`select count(*)::int n from vendors where placement_status='approved'`) === 1, 'placement not approved');
     });
@@ -355,7 +363,7 @@ async function main() {
 
     // ===== Gate 2: mixed-validity daily file, then the good file =====
     const ref = (s: string) => `ACC-${RUN}-${s}`;
-    const goodRow = (s: string, o2: Record<string, string> = {}) => ({ hard_lr_ref: ref(s), trip_date: day(-3), client_name: 'BuildCo Accept', vehicle_no: 'DL01AC0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: 'BuildCo Jaipur Site', transit_days: '2', tonnes: '10', category: 'cement', driver_name: 'Driver One', goods_description: 'Cement bags (synthetic)', goods_net_kg: '10000', goods_gross_kg: '10200', consignee_address: '9 Synthetic Site Rd', goods_invoice_number: `GI-${s}`, goods_invoice_date: day(-4), eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00', charge_unloading: '500', claim_unloading: '500', ...o2 });
+    const goodRow = (s: string, o2: Record<string, string> = {}) => ({ hard_lr_ref: ref(s), trip_date: day(-3), client_name: 'BuildCo Accept', vehicle_no: 'DL01AC0001', from_place: 'Delhi', to_place: 'Jaipur', consignee: 'BuildCo Jaipur Site', transit_days: '2', tonnes: '10', category: 'cement', driver_name: 'Driver One', goods_description: 'Cement bags (synthetic)', goods_net_kg: '10000', goods_gross_kg: '10200', consignee_address: '9 Synthetic Site Rd', goods_invoice_number: `GI-${s}`, goods_invoice_date: day(-4), eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00', ...o2 });
     const dh = await templateOf(omar, 'daily_trips');
     let tripA = '', tripB = '';
     await step('G2 daily CSV: a mixed-validity file is blocked as a whole, names row and column, and nothing is created', async () => {
@@ -368,7 +376,7 @@ async function main() {
       EV.mixedFile = { file: 'daily-mixed.csv', preview: up.text, batchId: up.batchId, outcome: 'whole file blocked, no trips created; the uploader must fix the row and upload again' };
     });
     await step('G2 daily CSV: the corrected file creates DRAFT indents for the uploader; a replay adds nothing; others cannot read the batch or its source file', async () => {
-      const bytes = fileOf(dh, [goodRow('A'), goodRow('B', { trip_date: day(-2) })]);
+      const bytes = fileOf(dh, [goodRow('A'), goodRow('B', { trip_date: day(-2), vehicle_no: 'DL01AC0002', driver_name: 'Driver Two' }) /* the first truck is still out on A */]);
       const up = await upload(omar, 'daily_trips', 'daily-indents.csv', bytes); assert(up.created === 2 && up.blocked === 0, `daily preview: ${up.text}`);
       await commitPanel(omar, up.card);
       const rows = await withOrg(ORG, async (db) => (await db.query(`select id, hard_lr_ref, status, lr_no from trips where hard_lr_ref like $1 order by hard_lr_ref`, [`ACC-${RUN}-%`])).rows);
@@ -391,10 +399,13 @@ async function main() {
       await inWork(north, 'north', id, 'indent approval', 'Approve into trip draft');
     });
     await step('G3 indent approval -> trip draft -> trip approval -> LR issued', async () => {
-      await go(north, `/trips/${id}`); await act(north, 'Approve into trip draft');
+      await go(north, `/trips/${id}`); await north.locator('#decide [name="charges.unloading"]').fill('500'); await north.getByRole('checkbox', { name: /Unloading.*: billable/i }).check(); await north.locator('#decide [name="charges.claim.unloading"]').fill('500');
+      await north.getByRole('checkbox', { name: /No advance for this trip/ }).check(); // it is asked for by hand in the next step
+      await act(north, 'Approve into trip draft');
       await inWork(omar, 'omar', id, 'trip creation', 'Submit trip for final review'); await go(omar, `/trips/${id}`); await act(omar, 'Submit trip for final review');
       // the final reviewer is whoever the screen offers the LR button to: the routed manager, else the Operations Head
-      let reviewer = north; await go(north, `/trips/${id}`); if (!(await btn(north, 'Approve and issue LR').count())) reviewer = hari; // the second approval is the Head's EV.finalReviewer = reviewer === north ? 'north (reporting manager)' : 'hari (Operations Head)'; await inWork(reviewer, reviewer === north ? 'north' : 'hari', id, 'trip approval', 'Approve and issue LR'); await go(reviewer, `/trips/${id}`);
+      let reviewer = north; await go(north, `/trips/${id}`); if (!(await btn(north, 'Approve and issue LR').count())) reviewer = hari; // the second approval is the Head's
+      EV.finalReviewer = reviewer === north ? 'north (reporting manager)' : 'hari (Operations Head)'; await inWork(reviewer, reviewer === north ? 'north' : 'hari', id, 'trip approval', 'Approve and issue LR'); await go(reviewer, `/trips/${id}`);
       await act(reviewer, 'Approve and issue LR'); await reviewer.getByRole('link', { name: 'Print LR' }).waitFor();
       lr = (await reviewer.locator('main h2').first().innerText()).match(/TD[-/][\w/-]*\d+/)![0]; EV.lr = lr; EV.tripId = id;
       const q1 = await withOrg(ORG, async (db) => (await db.query(`select quote->'components' c from trips where id=$1`, [id])).rows[0]);
@@ -405,8 +416,8 @@ async function main() {
       await go(omar, `/trips/${tripB}`); await act(omar, 'Submit trip for final review');
       let rev = north; await go(north, `/trips/${tripB}`); if (!(await btn(north, 'Return').count())) { rev = hari; await go(hari, `/trips/${tripB}`); }
       await act(rev, 'Return', { reason: 'Consignee address needs correcting' });
-      const r = await withOrg(ORG, async (db) => (await db.query(`select status, lr_no from trips where id=$1`, [tripB])).rows[0]); assert(!r.lr_no && /returned|draft/.test(r.status), `indent B after return: ${JSON.stringify(r)}`);
-      await go(omar, `/trips/${tripB}`); assert(await btn(omar, 'Submit requisition').count() === 1 && /Consignee address needs correcting/.test(await body(omar)), 'the returned indent does not show its reason and resubmit action to the uploader');
+      const r = await withOrg(ORG, async (db) => (await db.query(`select status, lr_no from trips where id=$1`, [tripB])).rows[0]); assert(!r.lr_no && r.status === 'requisition_returned', `indent B after return: ${JSON.stringify(r)}`);
+      await go(omar, `/trips/${tripB}`); assert(await btn(omar, 'Resubmit requisition').count() === 1 && /Consignee address needs correcting/.test(await body(omar)), 'the returned indent does not show its reason and resubmit action to the uploader');
       EV.returnedIndent = { tripId: tripB, status: r.status, lrIssued: false };
     });
     await step('G3 advance, delivery, POD, invoice, vendor F&F, GST release, part receipt with TDS, closure', () => chain(id, lr));
@@ -460,7 +471,7 @@ async function reconcile(id: string) {
       'the first-LR notice was queued once per recipient, not again on re-confirmation': lrIssued === lrRecipients && lrIssued > 0,
       'invoice base = trip revenue (rate + charges)': B(inv.base) === B(c.revenue),
       'invoice gross = base + GST': B(inv.gross) === B(inv.base) + B(inv.tax),
-      'vendor cost on the settlement = trip vendor cost': B(st.cost) === B(c.vendorCost),
+      'vendor cost on the settlement = trip vendor cost + the charges keyed with it': B(st.cost) === Object.values(c.extraCost ?? {}).reduce((x: bigint, v) => x + B(v), B(c.vendorCost)),
       'every advance is fully allocated to a payment': adv.length > 0 && adv.every((a) => B(a.allocated) === B(a.total) && a.status !== 'draft'),
       'advances on the settlement = advance allocations': B(st.adv_bank) + B(st.adv_diesel) === adv.reduce((x, a) => x + B(a.bank) + B(a.diesel), 0n),
       'settlement base payable = base-leg payments': B(pays.find((p) => p.leg !== 'gst')?.amt) === B(st.base_payable),

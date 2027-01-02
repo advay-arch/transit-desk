@@ -10,13 +10,13 @@ import { FIX, as, inOrg, expectAppError } from './helpers';
 
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n');
 const csv = (rows: string[][]) => Buffer.from(rows.map((r) => r.join(',')).join('\n'));
-const RATE = { line_ref: 'D-1', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-03-01', activation_at: '2027-03-01T09:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
+const RATE = { business_type: 'Cement', vehicle_type: 'Truck 20ft', line_ref: 'D-1', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-03-01', activation_at: '2027-03-01T09:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
 
 describe('owner decisions', () => {
   it('D-04: Invoicing keys a rate, Finance or Administrator approves, never the maker; edits reset approval', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const ines = await loadActor(db, FIX.emp.ines), finch = await loadActor(db, FIX.emp.finch), asha = await loadActor(db, FIX.emp.asha), hari = await loadActor(db, FIX.emp.hari);
-      const r = await createRecord(db, ines, 'rate_line', RATE);
+      const r = await createRecord(db, ines, 'rate_line', { ...RATE, vendor_payable_paise: '' });
       expect(r.approval_status).toBe('pending');
       await expectAppError(approveRate(db, ines, r.id, 'approved'), 'forbidden'); // not Finance, and the maker
       await expectAppError(approveRate(db, hari, r.id, 'approved'), 'forbidden');
@@ -31,7 +31,7 @@ describe('owner decisions', () => {
   it('D-04: a finance user who keyed a line cannot approve it either (maker/checker)', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const ines = await loadActor(db, FIX.emp.ines);
-      const r = await createRecord(db, ines, 'rate_line', { ...RATE, line_ref: 'D-2' });
+      const r = await createRecord(db, ines, 'rate_line', { ...RATE, line_ref: 'D-2', vendor_payable_paise: '' });
       await db.query('update rate_lines set created_by=$2, updated_by=$2 where id=$1', [r.id, FIX.emp.finch]);
       await expectAppError(approveRate(db, await loadActor(db, FIX.emp.finch), r.id, 'approved'), 'forbidden');
     });

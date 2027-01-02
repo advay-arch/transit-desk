@@ -77,7 +77,7 @@ describe('dry run, problem rows, commit and replay', () => {
   it('resolves parents before dependants: unknown, archived and ambiguous references are row errors', async () => {
     await as(FIX.emp.ines, async (db, a) => {
       const h = columnsFor(MASTERS.rate_line).map((c) => c.header);
-      const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
+      const row = (o: Record<string, string>) => h.map((c) => ({ business_type: 'Cement', vehicle_type: 'Truck 20ft', ...o } as Record<string, string>)[c] ?? '');
       const file = csv([h, row({ line_ref: 'IR-1', client_name: 'BuildCo', origin_place_name: 'Nowhere', destination_place_name: 'Jaipur' })]);
       const p = await previewImport(db, a, { master: 'rate_line', filename: 'r.csv', bytes: file });
       expect(p.rows[0].errors.join()).toMatch(/Place "Nowhere" not found/);
@@ -86,7 +86,7 @@ describe('dry run, problem rows, commit and replay', () => {
   it('requires the master write ability (row permissions); rate lines respect client scope per row', async () => {
     await expectAppError(as(FIX.emp.hari, (db, a) => previewImport(db, a, { master: 'client', filename: 'c.csv', bytes: csv([clientHeader, good]) })), 'forbidden');
     await as(FIX.emp.rohan, async (db, a) => {
-      const h = columnsFor(MASTERS.rate_line).map((c) => c.header); const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
+      const h = columnsFor(MASTERS.rate_line).map((c) => c.header); const row = (o: Record<string, string>) => h.map((c) => ({ business_type: 'Cement', vehicle_type: 'Truck 20ft', ...o } as Record<string, string>)[c] ?? '');
       const p = await previewImport(db, a, { master: 'rate_line', filename: 'r.csv', bytes: csv([h, row({ line_ref: 'SC-1', client_name: 'BuildCo', business_model: 'fixed_term', revenue_rupees: '100', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }),
         row({ line_ref: 'SC-2', client_name: 'Client B', business_model: 'flexible_per_tonne', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', customer_rate_per_tonne_rupees: '800' })]) });
       expect(p.rows[0].errors.join()).toMatch(/outside your assigned scope/);
@@ -94,10 +94,10 @@ describe('dry run, problem rows, commit and replay', () => {
     });
   });
   it('rate import keeps rupee values exact and honours IST activation', async () => {
-    await as(FIX.emp.ines, async (db, a) => {
-      const h = columnsFor(MASTERS.rate_line).map((c) => c.header); const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
+    await as(FIX.emp.asha, async (db, a) => {
+      const h = columnsFor(MASTERS.rate_line).map((c) => c.header); const row = (o: Record<string, string>) => h.map((c) => ({ business_type: 'Cement', vehicle_type: 'Truck 20ft', ...o } as Record<string, string>)[c] ?? '');
       const p = await previewImport(db, a, { master: 'rate_line', filename: 'r.csv', bytes: csv([h, row({ line_ref: 'IMP-1', client_name: 'Client B', business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-04-01', activation_at: '2027-04-01T09:00', revenue_rupees: '9999.99', vendor_payable_rupees: '7000.50' })]) });
-      await commitImport(db, await loadActor(db, FIX.emp.finch), p.batchId);
+      await commitImport(db, a, p.batchId);
       const r = (await db.query(`select * from rate_lines where line_ref='IMP-1'`)).rows[0];
       expect(r.revenue_paise).toBe('999999'); expect(r.vendor_payable_paise).toBe('700050'); expect(new Date(r.activation_at).toISOString()).toBe('2027-04-01T03:30:00.000Z');
     });
@@ -134,7 +134,7 @@ describe('unsafe content', () => {
 
 describe('rate CSV with several rows per client', () => {
   const h = columnsFor(MASTERS.rate_line).map((c) => c.header);
-  const row = (o: Record<string, string>) => h.map((c) => o[c] ?? '');
+  const row = (o: Record<string, string>) => h.map((c) => ({ business_type: 'Cement', vehicle_type: 'Truck 20ft', ...o } as Record<string, string>)[c] ?? '');
   const cement = (from: string, to: string, price: string, more: Record<string, string> = {}) =>
     row({ client_name: 'Client B', business_model: 'fixed_term', applicable_from: '2027-05-01', origin_place_name: from, destination_place_name: to, revenue_rupees: price, ...more });
   const other = (from: string, to: string, price: string) => row({ client_name: 'Client B', business_type: 'FMCG CSV', origin_place_name: from, destination_place_name: to, revenue_rupees: price });

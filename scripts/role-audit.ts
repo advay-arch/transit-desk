@@ -7,11 +7,12 @@ import { verifyCode, cookieValue, requestSignIn } from '../src/lib/auth';
 import { chromium, type BrowserContext } from 'playwright-core';
 import { closePool } from '../src/lib/db';
 import { FIX } from '../src/lib/fixtures';
-import { ABILITIES, ROLES, ROLE_LABEL } from '../src/lib/access';
+import { ABILITIES, ROLES as ALL_ROLES, ROLE_LABEL } from '../src/lib/access';
 
 const BASE = process.env.SMOKE_BASE ?? 'http://localhost:3101';
 const WHO: Record<string, string> = { administrator: 'asha', operations_executive: 'omar', operations_manager: 'north', operations_head: 'hari', finance_head: 'finch', invoicing: 'ines' };
 const short: Record<string, string> = { administrator: 'Admin', operations_executive: 'Exec', operations_manager: 'Manager', operations_head: 'Ops Head', finance_head: 'Finance', invoicing: 'Invoicing' };
+const ROLES = ALL_ROLES.filter((r) => WHO[r]); // the fixture has no Finance Executive
 const get = (p: string, cookie: string) => fetch(BASE + p, { redirect: 'manual', headers: { cookie } });
 async function cookieFor(code: string) { const c = (await requestSignIn(FIX.email(code))).code!; return `td_session=${cookieValue((await verifyCode(FIX.email(code), c))!.sessionId)}`; }
 const REFUSED = /Not permitted|could not be found|This record does not exist|Your role or client scope does not allow|not available to your role|You cannot|not allowed/i;

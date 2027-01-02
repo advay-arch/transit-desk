@@ -8,6 +8,7 @@ import { requireAbility } from '@/lib/access';
 import { ActionForm } from '@/components/MasterForm';
 import { PageHead } from '@/components/ui';
 import { settingsAction } from '@/app/actions';
+import { runsOnDiesel } from '@/lib/business';
 import { formatIst } from '@/lib/time';
 import { Pager, pageOf } from '@/components/Pager';
 
@@ -29,9 +30,10 @@ const Card = ({ id, title, group, log, own, children }: { id: string; title: str
 export default async function Settings({ searchParams }: { searchParams: Promise<{ tab?: string; page?: string }> }) {
   const sp = await searchParams;
   const tab = TABS.some(([k]) => k === sp.tab) ? sp.tab! : 'trips';
-  const d = await runOrDenied(async (db, a) => { requireAbility(a, 'workflow.write'); return { cur: await effectiveSettings(db), hist: await settingsHistory(db), own: (await db.query(`select count(*) filter (where default_advance_pct is not null)::int advance, count(*) filter (where gst_pct is not null)::int gst, count(*) filter (where pod_days is not null)::int pod from clients where status='active'`)).rows[0] as { advance: number; gst: number; pod: number } }; });
+  const d = await runOrDenied(async (db, a) => { requireAbility(a, 'workflow.write'); return { cur: await effectiveSettings(db), hist: await settingsHistory(db), types: (await db.query(`select name from business_types where status='active' order by name`)).rows.map((r) => r.name as string), own: (await db.query(`select count(*) filter (where default_advance_pct is not null)::int advance, count(*) filter (where gst_pct is not null)::int gst, count(*) filter (where pod_days is not null)::int pod from clients where status='active'`)).rows[0] as { advance: number; gst: number; pod: number } }; });
   if (!d) notFound();
   const c = d.cur; const ap = c.advance_policy;
+  const types = [...new Set([...d.types, ...(ap.diesel_types ?? [])])]; // a type since archived stays until it is unticked
   const log = changeLog(d.hist as Rev[]);
   const co = Object.fromEntries(Object.entries(c.letterhead).map(([k, v]) => [k, v || (OWN_DETAILS as Record<string, string>)[k] || ''])) as typeof c.letterhead;
   const unsaved = !log.some((l) => l.setting_group === 'letterhead');
@@ -49,17 +51,21 @@ export default async function Settings({ searchParams }: { searchParams: Promise
           <Field label="Digits" must><input name="digits" defaultValue={c.lr_numbering.digits} inputMode="numeric" /></Field>
           <Field label="First number" must><input name="start_seq" defaultValue={c.lr_numbering.start_seq} inputMode="numeric" /></Field></div><Later /></ActionForm></Card>}
 
-    {tab === 'advances' && <Card id="advance" group="advance_policy" log={log} own={own(d.own.advance, 'advance %')} title="Advances, cost limit and margin">
+    {tab === 'advances' && <Card id="advance" group="advance_policy" log={log} own={own(d.own.advance, 'advance %')} title="Advances and margin">
       <ActionForm className="stack-form" primary action={settingsAction.bind(null, 'advance_policy')} label="Save advance and margin rules">
         <h4>Advance paid up front (% of vendor cost)</h4>
         <div className="setrows"><Field label="Cement " must unit="%"><input name="cement_pct" defaultValue={ap.cement_pct} inputMode="decimal" /></Field><Field label="Non-cement " must unit="%"><input name="non_cement_pct" defaultValue={ap.non_cement_pct} inputMode="decimal" /></Field>
           <Field label="Fixed vehicles " must unit="%"><input name="fixed_pct" defaultValue={ap.fixed_pct} inputMode="decimal" /></Field><Field label="Ad hoc " must unit="%"><input name="adhoc_pct" defaultValue={ap.adhoc_pct} inputMode="decimal" /></Field></div>
         <h4>Who approves an advance</h4>
         <div className="setrows"><Field label="Per-trip approval limit" hint="Blank: every advance needs approval" unit="₹"><input name="trip_limit" defaultValue={ap.trip_limit} inputMode="decimal" /></Field>
-          <Field label="Diesel rate rule"><select name="pump_rate_gate" defaultValue={ap.pump_rate_gate}><option value="all">Today's diesel rates must be approved first</option><option value="off">No such rule</option></select></Field></div>
-        <h4>Vendor cost limit (% of base freight)</h4>
-        <div className="setrows"><Field label="Cement " hint="Blank: no limit" unit="%"><input name="cap_cement" defaultValue={ap.cap_cement} inputMode="decimal" /></Field><Field label="Non-cement " unit="%"><input name="cap_non_cement" defaultValue={ap.cap_non_cement} inputMode="decimal" /></Field><Field label="Ad hoc " unit="%"><input name="cap_ad_hoc" defaultValue={ap.cap_ad_hoc} inputMode="decimal" /></Field></div>
+        </div>
+        <h4>Diesel rate rule</h4>
+        <div className="setrow"><span className="what" id="diesel-types">Business type rule<span className="help">Ticked types run on diesel. The others have no diesel litres and never wait for a diesel rate. Tick a new type here if it needs diesel.</span></span>
+          <div className="ctl checks" role="group" aria-labelledby="diesel-types">{types.length > 0 && <input type="hidden" name="diesel_types" value="" />}
+            {types.map((t) => <label key={t} className="chk"><input type="checkbox" name="diesel_types" value={t} defaultChecked={!!runsOnDiesel(t, ap.diesel_types)} />{t}</label>)}{!types.length && <span className="muted">Add business types under Records first.</span>}</div></div>
+        <div className="setrows"><Field label="Diesel rule" hint="Applies only to the business types ticked above"><select name="pump_rate_gate" defaultValue={ap.pump_rate_gate}><option value="all">Trips wait until today's diesel rates are approved</option><option value="off">Trips do not wait</option></select></Field></div>
         <h4>Minimum margin</h4>
+        <p className="muted">On every trip, a vendor cost of 100% of the revenue or more goes to the Administrator. Fixed vehicles also need this much margin:</p>
         <div className="setrows"><Field label="Fixed vehicles (% of revenue)" must unit="%"><input name="min_margin_fixed_pct" defaultValue={ap.min_margin_fixed_pct ?? '5'} inputMode="decimal" /></Field></div>
         <h4>Vendor settlement</h4>
         <div className="setrows"><Field label="Vendor GST " hint="Blank: vendor settlement is blocked" unit="%"><input name="vendor_gst_pct" defaultValue={ap.vendor_gst_pct} inputMode="decimal" /></Field>

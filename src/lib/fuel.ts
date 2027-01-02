@@ -43,7 +43,7 @@ export async function reviewDiesel(db: Db, actor: Actor, id: string, decision: '
 }
 
 export async function listDiesel(db: Db, actor: Actor) {
-  requireAbility(actor, 'master.read');
+  requireAbility(actor, 'diesel.view');
   return (await db.query('select * from diesel_rates order by rate_date desc, submitted_at desc')).rows;
 }
 
@@ -57,7 +57,7 @@ export async function findDieselRate(db: Db, p: { date: string; location: string
   return { status: 'none' as const, ratePaise: null, rateDate: null, id: null };
 }
 
-/** Q5: trip creation is blocked until every active pump location has an approved rate for today's IST date. Setting advance_policy.pump_rate_gate = off disables it. */
+/** Q5: a trip of a business type that runs on diesel cannot be created until every active pump location has an approved rate for today's IST date. Setting advance_policy.pump_rate_gate = off disables it. */
 /** Places with an active pump and no approved price for today; empty when the setting does not ask for one. */
 export async function missingPumpRates(db: Db, now: Date): Promise<{ location: string; state: string }[]> {
   if ((await effectiveSettings(db)).advance_policy.pump_rate_gate === 'off') return []; // database clock: a setting saved a moment ago must already apply
@@ -67,5 +67,5 @@ export async function missingPumpRates(db: Db, now: Date): Promise<{ location: s
 }
 export async function pumpRateGate(db: Db, now: Date) {
   const missing = await missingPumpRates(db, now);
-  if (missing.length) throw conflict(`Trips cannot be created until today's pump rates are approved. Waiting for: ${missing.map((m) => `${m.location}, ${m.state}`).join('; ')}.`);
+  if (missing.length) throw conflict(`Trips that run on diesel cannot be created until today's pump rates are approved. Waiting for: ${missing.map((m) => `${m.location}, ${m.state}`).join('; ')}.`);
 }

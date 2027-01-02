@@ -46,7 +46,7 @@ export async function overdueAlerts(db: Db, actor: Actor, asOf: string) {
     }
   }
   const wholeOrg = !isLimited(actor);
-  if (can(actor, 'overdue.vendor') && wholeOrg) {
+  if (can(actor, 'overdue.vendor') && can(actor, 'settlement.view') && wholeOrg) {
     sections.payables = true;
     for (const s of await listSettlements(db, actor)) {
       if (s.status !== 'approved' || s.payment_status === 'paid') continue;

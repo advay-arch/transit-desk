@@ -31,7 +31,7 @@ export async function calendarEvents(db: Db, actor: Actor, from: string, to: str
   const base = `from trips t join routes r on r.id=t.route_id join clients c on c.id=t.client_id left join deliveries d on d.trip_id=t.id left join pod_records pod on pod.trip_id=t.id where ${[...w, `t.status <> 'cancelled'`].join(' and ')}`;
   const ref = (x: { lr_no: string | null; hard_lr_ref: string }) => x.lr_no ?? `Draft ${x.hard_lr_ref ?? 'requisition'}`;
   const sel = `t.id, t.lr_no, t.hard_lr_ref, t.trip_date::text trip_date, t.status, c.name client, r.name route, coalesce(t.transit_days, r.transit_days) transit_days, d.delivery_date::text delivery_date, d.id delivery_id, pod.due_date::text pod_due, pod.status pod_status`;
-  for (const x of (await db.query(`select ${sel} ${base}`, p)).rows) {
+  if (can(actor, 'trip.view')) for (const x of (await db.query(`select ${sel} ${base}`, p)).rows) {
     const title = ref(x); const detail = `${x.client}`; const href = `/trips/${x.id}`;
     if (inRange(x.trip_date)) events.push({ date: x.trip_date, kind: 'planned', title, detail, href });
     if (x.status === 'issued') {

@@ -72,7 +72,7 @@ describe('R1-A / R1-B selection', () => {
 describe('rate selection rules', () => {
   it('more specific lines win; equal coverage prefers the latest start; true ties are ambiguous', async () => {
     await as(FIX.emp.ines, async (db, a) => {
-      const base = { client_id: FIX.client.clientB, business_model: 'flexible_per_tonne', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', customer_rate_per_tonne_paise: '800' };
+      const base = { business_type: 'Cement', vehicle_type: 'Truck 20ft', client_id: FIX.client.clientB, business_model: 'flexible_per_tonne', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', customer_rate_per_tonne_paise: '800' };
       const g1 = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'GEN-1' });
       const g2 = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'GEN-2' });
       const q = { clientId: FIX.client.clientB, tripDate: '2027-01-20', at: T('2027-01-20T10:00') };
@@ -196,8 +196,8 @@ describe('pre-loading eligibility and obligations', () => {
 
 describe('rate rows carry their own From → To (no Routes screen)', () => {
   it('From and To find or create the lane; one without the other is allowed; delivery details are not typed on a rate', async () => {
-    await as(FIX.emp.ines, async (db, a) => {
-      const base = { client_id: FIX.client.buildco, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
+    await as(FIX.emp.asha, async (db, a) => {
+      const base = { business_type: 'Cement', vehicle_type: 'Truck 20ft', client_id: FIX.client.buildco, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00', revenue_paise: '5000', vendor_payable_paise: '4000' };
       const half = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-0', origin_place_id: FIX.place.delhi });
       expect(half.route_id).toBeNull(); expect(half.destination_place_id).toBeNull(); // no lane without both ends
       const r = await createRecord(db, a, 'rate_line', { ...base, line_ref: 'LN-1', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, transit_days: '4' });

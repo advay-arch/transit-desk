@@ -5,7 +5,6 @@ import type { FormState } from '@/lib/server';
 import { tripDateProblem } from '@/lib/time';
 import { Must } from './Must';
 import { PlaceSelect, type PlaceOpt } from './PlaceSelect';
-import { ChargeFields } from './ChargeFields';
 import { LR_REQUIRED as LR, LR_GATE_BOX } from '@/lib/masters/registry';
 interface Opt { id: string; name: string; extra?: string; fixed?: boolean; driver?: string | null; out?: string | null; address?: string | null; gstin?: string | null }
 export interface Address { client_id: string; origin_place_id: string | null; destination_place_id: string | null; origin_address: string | null; destination_address: string | null; origin_gstin: string | null; destination_gstin: string | null }
@@ -13,8 +12,8 @@ export interface TripFormProps {
   action: (s: FormState, fd: FormData) => Promise<FormState>;
   initial: Record<string, any>; editId?: string;
   options: { clients: Opt[]; vehicles: Opt[]; places: PlaceOpt[]; drivers: Opt[]; addresses: Address[] };
-  clientRules: Record<string, { mandatory: string[]; adhoc?: boolean; costByManager?: boolean; category?: string | null }>;
-  labels: { mandatory: Record<string, string>; charges: Record<string, string> };
+  clientRules: Record<string, { mandatory: string[]; adhoc?: boolean; category?: string | null }>;
+  labels: { mandatory: Record<string, string> };
   canMissing: boolean; managers: { id: string; name: string }[];
   today?: string; savedDate?: string; savedMissing?: boolean;
 }
@@ -31,8 +30,8 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   const [when, setWhen] = useState({ date: String(v.trip_date ?? ''), in: String(v['extra.gate_in'] ?? ''), out: String(v['extra.gate_out'] ?? '') });
   const used = (x: Record<string, any>) => [1, 2, 3, 4].reduce((n, i) => (['description', 'packages', 'gross_kg', 'net_kg'].some((k) => x[`goods.${i}.${k}`]) ? i + 1 : n), 1);
   const [lines, setLines] = useState(() => used(v));
-  const [vehId, setVehId] = useState<string>(v.vehicle_id ?? ''); const [rev, setRev] = useState<string>(v.manual_revenue ?? ''); const [cost, setCost] = useState<string>(v.manual_vendor_cost ?? '');
-  useEffect(() => { if (state && !state.ok && state.values) { setVer((x) => x + 1); setClientId(state.values.client_id ?? ''); setVehId(state.values.vehicle_id ?? ''); setRev(state.values.manual_revenue ?? ''); setCost(state.values.manual_vendor_cost ?? ''); setLines((n) => Math.max(n, used(state.values!))); } }, [state]);
+  const [vehId, setVehId] = useState<string>(v.vehicle_id ?? '');
+  useEffect(() => { if (state && !state.ok && state.values) { setVer((x) => x + 1); setClientId(state.values.client_id ?? ''); setVehId(state.values.vehicle_id ?? ''); setLines((n) => Math.max(n, used(state.values!))); } }, [state]);
   useEffect(() => { setStray(Object.entries(state?.errors ?? {}).filter(([k]) => k !== 'goods' && !formRef.current?.elements.namedItem(k)).map(([, m]) => m)); }, [state]);
   const [from, setFrom] = useState<string>(v.origin_place_id ?? ''); const [to, setTo] = useState<string>(v.destination_place_id ?? ''); const [drv, setDrv] = useState<string>(v.driver_id ?? '');
   useEffect(() => { if (state && !state.ok && state.values) { setFrom(state.values.origin_place_id ?? ''); setTo(state.values.destination_place_id ?? ''); setDrv(state.values.driver_id ?? ''); } }, [state]);
@@ -42,7 +41,7 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   useEffect(() => {
     const at = (n: string) => (formRef.current?.elements.namedItem(n) as HTMLInputElement | null)?.value;
     setWhen({ date: at('trip_date') ?? '', in: at('extra.gate_in') ?? '', out: at('extra.gate_out') ?? '' });
-    for (const [n, set] of [['client_id', setClientId], ['vehicle_id', setVehId], ['manual_revenue', setRev], ['manual_vendor_cost', setCost], ['origin_place_id', setFrom], ['destination_place_id', setTo], ['driver_id', setDrv]] as const) { const x = at(n); if (x) set(x); }
+    for (const [n, set] of [['client_id', setClientId], ['vehicle_id', setVehId], ['origin_place_id', setFrom], ['destination_place_id', setTo], ['driver_id', setDrv]] as const) { const x = at(n); if (x) set(x); }
   }, []);
   const err = (k: string) => state?.errors?.[k] ? <span className="err" role="alert" id={`e-${k}`}>{state.errors[k]}</span> : null;
   const d = (k: string) => v[k] ?? '';
@@ -67,10 +66,8 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
   const gate = when.in && when.out && when.out < when.in ? 'Gate-out cannot be before gate-in' : '';
   const live = (k: string, msg: string) => msg ? <span className="err" role="alert">{msg}</span> : err(k);
   const veh = options.vehicles.find((o) => o.id === vehId);
-  const rN = Number(rev), cN = Number(cost);
-  const margin = rules?.adhoc && !veh?.fixed && rN > 0 && cost !== '' && cN >= 0 ? (rN > cN ? <p className="ok-inline" role="status">Margin ₹{(rN - cN).toFixed(2)} ({((rN - cN) * 100 / rN).toFixed(1)}%)</p> : <p className="blocker" role="status">Revenue is not higher than the vendor cost. This goes to the Administrator for approval.</p>) : null;
   // compulsory to submit: always these, plus the driver and extras this client asks for, plus money the trip cannot be priced without
-  const must = (k: string) => ['client_id', 'vehicle_id', 'trip_date', 'transit_days', 'consignee', 'tonnes', 'manual_revenue', 'manual_vendor_cost', 'missing_reason'].includes(k) || (k === 'driver_id' && !!rules?.mandatory.includes('driver'));
+  const must = (k: string) => ['client_id', 'vehicle_id', 'trip_date', 'transit_days', 'consignee', 'tonnes', 'manual_revenue', 'missing_reason'].includes(k) || (k === 'driver_id' && !!rules?.mandatory.includes('driver'));
   const mark = (on: boolean, label: React.ReactNode) => (on ? <Must>{label}</Must> : label);
   const field = (k: string, label: string, props: any = {}) => (<label className="f">{mark(must(k), label)}<input name={k} defaultValue={d(k)} aria-invalid={!!state?.errors?.[k]} aria-describedby={state?.errors?.[k] ? `e-${k}` : undefined} {...props} />{err(k)}</label>);
   const select = (k: string, label: string, items: Opt[], extra: any = {}) => (<label className="f">{mark(must(k), label)}<select name={k} defaultValue={d(k)} aria-invalid={!!state?.errors?.[k]} {...extra}><option value="">Select…</option>{items.map((o) => <option key={o.id} value={o.id}>{o.name}{o.extra ? ` — ${o.extra}` : ''}</option>)}</select>{err(k)}</label>);
@@ -111,7 +108,7 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
           {field('hard_lr_ref', 'Hard-copy LR reference (if there is one)', { maxLength: 40 })}<label className="f"><Must>Trip date</Must><input type="date" name="trip_date" defaultValue={d('trip_date')} required aria-invalid={!!state?.errors?.trip_date || !!late} />{live('trip_date', late)}</label>
           {field('transit_days', 'Delivery days (TAT)', { inputMode: 'numeric', 'aria-required': true, maxLength: 2 })}
           {party('extra.consignor_address', 'Consignor (pickup address)', 'origin', 'address', from, wants('consignor_address'))}{party('extra.consignor_gstin', 'Consignor GSTIN', 'origin', 'gstin', from, wants('consignor_gstin'))}
-          {party('consignee', 'Consignee (delivery address)', 'destination', 'address', to, true)}{party('extra.consignee_gstin', 'Consignee GSTIN', 'destination', 'gstin', to, wants('consignee_gstin'))}
+          {party('consignee', 'Consignee (delivery address)', 'destination', 'address', to, true)}{party('extra.consignee_gstin', 'Consignee GSTIN', 'destination', 'gstin', to, false)}
           {field('tonnes', 'Tonnes', { inputMode: 'decimal', required: true })}
           <label className="f">Goods category (from the client)<select key={clientId} name="category" defaultValue={rules?.category ?? d('category')}><option value="">Not set</option><option value="cement">Cement</option><option value="non_cement">Non-cement</option></select>{err('category')}</label>
         </div>
@@ -125,14 +122,8 @@ export function TripForm({ action, initial, editId, options, clientRules, labels
       <fieldset className="card"><legend>Container and gate (gate times are needed to submit)</legend><div className="grid2">{LR_GATE_BOX.map(extraField)}</div></fieldset>
       {rules && lrKeys.length > 0 && <fieldset className="card"><legend>Details printed on the LR</legend>
         <div className="grid2">{lrKeys.map(extraField)}</div></fieldset>}
-      {rules?.costByManager ? <fieldset className="card"><legend>Charges and vendor cost</legend>
-        <p className="muted">Non-cement: the Operations Manager enters the vendor cost and charges when approving.</p>
-        {rules.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal' })}</fieldset> : <fieldset className="card"><legend>Charges and vendor cost</legend>
-        <div className="grid2"><ChargeFields key={`${clientId}:${ver}`} charges={Object.entries(labels.charges)} values={v} errors={state?.errors} />
-          {rules?.adhoc && field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal', onChange: (e: any) => setRev(e.target.value) })}
-          {!veh?.fixed && field('manual_vendor_cost', 'Vendor cost ₹ (ad hoc vehicle: you key this in)', { inputMode: 'decimal', onChange: (e: any) => setCost(e.target.value) })}</div>
-        {margin}
-      </fieldset>}
+      {rules?.adhoc && <fieldset className="card"><legend>Price</legend>
+        <div className="grid2">{field('manual_revenue', 'Client revenue ₹ (this client is on the ad hoc rate)', { inputMode: 'decimal' })}</div></fieldset>}
       {canMissing && <fieldset className="card"><legend>Missing trip</legend>
         <label><input type="checkbox" checked={missing} onChange={(e) => setMissing(e.target.checked)} /> The truck has already left: raise as a missing trip (Operations Head, then Finance)</label>
         {missing && <label className="f"><Must>Reason</Must><textarea name="missing_reason" rows={2} defaultValue={d('missing_reason')} />{err('missing_reason')}</label>}</fieldset>}

@@ -18,7 +18,7 @@ describe('finance links', () => {
     const t = await issue(db, a); await pod(db, a, t.id, '2027-01-22', '2027-01-23'); const st = await prep(db, a); await approveSettlement(db, a.finch, st.id);
     await expectAppError(recordBasePayment(db, a.finch, st.id, { utr: 'FNFUTR000001', paidOn: '2026-12-01', amount: rs(st.base_payable_paise) }), 'validation', 'paid_on');
     await recordBasePayment(db, a.finch, st.id, { utr: 'FNFUTR000001', paidOn: TODAY, amount: rs(st.base_payable_paise) });
-    const t2 = await issue(db, a); const adv = await saveAdvance(db, a.omar, t2.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+    const t2 = await issue(db, a); const adv = await saveAdvance(db, a.hari, t2.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
     const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
     const amount = rs((await db.query('select bank_paise from advances where id=$1', [adv.id])).rows[0].bank_paise);
     await expectAppError(recordPayment(db, a.finch, b.id, { vendorId: V.roadFleet, utr: 'fnfutr000001', paidOn: TODAY, amount }), 'validation', 'utr');

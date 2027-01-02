@@ -10,8 +10,8 @@ export const DEFAULTS = {
   // Q9: ADV/FY/sequence, from 0001 on 1 April. 'continuous' and 'calendar_year' remain for older configurations.
   lr_numbering: { lr_prefix: 'ADV', sequence_mode: 'fy', digits: 4, start_seq: 1 },
   // Contract-type advance rates (Cement 70, Non-cement 90, Fixed 75, Ad hoc 75). trip_limit: cumulative approved advance per trip in rupees (blank = unset, so every advance goes to Manager then Admin).
-  // cap_*: vendor cost as % of base freight above which only an Administrator exception lets the LR issue (blank = cap off). pump_rate_gate: all|off.
-  advance_policy: { cement_pct: '70', non_cement_pct: '90', fixed_pct: '75', adhoc_pct: '75', trip_limit: '', cap_cement: '95', cap_non_cement: '95', cap_ad_hoc: '95', pump_rate_gate: 'all',
+  // diesel_types: business types that run on diesel (null = the cement ones). pump_rate_gate: all|off, and it only ever holds back those types.
+  advance_policy: { cement_pct: '70', non_cement_pct: '90', fixed_pct: '75', adhoc_pct: '75', trip_limit: '', pump_rate_gate: 'all', diesel_types: null as string[] | null,
     // Phase 4A: GST % on a GST-billing vendor's invoice (blank = refuse to prepare), and days from approval to the settlement due date.
     vendor_gst_pct: '', settlement_due_days: '7',
     // Minimum margin (% of revenue) a fixed vehicle must earn; below it the requisition cannot go forward. Administrator-only, like every setting.
@@ -47,11 +47,11 @@ function validate(group: SettingGroup, raw: Record<string, any>): { values: Reco
   } else if (group === 'advance_policy') {
     pct('cement_pct'); pct('non_cement_pct');
     for (const k of ['fixed_pct', 'adhoc_pct']) if (raw[k] !== undefined) pct(k);
-    for (const k of ['cap_cement', 'cap_non_cement', 'cap_ad_hoc']) if (raw[k] !== undefined) { if (String(raw[k]).trim() === '') v[k] = ''; else pct(k); }
     if (raw.trip_limit !== undefined) { const x = String(raw.trip_limit).trim(); if (x === '') v.trip_limit = ''; else if (rupeesToPaise(x) === null || rupeesToPaise(x)! <= 0n) e.trip_limit = 'Enter rupees above zero, or leave blank to send every advance to the Manager and Administrator'; else v.trip_limit = x; }
     if (raw.vendor_gst_pct !== undefined) { if (String(raw.vendor_gst_pct).trim() === '') v.vendor_gst_pct = ''; else pct('vendor_gst_pct'); }
     if (raw.min_margin_fixed_pct !== undefined) pct('min_margin_fixed_pct');
     if (raw.settlement_due_days !== undefined) int('settlement_due_days', 0, 365);
+    if (Array.isArray(raw.diesel_types)) v.diesel_types = [...new Set(raw.diesel_types.map((x) => String(x).trim()).filter(Boolean))].slice(0, 200);
     if (raw.pump_rate_gate !== undefined) { if (!['all', 'off'].includes(raw.pump_rate_gate)) e.pump_rate_gate = 'Choose all or off'; else v.pump_rate_gate = raw.pump_rate_gate; }
   }
   else if (group === 'p3_policy') { for (const k of ['mixed_invoice_receipts']) { const x = String(raw[k] ?? '').trim(); if (!['yes', 'no'].includes(x)) e[k] = 'Choose yes or no'; else v[k] = x; } }

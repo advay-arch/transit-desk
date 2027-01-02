@@ -1,6 +1,7 @@
 // Inbox and the three operational emails: LR issued, payment recorded with a UTR, final settlement. Each fires once; nothing else sends.
 import { describe, expect, it } from 'vitest';
 import { approveSettlement, recordBasePayment, verifyVendorGst, recordGstPayment } from '../src/lib/settlements';
+import { loadActor } from '../src/lib/access';
 import { dispatchEmails, listNotifications, markRead, notify, unreadCount } from '../src/lib/notify';
 import { FIX, inOrg } from './helpers';
 import { D_, TODAY, actors, settings, issue, advanced, pod, prep } from './settlement-helpers';
@@ -62,13 +63,13 @@ describe('inbox and delivery queue', () => {
   it('each person sees and clears only their own inbox', async () => {
     await inOrg(FIX.orgA, async (db) => {
       await notify(db, FIX.orgA, { key: 'test:inbox', kind: 'trip_created', title: 'T', body: 'B', link: '/trips', roles: [], also: [FIX.emp.omar, FIX.emp.hari] });
-      expect(await unreadCount(db, FIX.emp.omar)).toBeGreaterThanOrEqual(1);
-      const before = await unreadCount(db, FIX.emp.hari);
+      expect(await unreadCount(db, await loadActor(db, FIX.emp.omar))).toBeGreaterThanOrEqual(1);
+      const before = await unreadCount(db, await loadActor(db, FIX.emp.hari));
       await markRead(db, FIX.emp.omar);
-      expect(await unreadCount(db, FIX.emp.omar)).toBe(0);
-      expect(await unreadCount(db, FIX.emp.hari)).toBe(before); // untouched
-      const other = (await listNotifications(db, FIX.emp.hari))[0];
-      await markRead(db, FIX.emp.omar, other.id); expect(await unreadCount(db, FIX.emp.hari)).toBe(before); // cannot clear someone else's
+      expect(await unreadCount(db, await loadActor(db, FIX.emp.omar))).toBe(0);
+      expect(await unreadCount(db, await loadActor(db, FIX.emp.hari))).toBe(before); // untouched
+      const other = (await listNotifications(db, await loadActor(db, FIX.emp.hari)))[0];
+      await markRead(db, FIX.emp.omar, other.id); expect(await unreadCount(db, await loadActor(db, FIX.emp.hari))).toBe(before); // cannot clear someone else's
     });
   });
   it('staging only captures; live sends once, retries a failure up to five times, then gives up', async () => {

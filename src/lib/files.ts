@@ -9,6 +9,8 @@ import { forbidden, invalid, notFound } from './errors';
 import { sha256, sign, verifySig } from './crypto';
 import { masterDef } from './masters/registry';
 import { tripVisible } from './trips';
+import { canSee, seesPan } from './masters/service';
+import { enteredBy } from './masters/vendor';
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 // history imports (old trips, opening balances) are gated by one ability; masters by their own write ability
@@ -67,10 +69,12 @@ export async function saveAttachment(db: Db, actor: Actor, p: { ownerType: strin
   if (!row) throw notFound('Record not found');
   if (p.kind === 'bank_proof') {
     if (p.ownerType !== 'vendor') throw invalid({ ownerType: 'Bank proofs attach to a vendor' });
-    requireAbility(actor, 'vendor.bank.write'); // Finance channel only
+    // Finance, or whoever entered this vendor, once: replacing it later is Finance's
+    if (!enteredBy(actor, row) || (await db.query(`select 1 from attachments where owner_type='vendor' and owner_id=$1 and kind='bank_proof' limit 1`, [p.ownerId])).rowCount) requireAbility(actor, 'vendor.bank.write');
   } else if (p.kind.startsWith('kyc')) {
     if (p.ownerType !== 'vendor') throw invalid({ ownerType: 'KYC documents attach to a vendor' });
-    requireAbility(actor, 'vendor.write');
+    if (!seesPan(actor)) throw forbidden('Operations does not handle vendor PAN cards or GST certificates. Finance or Invoicing attaches them');
+    if (!enteredBy(actor, row) || row.kyc_status === 'verified') requireAbility(actor, 'vendor.write');
   } else if (p.ownerType === 'trip') {
     requireAbility(actor, 'trip.evidence');
     if (!['pod', 'other'].includes(p.kind)) throw invalid({ kind: 'Trip evidence is a POD or other document' });
@@ -104,15 +108,17 @@ export async function saveAttachment(db: Db, actor: Actor, p: { ownerType: strin
 async function authoriseRead(db: Db, actor: Actor, att: any) {
   requireAbility(actor, 'master.read');
   if (att.kind === 'bank_proof' && !can(actor, 'vendor.bank.reveal')) throw forbidden('Bank proofs are restricted to authorised Finance staff');
-  if (att.kind.startsWith('kyc') && !can(actor, 'vendor.write') && !can(actor, 'vendor.kyc.set')) throw forbidden('KYC documents are restricted to vendor maintenance and Finance');
+  if (att.kind.startsWith('kyc') && !seesPan(actor)) throw forbidden('Operations does not see vendor PAN cards or GST certificates'); // the PAN is inside the GSTIN
   if (att.owner_type === 'import_batch') { // source files can hold any master's data: only that master's writers may read them
     const b = (await db.query('select master, requires_approval, created_by from import_batches where id=$1', [att.owner_id])).rows[0];
     if (!b) throw notFound();
     if (b.master === 'daily_trips' && b.created_by !== actor.employeeId && actor.role !== 'administrator') throw forbidden('A daily trip sheet is visible to the person who uploaded it');
+    if (b.master === 'vendor' && !seesPan(actor) && b.created_by !== actor.employeeId) throw forbidden('A vendor file can hold PAN numbers, which Operations does not see');
     if (!(b.requires_approval && can(actor, 'import.approve'))) requireAbility(actor, importAbility(b.master));
     return;
   }
   if (att.owner_type === 'fixed_reading') { requireAbility(actor, 'reading.view'); return; } // private proofs: ops, finance and administrator only
+  if (att.owner_type === 'trip' ? !can(actor, 'trip.view') : !canSee(actor, att.owner_type)) throw forbidden('You have not been given access to see this record');
   const row = await ownerRow(db, att.owner_type, att.owner_id);
   if (att.owner_type === 'trip' && row && !tripVisible(actor, row, (await db.query('select approval_region, approval_location from routes where id=$1', [row.route_id])).rows[0])) throw notFound();
   const cid = row ? ownerClientId(att.owner_type, row) : null;

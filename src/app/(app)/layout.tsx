@@ -1,6 +1,7 @@
 import { run } from '@/lib/server';
 import { isAdmin } from '@/lib/access';
 import { LATEST_MIGRATION } from '@/lib/schema-version';
+import { noticeFilter } from '@/lib/notify';
 import { Shell } from '@/components/Shell';
 import { Paging } from '@/components/Paging';
 import { Suspense } from 'react';
@@ -10,7 +11,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const { actor, name, unread, behind } = await run(async (db, actor) => {
     const row = (await db.query(
       `select e.full_name as name,
-              (select count(*)::int from notifications n where n.recipient_id = $1 and n.read_at is null) as unread,
+              (select count(*)::int from notifications n where n.recipient_id = $1 and n.read_at is null and ${noticeFilter(actor, 'n.kind', 'n.link')}) as unread,
               case when $2::boolean then not exists(select 1 from schema_migrations where name = $3) else false end as behind
          from employees e where e.id = $1`,
       [actor.employeeId, isAdmin(actor), LATEST_MIGRATION],

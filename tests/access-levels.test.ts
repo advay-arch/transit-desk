@@ -58,7 +58,7 @@ describe('access control levels', () => {
   }));
 
   it('a job type change with every switch sent leaves the person exactly as shown', () => admin(async ({ who, save }) => {
-    const all = Object.keys(CATALOGUE); const keep = ['report.counts', 'trip.create'];
+    const all = Object.keys(CATALOGUE); const keep = withViews(['report.counts', 'trip.create'], true) as string[]; // what the grid sends: an action brings its screen
     await save({ people: [{ id: FIX.emp.ines, role: 'operations_head', set: Object.fromEntries(all.map((k) => [k, keep.includes(k)])) }] });
     const a = await who(FIX.emp.ines);
     expect(a.role).toBe('operations_head');

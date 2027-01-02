@@ -20,7 +20,7 @@ export default async function Inbox({ searchParams }: { searchParams: Promise<Re
   const d = await run(async (db, a) => {
     await runReminderJob(db, a.orgId, today); // one per item, owner and day; replay changes nothing. No scheduler runs on the hosted site
     const al = await overdueAlerts(db, a, today).catch(() => null);
-    return { settlements: can(a, 'settlement.view'), notes: await listNotifications(db, a.employeeId), rem: await myReminders(db, a, today),
+    return { settlements: can(a, 'settlement.view'), notes: await listNotifications(db, a), rem: await myReminders(db, a, today),
       tasks: (await listAllocations(db, a)).filter((w) => w.status === 'open' && [w.assignee_id, w.approver_id].includes(a.employeeId)).map((w) => ({ id: w.id as string, mine: w.assignee_id === a.employeeId, text: w.assignee_id === a.employeeId ? `${WORK_LABEL[w.item_type] ?? w.item_type} given to you; ${w.approver_name} checks it` : `${WORK_LABEL[w.item_type] ?? w.item_type} by ${w.assignee_name}: mark it done once checked` })),
       unlocked: (await db.query(`select id, expires_at from edit_requests where requested_by=$1 and decision='approved' and consumed_at is null and expires_at > now() order by expires_at`, [a.employeeId])).rows, od: al ? [...al.receipts, ...al.payables, ...al.holds] : [] };
   });

@@ -25,8 +25,8 @@ const rs = (x: string) => (Number(x) / 100).toFixed(2);
 
 /** An advance sheet that is verified but not yet paid: ₹5,000 bank plus 20 L diesel, for the HDFC advance lines. */
 async function unpaidSheet(db: Db, a: A) {
-  await settings(db, a); const t = await issue(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '5152.60', diesel_litres: '20.00', pump_id: FIX.pump.sample });
-  await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept'); const bt = await createBatch(db, a.finch, { sheetDate: '2027-02-01', advanceIds: [adv.id] }, D_('2027-02-01')); await verifyBatch(db, a.casey, bt.id, 'verify');
+  await settings(db, a); const t = await issue(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '5152.60', diesel_litres: '20.00', pump_id: FIX.pump.sample });
+  await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept'); const bt = await createBatch(db, a.finch, { sheetDate: '2027-02-01', advanceIds: [adv.id] }, D_('2027-02-01')); await verifyBatch(db, a.casey, bt.id, 'verify');
   return { t, adv, bt, a: (await db.query('select bank_paise::text b, diesel_paise::text d from advance_batch_rows where advance_id=$1', [adv.id])).rows[0] };
 }
 

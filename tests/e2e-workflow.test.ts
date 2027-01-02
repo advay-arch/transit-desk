@@ -82,8 +82,6 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
       // 2. Trip submission + trip return loop back to indent -> re-approval -> LR issued
       await submitTrip(db, a.omar, req.id, D('2027-01-20'));
       await reviewTrip(db, a.hari, req.id, 'return', { reason: 'Update consignee to Site 3', now: D('2027-01-20') });
-      expect((await getTrip(db, a.omar, req.id)).trip.status).toBe('requisition_submitted'); // one step back: the Head returns to the Manager
-      await reviewRequisition(db, a.north, req.id, 'return', 'Update consignee to Site 3', D('2027-01-20'));
       expect((await getTrip(db, a.omar, req.id)).trip.status).toBe('requisition_returned');
 
       await saveRequisition(db, a.omar, baseInput({ consignee: 'BuildCo Site 3' }), { id: req.id });
@@ -97,22 +95,17 @@ async function chain(db: Db, a: Awaited<ReturnType<typeof actors>>, defaults: bo
       expect(issued.trip_no).toBeTruthy();
       expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Request advance / dispatch');
 
-      // 3. Advance request + return loop reopening Trip Approval on same LR -> re-confirm -> advance approval & payment
-      const adv = await saveAdvance(db, a.omar, req.id, { cash_trf: '7000' }, { now: D('2027-01-20') });
-      await submitAdvance(db, a.omar, adv.id);
+      // 3. Advance request + return loop on the same LR -> advance approval & payment
+      const adv = await saveAdvance(db, a.hari, req.id, { cash_trf: '7000' }, { now: D('2027-01-20') });
+      await submitAdvance(db, a.hari, adv.id);
       await financeDecide(db, a.finch, adv.id, 'return', 'Re-confirm trip after rate check');
       const reopened = await getTrip(db, a.hari, req.id);
-      expect(reopened.trip.status).toBe('trip_submitted');
+      expect(reopened.trip.status).toBe('issued');
       expect(reopened.trip.lr_no).toBe(issued.lr_no);
-      expect(reopened.next.label).toContain('Re-confirm');
 
-      const reconfirmed = await reviewTrip(db, a.hari, req.id, 'approve', { now: D('2027-01-20') });
-      expect(reconfirmed.status).toBe('issued');
-      expect(reconfirmed.lr_no).toBe(issued.lr_no);
-
-      const adv2 = await saveAdvance(db, a.omar, req.id, { cash_trf: '6000', bhatta: '1000' }, { now: D('2027-01-20') });
+      const adv2 = await saveAdvance(db, a.hari, req.id, { cash_trf: '6000', bhatta: '1000' }, { now: D('2027-01-20') });
       expect(adv2.id).toBe(adv.id);
-      await submitAdvance(db, a.omar, adv2.id);
+      await submitAdvance(db, a.hari, adv2.id);
       await financeDecide(db, a.finch, adv2.id, 'accept');
       expect((await getTrip(db, a.finch, req.id)).next.label).toBe('Put the advance on a payment sheet');
 

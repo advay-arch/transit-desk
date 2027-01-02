@@ -49,25 +49,24 @@ describe('operations audit', () => {
   it('an LR without an advance reaches Operations to request it, or Finance to confirm none when the approver ticked "No advance"', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a); const t = await issue(db, a); const at = `/trips/${t.id}?tab=advances`;
-      expect(await keys(db, a.omar, 'adv-needed')).toContain(at); expect(await keys(db, a.finch, 'adv-none')).not.toContain(at);
+      expect(await keys(db, a.hari, 'adv-needed')).toContain(at); expect(await keys(db, a.omar, 'adv-needed')).toEqual([]); expect(await keys(db, a.finch, 'adv-none')).not.toContain(at);
       const z = await saveRequisition(db, a.omar, input('NA')); const none = `/trips/${z.id}?tab=advances`;
       await submitRequisition(db, a.omar, z.id); await reviewRequisition(db, a.north, z.id, 'approve');
       await db.query(`update trips set charges = charges || '{"no_advance":"1"}' where id=$1`, [z.id]); // what ticking "No advance for this trip" saves
       await submitTrip(db, a.omar, z.id); await reviewTrip(db, a.hari, z.id, 'approve');
-      expect(await keys(db, a.omar, 'adv-needed')).not.toContain(none); expect(await keys(db, a.finch, 'adv-none')).toContain(none);
+      expect(await keys(db, a.hari, 'adv-needed')).not.toContain(none); expect(await keys(db, a.finch, 'adv-none')).toContain(none);
       await confirmZeroAdvance(db, a.finch, z.id, 'Owner vehicle');
       expect(await keys(db, a.finch, 'adv-none')).not.toContain(none);
-      const u = await issue(db, a); await saveAdvance(db, a.omar, u.id, { cash_trf: '7000' });
-      expect(await keys(db, a.omar, 'adv-needed')).not.toContain(`/trips/${u.id}?tab=advances`);
+      const u = await issue(db, a); await saveAdvance(db, a.hari, u.id, { cash_trf: '7000' });
+      expect(await keys(db, a.hari, 'adv-needed')).not.toContain(`/trips/${u.id}?tab=advances`);
     });
   });
 
-  it('a returned advance cannot be sent again until the trip is re-confirmed', async () => {
+  it('a returned advance is sent again without touching the trip', async () => {
     await inOrg(FIX.orgA, async (db) => {
-      const a = await actors(db); await settings(db, a); const t = await issue(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' });
-      await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'return', 'Check it');
-      await expectAppError(submitAdvance(db, a.omar, adv.id), 'conflict', /re-confirm/);
-      await reviewTrip(db, a.hari, t.id, 'approve'); expect((await submitAdvance(db, a.omar, adv.id)).status).toBe('finance_review');
+      const a = await actors(db); await settings(db, a); const t = await issue(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' });
+      await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'return', 'Check it');
+      expect((await submitAdvance(db, a.hari, adv.id)).status).toBe('finance_review');
     });
   });
 

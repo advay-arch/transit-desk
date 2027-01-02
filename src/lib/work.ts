@@ -1,12 +1,21 @@
 import type { Db } from './db';
-import { type Actor, can, requireAbility, loadActor, isSelf, isAdmin } from './access';
+import { type Ability, type Actor, can, requireAbility, loadActor, isSelf, isAdmin } from './access';
 import { audit } from './audit';
 import { conflict, forbidden, invalid, notFound } from './errors';
+import { workRecords } from './work-records';
 
 export const WORK_ITEMS = ['daily_reading', 'milestone', 'pod', 'invoice_submission'] as const;
 /** Which kind of record each task is about. */
 export const WORK_TARGETS = { daily_reading: 'vehicle', milestone: 'trip', pod: 'trip', invoice_submission: 'invoice' } as const;
+/** What someone must be able to do before a task can be given to them. */
+const WORK_NEEDS: Record<(typeof WORK_ITEMS)[number], Ability> = { daily_reading: 'reading.record', milestone: 'trip.create', pod: 'pod.record', invoice_submission: 'invoice.submit' };
+/** Trips, vehicles and drivers are operations records: only people who raise trips may ask to change one, so Finance never edits them. */
+export const EDIT_TARGETS = ['vehicle', 'driver', 'client', 'vendor', 'trip'] as const;
+export const canAskEdit = (actor: Actor, type: string) => can(actor, 'editrequest.create') && (['client', 'vendor'].includes(type) || can(actor, 'trip.create'));
 export const WORK_LABEL: Record<string, string> = { daily_reading: 'Daily reading', milestone: 'Milestone', pod: 'Proof of delivery', invoice_submission: 'Invoice submission' };
+
+/** The record exists and this person can see it. */
+const listed = async (db: Db, actor: Actor, type: string, id: string) => /^[0-9a-f-]{36}$/i.test(id) && Object.values(await workRecords(db, actor, [id])).flat().some((r) => r.key === `${type}:${id}`);
 
 /** Assign one item to one employee with a distinct approver (Operations Head / Administrator). */
 export async function allocateWork(db: Db, actor: Actor, p: { itemType: string; subjectType: string; subjectId: string; assigneeId: string; approverId: string }) {
@@ -16,7 +25,9 @@ export async function allocateWork(db: Db, actor: Actor, p: { itemType: string; 
   for (const [k, id] of [['assigneeId', p.assigneeId], ['approverId', p.approverId]] as const) {
     const a = await loadActor(db, id).catch(() => null);
     if (!a || a.status !== 'active') throw invalid({ [k]: 'Employee is not active' });
+    if (k === 'assigneeId' && !can(a, WORK_NEEDS[p.itemType as keyof typeof WORK_NEEDS])) throw invalid({ [k]: `Their access does not let them do this task (${WORK_LABEL[p.itemType].toLowerCase()}). Choose someone else` });
   }
+  if (WORK_TARGETS[p.itemType as keyof typeof WORK_TARGETS] !== p.subjectType || !(await listed(db, actor, p.subjectType, p.subjectId))) throw invalid({ itemType: 'Choose a record from the list' });
   try {
     const r = await db.query(`insert into work_allocations (org_id, item_type, subject_type, subject_id, assignee_id, approver_id, assigned_by) values ($1,$2,$3,$4,$5,$6,$7) returning *`,
       [actor.orgId, p.itemType, p.subjectType, p.subjectId, p.assigneeId, p.approverId, actor.employeeId]);
@@ -48,6 +59,9 @@ export async function requestEdit(db: Db, actor: Actor, p: { targetType: string;
   requireAbility(actor, 'editrequest.create');
   if (p.targetType === 'invoice') throw invalid({ target: 'Invoices are corrected with a credit or debit note, not an edit' });
   if (!p.reason?.trim()) throw invalid({ reason: 'A reason is required' });
+  if (!(EDIT_TARGETS as readonly string[]).includes(p.targetType)) throw invalid({ target: 'Choose a record from the list' });
+  if (!canAskEdit(actor, p.targetType)) throw forbidden('Trips, vehicles and drivers are changed by Operations. Ask them to correct it');
+  if (!(await listed(db, actor, p.targetType, p.targetId))) throw invalid({ target: 'Choose a record from the list' });
   if ((await db.query(`select 1 from edit_requests where requested_by=$1 and target_type=$2 and target_id=$3 and (decision='pending' or (decision='approved' and consumed_at is null and expires_at > now()))`, [actor.employeeId, p.targetType, p.targetId])).rowCount) throw conflict('You already have an open request for this record. See Edit requests below.');
   const r = await db.query(`insert into edit_requests (org_id, allocation_id, target_type, target_id, requested_by, reason) values ($1,$2,$3,$4,$5,$6) returning *`,
     [actor.orgId, p.allocationId ?? null, p.targetType, p.targetId, actor.employeeId, p.reason.trim()]);

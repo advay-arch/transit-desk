@@ -50,9 +50,10 @@ export async function setKyc(db: Db, actor: Actor, vendorId: string, status: 'pe
 
 /** GST fields over time, taken from the append-only revision snapshots (no second history table to drift). */
 export async function gstHistory(db: Db, actor: Actor, vendorId: string) {
-  requireAbility(actor, 'master.read');
+  requireAbility(actor, 'vendor.view');
   const rows = (await db.query(`select revision, at, snapshot->>'gst_registered' gst_registered, snapshot->>'gstin' gstin, snapshot->>'gst_billing' gst_billing, snapshot->>'gst_effective_from' gst_effective_from from master_revisions where entity_type='vendor' and entity_id=$1 order by revision`, [vendorId])).rows;
-  return rows.filter((r, i) => i === 0 || ['gst_registered', 'gstin', 'gst_billing', 'gst_effective_from'].some((k) => r[k] !== rows[i - 1][k]));
+  const out = rows.filter((r, i) => i === 0 || ['gst_registered', 'gstin', 'gst_billing', 'gst_effective_from'].some((k) => r[k] !== rows[i - 1][k]));
+  return actor.role.startsWith('operations_') ? out.map((r) => ({ ...r, gstin: null })) : out; // the PAN is inside the GSTIN
 }
 
 export interface BankView { id: string; vendor_id: string; account_holder: string; account_number: string; ifsc: string; bank_name: string; account_type: string; revision: number; status: string; masked: boolean }
@@ -62,10 +63,17 @@ function view(row: Row, reveal: boolean): BankView {
   return { id: row.id, vendor_id: row.vendor_id, account_holder: row.account_holder, account_number: full ?? maskAccount('x'.repeat(8) + row.account_last4), ifsc: row.ifsc, bank_name: row.bank_name, account_type: row.account_type, revision: row.revision, status: row.status, masked: !full };
 }
 
-/** Finance only. Account numbers are strings, encrypted at rest, masked everywhere except for authorised Finance staff. */
+/** The person who entered a vendor fills its first bank details and papers with it; changing them later needs the Finance permission. */
+export const enteredBy = (actor: Actor, vendor: Row) => can(actor, 'vendor.add') && vendor.created_by === actor.employeeId;
+
+/** Finance, or the vendor's creator for the first entry. Account numbers are strings, encrypted at rest, masked everywhere except for authorised Finance staff. */
 export async function saveBank(db: Db, actor: Actor, raw: Row, opts: { expectedRevision?: number; requestId?: string } = {}): Promise<BankView> {
-  requireAbility(actor, 'vendor.bank.write');
   const def = masterDef('vendor_bank');
+  if (!can(actor, 'vendor.bank.write')) {
+    const v = await loadRow(db, masterDef('vendor'), String(raw.vendor_id ?? ''));
+    const has = v && (await db.query('select 1 from vendor_banks where vendor_id=$1', [v.id])).rowCount;
+    if (!v || has || !enteredBy(actor, v)) requireAbility(actor, 'vendor.bank.write');
+  }
   return idempotent(db, actor, opts.requestId, 'vendor_bank.save', async () => {
     const { values, errors } = parseInput(def, raw, { editing: false });
     if (Object.keys(errors).length) throw invalid(errors);
@@ -93,19 +101,19 @@ export async function saveBank(db: Db, actor: Actor, raw: Row, opts: { expectedR
     await db.query(`insert into master_revisions (org_id, entity_type, entity_id, revision, snapshot, changed_by) values ($1,'vendor_bank',$2,$3,$4,$5)`,
       [actor.orgId, row.id, row.revision, JSON.stringify(row), actor.employeeId]);
     await audit(db, actor, { entityType: 'vendor_bank', entityId: row.id, action, revision: row.revision, requestId: opts.requestId, detail: { vendorId: row.vendor_id, last4 } });
-    return view(row, true);
+    return view(row, can(actor, 'vendor.bank.reveal'));
   });
 }
 
 export async function getBank(db: Db, actor: Actor, vendorId: string): Promise<BankView | null> {
-  requireAbility(actor, 'master.read');
+  requireAbility(actor, 'vendor.view');
   const row = (await db.query('select * from vendor_banks where vendor_id=$1', [vendorId])).rows[0];
   if (!row) return null;
   return view(row, can(actor, 'vendor.bank.reveal'));
 }
 
 export async function listBanksMasked(db: Db, actor: Actor): Promise<BankView[]> {
-  requireAbility(actor, 'master.read');
+  requireAbility(actor, 'vendor.view');
   return (await db.query('select * from vendor_banks order by created_at desc')).rows.map((r) => view(r, false));
 }
 

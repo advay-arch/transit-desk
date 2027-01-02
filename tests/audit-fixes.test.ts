@@ -31,17 +31,17 @@ describe('trip taken back by the person who raised it', () => {
   });
 });
 
-describe('a returned advance goes back one step', () => {
-  it('Administrator to Manager to Finance to the requester, and the Administrator cannot approve what was returned', async () => {
+describe('a returned advance goes back to whoever enters it', () => {
+  it('from any step, and can be corrected and sent again', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await saveSettings(db, a.asha, 'advance_policy', { cement_pct: '70', non_cement_pct: '90', trip_limit: '5000', pump_rate_gate: 'off', vendor_gst_pct: '18', settlement_due_days: '7' });
-      const t = await issue(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id);
+      const t = await issue(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id);
       await financeDecide(db, a.finch, adv.id, 'escalate', 'Over limit'); await managerDecide(db, a.north, adv.id, 'approve');
-      expect((await adminDecide(db, a.asha, adv.id, 'return', 'Check the amount')).status).toBe('pending_manager');
-      await expectAppError(managerDecide(db, a.asha, adv.id, 'approve'), 'conflict');
-      expect((await managerDecide(db, a.north, adv.id, 'return', 'Check the amount')).status).toBe('finance_review');
-      await expectAppError(financeDecide(db, a.asha, adv.id, 'accept'), 'conflict');
-      expect((await financeDecide(db, a.finch, adv.id, 'return', 'Lower it')).status).toBe('returned');
+      expect((await adminDecide(db, a.asha, adv.id, 'return', 'Check the amount')).status).toBe('returned');
+      await expectAppError(managerDecide(db, a.north, adv.id, 'approve'), 'conflict');
+      expect((await queue(db, a.hari, 'adv-mine')).map((x) => x.href)).toContain(`/trips/${t.id}?tab=advances`);
+      await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); expect((await submitAdvance(db, a.hari, adv.id)).status).toBe('finance_review');
+      await financeDecide(db, a.finch, adv.id, 'escalate', 'Over limit'); expect((await managerDecide(db, a.north, adv.id, 'return', 'Lower it')).status).toBe('returned');
     });
   });
 });
@@ -87,7 +87,7 @@ describe('money that could be lost or paid twice', () => {
   it('an extra already inside a vendor F&F cannot be paid again on its own', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a); const t = await issue(db, a);
-      const x = await proposeAdjustment(db, a.ines, t.id, extra); await reviewAdjustment(db, a.finch, x.id, 'approve', '', { basis: 'contract', ref: 'C1' });
+      const x = await proposeAdjustment(db, a.hari, t.id, extra); await reviewAdjustment(db, a.finch, x.id, 'approve', '', { basis: 'contract', ref: 'C1' });
       await db.query(`update adjustments set decided_at = now() - interval '1 minute' where id=$1`, [x.id]); // one test transaction has one clock
       await pod(db, a, t.id, '2027-01-22', '2027-01-23'); await prep(db, a);
       await expectAppError(payExtra(db, a.finch, x.id, { amount: '300', channel: 'final_settlement', reference: 'UTR-AF', request_key: 'p' }), 'conflict');
@@ -97,7 +97,7 @@ describe('money that could be lost or paid twice', () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a); await saveSettings(db, a.asha, 'billing', { invoice_prefix: 'INV', invoice_start: '1', credit_prefix: 'CN', debit_prefix: 'DN', note_start: '1' }, { effectiveFromIst: '2020-01-01T00:00' });
       const t = await issue(db, a); await pod(db, a, t.id, '2027-01-22', '2027-01-23');
-      const x = await proposeAdjustment(db, a.ines, t.id, extra); await reviewAdjustment(db, a.finch, x.id, 'approve', '', { basis: 'contract', ref: 'C1' });
+      const x = await proposeAdjustment(db, a.hari, t.id, extra); await reviewAdjustment(db, a.finch, x.id, 'approve', '', { basis: 'contract', ref: 'C1' });
       expect((await queue(db, a.finch, 'money-unbilled')).length).toBe(1);
       expect((await db.query(`select 1 from notes where adjustment_id=$1`, [x.id])).rowCount).toBe(0); // never on its own
       await expectAppError(leaveUnbilled(db, a.ines, x.id, 'no'), 'forbidden'); await expectAppError(leaveUnbilled(db, a.finch, x.id, ' '), 'validation', 'reason');
@@ -123,7 +123,7 @@ describe('money that could be lost or paid twice', () => {
   it('an accepted reimbursable toll becomes a proposed charge that Finance still has to verify', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a); const t = await issue(db, a);
-      const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000', reimbursable_toll: '250' } as any); await submitAdvance(db, a.omar, adv.id);
+      const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000', reimbursable_toll: '250' } as any); await submitAdvance(db, a.hari, adv.id);
       const r = (await db.query('select id from reimbursable_actuals where advance_id=$1', [adv.id])).rows[0]; await reviewReimbursable(db, a.finch, r.id, 'accepted');
       const x = (await db.query('select * from adjustments where trip_id=$1', [t.id])).rows; expect(x).toHaveLength(1);
       expect(x[0]).toMatchObject({ status: 'proposed', category: 'fastag_toll', client_effect: 'charge', client_amount_paise: '25000', vendor_effect: 'none' });
@@ -147,8 +147,8 @@ describe('the reason reaches whoever sent it', () => {
       const a = await actors(db); await settings(db, a); const t = await issue(db, a); await confirmZeroAdvance(db, a.finch, t.id, 'None');
       await pod(db, a, t.id, '2027-01-22', '2027-01-23', '2027-01-23', false);
       const inv = await createInvoice(db, a.ines, { client_id: FIX.client.buildco, invoice_date: '2027-01-23', trip_ids: [t.id] }, D_('2027-01-23')); await rejectInvoice(db, a.casey, inv.id, 'Wrong GSTIN');
-      expect((await queue(db, a.ines, 'sent-back')).filter((x) => x.href === `/invoices/${inv.id}`)).toMatchObject([{ todo: 'Wrong GSTIN' }]);
-      expect((await queue(db, a.finch, 'sent-back')).some((x) => x.href === `/invoices/${inv.id}`)).toBe(false);
+      expect((await queue(db, a.ines, 'sent-back')).filter((x) => x.href.endsWith(`&again=${inv.id}`))).toMatchObject([{ todo: expect.stringContaining('Wrong GSTIN') }]);
+      expect((await queue(db, a.finch, 'sent-back')).some((x) => x.href.includes(inv.id))).toBe(false);
     });
   });
 });

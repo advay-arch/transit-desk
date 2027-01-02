@@ -20,7 +20,7 @@ async function setup(db: Db) {
   const a = await actors(db);
   await db.query(`update rate_lines set status='archived' where client_id=$1`, [FIX.client.buildco]);
   await createRecord(db, a.asha, 'business_type', { name: 'Non Cement' });
-  const rate = await createRecord(db, a.asha, 'rate_line', { client_id: FIX.client.buildco, business_type: 'Non Cement', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, revenue_paise: '124500' });
+  const rate = await createRecord(db, a.asha, 'rate_line', { client_id: FIX.client.buildco, business_type: 'Non Cement', vehicle_type: 'Truck 20ft', origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, revenue_paise: '124500' });
   return { a, rate };
 }
 let n = 0;
@@ -34,21 +34,21 @@ describe('non-cement trips', () => {
     expect(['Non Cement', 'non-cement', 'FMCG'].map(isNonCement)).toEqual([true, true, true]);
     expect(['Cement', 'Cement Business', null, ''].map(isNonCement)).toEqual([false, false, false, false]);
   });
-  it('a rate needs only its revenue; the manager keys the cost; a cost above revenue goes to the Administrator', async () => {
+  it('a rate needs only its revenue; the manager keys the cost; a cost equal to the revenue or above goes to the Administrator', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const { a, rate } = await setup(db);
       expect(rate).toMatchObject({ business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: tripDate, vendor_payable_paise: null });
-      await expectAppError(createRecord(db, a.asha, 'rate_line', { client_id: FIX.client.buildco, business_type: 'Non Cement' }), 'validation', 'revenue_paise');
+      await expectAppError(createRecord(db, a.asha, 'rate_line', { client_id: FIX.client.buildco, business_type: 'Non Cement', vehicle_type: 'Truck 20ft' }), 'validation', 'revenue_paise');
 
       const t = await saveRequisition(db, a.omar, req(tripDate));
       const sent = await submitRequisition(db, a.omar, t.id);
       expect(sent).toMatchObject({ status: 'requisition_submitted', manual_vendor_cost_paise: null }); // an executive's figure is not carried forward
       await expectAppError(reviewRequisition(db, a.north, t.id, 'approve'), 'validation', 'vendor_cost');
-      const ok = await reviewRequisition(db, a.north, t.id, 'approve', '', new Date(), { vendorCost: '124500' }); // equal to revenue is allowed
-      expect(ok).toMatchObject({ status: 'trip_draft', manual_vendor_cost_paise: '12450000' });
+      const ok = await reviewRequisition(db, a.north, t.id, 'approve', '', new Date(), { vendorCost: '124499' }); // just under the revenue: the manager's own
+      expect(ok).toMatchObject({ status: 'trip_draft', manual_vendor_cost_paise: '12449900' });
 
       const u = await saveRequisition(db, a.omar, req(tripDate)); await submitRequisition(db, a.omar, u.id);
-      const up = await reviewRequisition(db, a.north, u.id, 'approve', '', new Date(), { vendorCost: '124501', charges: {} });
+      const up = await reviewRequisition(db, a.north, u.id, 'approve', '', new Date(), { vendorCost: '124500', charges: {} });
       expect(up).toMatchObject({ status: 'requisition_submitted', review_level: 'administrator' });
       await expectAppError(reviewRequisition(db, a.north, u.id, 'approve', '', new Date(), { vendorCost: '1' }), 'forbidden');
       await expectAppError(reviewRequisition(db, a.asha, u.id, 'approve', '', new Date(), { vendorCost: '1' }), 'conflict', /closed/); // entered once

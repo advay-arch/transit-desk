@@ -217,6 +217,7 @@ async function dailyRow(db: Db, actor: Actor, raw: Record<string, any>, errors: 
     extra: Object.fromEntries(EXTRA_COLS.filter((k) => raw[k]).map((k) => [k, raw[k]])),
     charges: Object.fromEntries(CHARGES.flatMap((c) => [[c.key, raw[`charge_${c.key}`]], [`claim.${c.key}`, raw[`claim_${c.key}`]]]).filter(([, v]) => v)),
   };
+  if (Object.keys(input.charges as object).length && !can(actor, 'trip.cost.view')) errors.push('charges: the Operations Manager enters these when approving. Leave the charge and claim columns empty');
   const { e } = cleanTripInput(input);
   for (const [k, m] of Object.entries(e)) if (!(k.endsWith('_id') && !input[k]) ) errors.push(`${k.replace(/^charges\.claim\./, 'claim_').replace(/^charges\./, 'charge_').replace(/^extra\./, '').replace(/^goods\.0\./, 'goods_')}: ${m}`);
   if (raw.hard_lr_ref) {

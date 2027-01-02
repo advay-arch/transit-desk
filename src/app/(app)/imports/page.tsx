@@ -9,16 +9,17 @@ import { formatIst } from '@/lib/time';
 import { HISTORY, kindAbility } from '@/lib/history-import';
 import { can, isAdmin } from '@/lib/access';
 import { Pager, pageOf } from '@/components/Pager';
+import { SavedStep, savedStep } from '@/components/SavedStep';
 
 export default async function Imports({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  const d = await run(async (db, a) => ({
+  const d = await run(async (db, a) => ({ step: savedStep(a, sp),
     // the same rules the batch page applies, so a row is a link only when it opens
     opens: (await listBatches(db, a)).filter((b) => (b.requires_approval && can(a, 'import.approve')) || (b.master in HISTORY ? can(a, kindAbility(b.master)) : canImport(a, b.master) || can(a, MASTERS[b.master as keyof typeof MASTERS].writeAbility))).map((b) => b.id as string),
     hidden: ([['/pods', 'report.counts'], ['/fleet/readings', 'reading.view'], ['/advances', 'advance.view'], ['/collections', 'receipt.record'], ['/admin/access', 'employee.manage']] as const).filter(([, x]) => !can(a, x)).map(([h]) => h as string),
-    batches: await listBatches(db, a), mine: isAdmin(a) ? '' : a.employeeId, masters: [...IMPORT_ORDER.filter((e) => canImport(a, e)).map((e) => ({ value: e, label: MASTERS[e].plural })), ...((Object.keys(HISTORY) as (keyof typeof HISTORY)[]).filter((k) => can(a, kindAbility(k))).map((k) => ({ value: k, label: HISTORY[k].label })))] }));
-  const pg = pageOf(d.batches.filter((b) => sp.filter === 'approval' ? b.requires_approval && b.status === 'previewed' && b.valid_rows > 0 && d.mine !== b.created_by : sp.filter === 'problems' ? b.error_rows > 0 && b.status === 'previewed' : true), sp.page);
-  return (<><PageHead title="Import data" desc="Add many records from Excel or CSV in three steps: download the template, fill it in, upload it here. Nothing is saved until you confirm the preview." />
+    batches: await listBatches(db, a), me: a.employeeId, mine: isAdmin(a) ? '' : a.employeeId, masters: [...IMPORT_ORDER.filter((e) => canImport(a, e)).map((e) => ({ value: e, label: MASTERS[e].plural })), ...((Object.keys(HISTORY) as (keyof typeof HISTORY)[]).filter((k) => can(a, kindAbility(k))).map((k) => ({ value: k, label: HISTORY[k].label })))] }));
+  const pg = pageOf(d.batches.filter((b) => d.opens.includes(b.id) || b.created_by === d.me).filter((b) => sp.filter === 'approval' ? b.requires_approval && b.status === 'previewed' && b.valid_rows > 0 && d.mine !== b.created_by : sp.filter === 'problems' ? b.error_rows > 0 && b.status === 'previewed' : true), sp.page);
+  return (<><SavedStep step={d.step} /><PageHead title="Import data" desc="Add many records from Excel or CSV in three steps: download the template, fill it in, upload it here. Nothing is saved until you confirm the preview." />
     {d.masters.length ? <>
       <section className="card"><h3>1. Download template</h3>
         <ul className="templates">{d.masters.map((m) => <li key={m.value}><strong>{m.label}</strong><a className="btn secondary sm" href={`/api/imports/template?master=${m.value}&format=xlsx`} aria-label={`${m.label} as Excel`}>Excel</a><a className="btn secondary sm" href={`/api/imports/template?master=${m.value}&format=csv`} aria-label={`${m.label} as CSV`}>CSV</a></li>)}</ul>

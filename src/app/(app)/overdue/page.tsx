@@ -7,6 +7,8 @@ import { overdueAlerts, type AlertItem } from '@/lib/overdue';
 import { listResolutions } from '@/lib/resolutions';
 import { formatInr } from '@/lib/money';
 import { istDate } from '@/lib/time';
+import { Resubmit } from '@/components/Resubmit';
+import { againFrom } from '@/lib/again';
 import { PageHead, Pill, Tiles } from '@/components/ui';
 import { ActionForm } from '@/components/MasterForm';
 import { acknowledgeAction, resolutionAction } from '@/app/actions-p4';
@@ -18,7 +20,7 @@ export default async function Overdue({ searchParams }: { searchParams: Promise<
     const al = await overdueAlerts(db, a, istDate(new Date()));
     if (!al.sections.receipts && !al.sections.payables) return null;
     const canRes = can(a, 'resolution.propose') || can(a, 'resolution.approve');
-    return { al, me: isAdmin(a) ? '' : a.employeeId, ack: can(a, 'overdue.acknowledge'), propose: can(a, 'resolution.propose'), approve: can(a, 'resolution.approve'), exp: can(a, 'report.export'), res: canRes ? await listResolutions(db, a) : [] };
+    return { al, again: await againFrom(db, a, sp.again), me: isAdmin(a) ? '' : a.employeeId, ack: can(a, 'overdue.acknowledge'), propose: can(a, 'resolution.propose'), approve: can(a, 'resolution.approve'), exp: can(a, 'report.export'), res: canRes ? await listResolutions(db, a) : [] };
   });
   if (!d) return <Denied />;
   const { al } = d;
@@ -44,6 +46,6 @@ export default async function Overdue({ searchParams }: { searchParams: Promise<
         {adj.rows.map((r: any) => <tr key={r.id}><td data-label="Invoice">{r.invoice_no}</td><td data-label="Kind">{String(r.kind).replace('_', '-')}</td><td data-label="Amount" className="num">{formatInr(r.amount_paise)}</td><td data-label="Evidence">{r.evidence_ref}</td><td data-label="Status"><Pill tone={r.status === 'approved' ? 'good' : r.status === 'proposed' ? 'warn' : 'bad'}>{r.status}</Pill></td>
           <td data-label="Decision"><span>{r.status === 'proposed' && d.approve && r.proposed_by !== d.me && <><ActionForm action={resolutionAction.bind(null, 'approve', r.id)} label="Approve"><input name="reason" placeholder="Note (optional)" aria-label="Note" /></ActionForm><ActionForm action={resolutionAction.bind(null, 'reject', r.id)} label="Reject" danger><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must></ActionForm></>}
             {r.status === 'approved' && d.approve && <ActionForm action={resolutionAction.bind(null, 'reverse', r.id)} label="Reverse" danger><Must><input name="reason" placeholder="Reason" aria-label="Reason" /></Must></ActionForm>}</span></td></tr>)}</tbody></table></div><Pager of={adj} path="/overdue" sp={sp} param="pa" /></>}
-      {d.propose && d.al.receipts.length > 0 && <details className="fsec"><summary>Propose an adjustment</summary><ActionForm className="stack-form" action={resolutionAction.bind(null, 'propose', '')} label="Propose adjustment"><div className="grid2"><label className="f"><Must>Invoice</Must><select name="invoice_id" required defaultValue=""><option value="">Choose an invoice</option>{d.al.receipts.map((x) => <option key={x.id} value={x.id}>{x.ref} · {x.party} · {formatInr(x.amount_paise)}</option>)}</select></label><label className="f"><Must>Kind</Must><select name="kind"><option value="write_off">Write-off</option><option value="contra">Contra</option><option value="other">Other approved</option></select></label><label className="f"><Must>Amount ₹</Must><input name="amount" inputMode="decimal" /></label><label className="f"><Must>Reason</Must><input name="reason" /></label><label className="f"><Must>Evidence reference</Must><input name="evidence_ref" /></label></div></ActionForm></details>}</section>}
+      {d.propose && d.al.receipts.length > 0 && <details className="fsec"><summary>Propose an adjustment</summary><ActionForm className="stack-form" action={resolutionAction.bind(null, 'propose', '')} label={d.again ? 'Resubmit adjustment' : 'Propose adjustment'}><Resubmit again={d.again} kind="balance" /><div className="grid2"><label className="f"><Must>Invoice</Must><select name="invoice_id" required defaultValue=""><option value="">Choose an invoice</option>{d.al.receipts.map((x) => <option key={x.id} value={x.id}>{x.ref} · {x.party} · {formatInr(x.amount_paise)}</option>)}</select></label><label className="f"><Must>Kind</Must><select name="kind"><option value="write_off">Write-off</option><option value="contra">Contra</option><option value="other">Other approved</option></select></label><label className="f"><Must>Amount ₹</Must><input name="amount" inputMode="decimal" /></label><label className="f"><Must>Reason</Must><input name="reason" /></label><label className="f"><Must>Evidence reference</Must><input name="evidence_ref" /></label></div></ActionForm></details>}</section>}
   </>);
 }

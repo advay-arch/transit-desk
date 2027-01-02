@@ -3,12 +3,11 @@ import { loadActor, advanceRouting, type Actor } from '../src/lib/access';
 import { getPool, type Db } from '../src/lib/db';
 import { createRecord } from '../src/lib/masters/service';
 import { saveBank } from '../src/lib/masters/vendor';
-import { approveRate } from '../src/lib/rates';
 import { submitDiesel, reviewDiesel } from '../src/lib/fuel';
 import { saveSettings } from '../src/lib/workflow';
 import { istLocalToUtc } from '../src/lib/time';
 import { buildQuote } from '../src/lib/pricing';
-import { cleanTripInput, saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, createMissingTrip, reviewMissingTrip, approveFixedAmount, approveCapException, getTrip, listTrips, tripQuote, nextSeq } from '../src/lib/trips';
+import { tripBlockers, cleanTripInput, saveRequisition, submitRequisition, reviewRequisition, submitTrip, reviewTrip, createMissingTrip, reviewMissingTrip, approveFixedAmount, approveCapException, getTrip, listTrips, tripQuote, nextSeq } from '../src/lib/trips';
 import { allocateByPercent, saveAdvance, submitAdvance, financeDecide, managerDecide, adminDecide, createBatch, verifyBatch, recordPayment, returnPayment, decideReturn, batchWorkbook, getBatch, recoveryInfo, getAdvance } from '../src/lib/advances';
 import { recordReading, correctReading, listReadings } from '../src/lib/readings';
 import { readAttachment } from '../src/lib/files';
@@ -79,10 +78,10 @@ describe('acceptance examples (fixtures)', () => {
       expect(q.retainedInputs).toMatchObject({ vendor_rent_paise: '2800000', proration_basis: 'calendar_days' });
       await submitRequisition(db, a.omar, t.id, at); await reviewRequisition(db, a.north, t.id, 'approve', undefined, at);
       await submitTrip(db, a.omar, t.id, at); const issuedT = await reviewTrip(db, a.hari, t.id, 'approve', { now: at });
-      await expectAppError(saveAdvance(db, a.omar, issuedT.id, { cash_trf: '7500' }), 'conflict', 'Finance must approve'); // no amount yet
+      await expectAppError(saveAdvance(db, a.hari, issuedT.id, { cash_trf: '7500' }), 'conflict', 'Finance must approve'); // no amount yet
       await expectAppError(approveFixedAmount(db, a.omar, issuedT.id, '10000', 'x'), 'forbidden');
       await approveFixedAmount(db, a.finch, issuedT.id, '10000', 'Rental sheet FIX-1');
-      const adv = await saveAdvance(db, a.omar, issuedT.id, { cash_trf: '7500' });
+      const adv = await saveAdvance(db, a.hari, issuedT.id, { cash_trf: '7500' });
       expect(adv).toMatchObject({ basis: 'actual', basis_amount_paise: '1000000', pct: '75.00', target_paise: '750000', contract_type: 'fixed' });
     });
   });
@@ -201,8 +200,8 @@ describe('approvals, separation, return and issue', () => {
       await expectAppError(submitTrip(db, a.omar, t.id), 'validation', 'vehicle_id');
       await db.query(`update vehicles set permit_valid_to='2027-12-31' where id=$1`, [FIX.vehicle.v1]);
       await submitTrip(db, a.omar, t.id); await reviewTrip(db, a.hari, t.id, 'return', { reason: 'Wrong charge' });
-      expect((await getTrip(db, a.hari, t.id)).events.map((e: any) => e.kind)).toEqual(['created', 'requisition_submitted', 'requisition_returned', 'edited', 'requisition_submitted', 'requisition_approved', 'trip_submitted', 'returned_to_reviewer']);
-      expect((await getTrip(db, a.hari, t.id)).trip).toMatchObject({ status: 'requisition_submitted', review_level: 'manager' }); // one step back, to the Manager
+      expect((await getTrip(db, a.hari, t.id)).events.map((e: any) => e.kind)).toEqual(['created', 'requisition_submitted', 'requisition_returned', 'edited', 'requisition_submitted', 'requisition_approved', 'trip_submitted', 'trip_returned']);
+      expect((await getTrip(db, a.hari, t.id)).trip.status).toBe('requisition_returned'); // straight back to whoever raised it
       await expectAppError(submitTrip(db, a.omar, t.id), 'conflict'); // no direct trip resubmit
     });
   });
@@ -217,7 +216,7 @@ describe('approvals, separation, return and issue', () => {
       await reviewTrip(db, a.hari, t.id, 'approve', { quoteHash: (await tripQuote(db, a.hari, t.id)).hash });
       // equal competing rates for a new client
       const c = await createRecord(db, a.ines, 'client', { name: 'Tie Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'contract_rate' });
-      const mk = async (ref: string) => { const r = await createRecord(db, a.ines, 'rate_line', { line_ref: ref, client_id: c.id, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '5000', vendor_payable_paise: '3000', advance_override_pct: '50' }); await approveRate(db, a.finch, r.id, 'approved'); return r; };
+      const mk = async (ref: string) => { const r = await createRecord(db, a.asha, 'rate_line', { business_type: 'Cement', vehicle_type: 'Truck 20ft', line_ref: ref, client_id: c.id, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '5000', vendor_payable_paise: '3000', advance_override_pct: '50' }); return r; };
       const t1 = await mk('TIE-1'); await mk('TIE-2');
       const tt = await saveRequisition(db, a.omar, BASE({ client_id: c.id }));
       const q = await buildQuote(db, a.finch, tt); expect(q.blockers[0].code).toBe('ambiguous_rate'); expect(q.candidates).toHaveLength(2);
@@ -234,16 +233,22 @@ describe('approvals, separation, return and issue', () => {
       expect(after.rate?.line_ref).toBe('R1-B'); expect(after.components.base).toBe('1300000');
     });
   });
-  it('margin rules at submit: ad hoc revenue not above cost goes straight to the Administrator; missing revenue is refused; vendor supply type is enforced', async () => {
+  it('the vendor cost an executive types is never kept: the manager keys it, and a cost at or above the revenue then goes to the Administrator; missing revenue is refused; vendor supply type is enforced', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
+      const north = { ...a.north, managerScopeType: 'all' as const, managerScopeValue: null, assignedClientIds: [] }; // the fixture manager covers one region only
       const c = await createRecord(db, a.ines, 'client', { name: 'Margin Co', credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' });
       const mk = async (over: any) => saveRequisition(db, a.omar, BASE({ client_id: c.id, ...over }));
       const bad = await mk({ manual_revenue: '10000', manual_vendor_cost: '10000' });
       const sub = await submitRequisition(db, a.omar, bad.id);
-      expect(sub.review_level).toBe('administrator'); expect(sub.review_manager_id).toBeNull();
-      const good = await mk({ manual_revenue: '10000', manual_vendor_cost: '8000' });
-      expect((await submitRequisition(db, a.omar, good.id)).review_level).not.toBe('administrator');
+      expect(sub).toMatchObject({ review_level: 'manager', manual_vendor_cost_paise: null });
+      await expectAppError(reviewRequisition(db, north, bad.id, 'approve'), 'validation', 'vendor_cost');
+      expect(await reviewRequisition(db, north, bad.id, 'approve', undefined, new Date(), { vendorCost: '10000', charges: {} })).toMatchObject({ status: 'requisition_submitted', review_level: 'administrator' });
+      const good = await mk({ manual_revenue: '10000' }); await submitRequisition(db, a.omar, good.id);
+      expect((await reviewRequisition(db, north, good.id, 'approve', undefined, new Date(), { vendorCost: '8000', charges: { loading: '100' } })).status).toBe('trip_draft');
+      // none of it is shown to the executive or to Invoicing, in the trip, the list or the quote
+      for (const who of [a.omar, a.ines]) { const seen = JSON.stringify([(await getTrip(db, who, good.id)).trip, (await listTrips(db, who, { limit: 200 })).rows.find((r) => r.id === good.id), await tripBlockers(db, who, good.id)]); expect(seen).not.toMatch(/800000|810000|190000|"loading"/); }
+      expect(JSON.stringify(await tripBlockers(db, north, good.id))).toMatch(/800000/);
       const none = await mk({ manual_vendor_cost: '8000' });
       await expectAppError(submitRequisition(db, a.omar, none.id), 'validation', 'manual_revenue');
       const veh = (await db.query('select primary_vendor_id from vehicles where id=$1', [FIX.vehicle.v1])).rows[0].primary_vendor_id;
@@ -252,15 +257,15 @@ describe('approvals, separation, return and issue', () => {
       await db.query(`update vendors set supply_type='both' where id=$1`, [veh]);
     });
   });
-  it('vendor cost: manual cost above revenue is blocked; above 95% is held; percent-of-revenue works', async () => {
+  it('vendor cost: 100% of the revenue or more is held for the Administrator, on typed and contract costs; a fixed vehicle keeps its minimum margin', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       const mkClient = async (name: string, extra: any, vendorPayable = '10000') => {
         const c = await createRecord(db, a.ines, 'client', { name, credit_days: '5', credit_start: 'invoice_date', pod_mode: 'soft', ...extra });
-        const r = await createRecord(db, a.ines, 'rate_line', { line_ref: `${name}-R`, client_id: c.id, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '12000', vendor_payable_paise: vendorPayable, advance_override_pct: '70' });
-        await approveRate(db, a.finch, r.id, 'approved'); return c;
+        await createRecord(db, a.asha, 'rate_line', { business_type: 'Cement', vehicle_type: 'Truck 20ft', line_ref: `${name}-R`, client_id: c.id, business_model: 'fixed_term', billing_basis: 'per_trip', applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '12000', vendor_payable_paise: vendorPayable, advance_override_pct: '70' });
+        return c; // the Administrator's own rate is live at once
       };
-      const q = async (cid: string, over: any) => buildQuote(db, a.finch, await saveRequisition(db, a.omar, BASE({ client_id: cid, charges: { unloading: '500', 'claim.unloading': '500' }, ...over })));
+      const q = async (cid: string, over: any) => buildQuote(db, a.finch, await saveRequisition(db, a.hari, BASE({ client_id: cid, charges: { unloading: '500', 'claim.unloading': '500' }, ...over })));
       const adhoc = await mkClient('Adhoc Co', { revenue_mode: 'adhoc_rate' });
       expect((await q(adhoc.id, {})).blockers.map((b) => b.code)).toContain('revenue_missing');
       expect((await q(adhoc.id, { manual_revenue: '12500' })).blockers.map((b) => b.code)).toContain('vendor_cost_missing');
@@ -287,15 +292,16 @@ describe('approvals, separation, return and issue', () => {
       await setMin('2'); expect((await q(fx.id, onlyClaim)).blockers.map((b) => b.code)).not.toContain('fixed_min_margin'); // 3.2% now clears
       await setMin('25'); expect((await q(fxOk.id, onlyClaim)).blockers.map((b) => b.code)).toContain('fixed_min_margin'); // 20% no longer does
       await db.query('update vehicles set fixed_vehicle = false where id=$1', [BASE().vehicle_id]);
-      // cap is on BASE freight (12,000 here, before the 500 unloading): 12,200 is 101.7%, held until an Administrator excepts it
-      const hi = await mkClient('HiCost Co', { revenue_mode: 'contract_rate' }, '12200');
-      const tr = await saveRequisition(db, a.omar, BASE({ client_id: hi.id, ...onlyClaim }));
-      expect((await buildQuote(db, a.finch, tr)).blockers.map((b) => b.code)).toContain('cost_over_cap');
+      // 97.6% of the revenue is the manager's to approve; 100% and above is held until an Administrator excepts it
+      const near = await mkClient('Near Co', { revenue_mode: 'contract_rate' }, '12200'); expect((await q(near.id, onlyClaim)).blockers).toEqual([]);
+      const hi = await mkClient('HiCost Co', { revenue_mode: 'contract_rate' }, '12499'); // with the ₹1 charge, exactly the ₹12,500 revenue
+      const tr = await saveRequisition(db, a.hari, BASE({ client_id: hi.id, ...onlyClaim }));
+      const held = await buildQuote(db, a.finch, tr); expect(held.blockers.map((b) => b.code)).toEqual(['margin_not_positive']); expect(held).toMatchObject({ needsAdmin: true, blockers: [{ message: expect.stringContaining('100.0%') }] });
       await expectAppError(approveCapException(db, a.finch, tr.id, 'x'), 'forbidden'); // Finance cannot
       await expectAppError(approveCapException(db, a.asha, tr.id, ''), 'validation', 'reason');
       await approveCapException(db, a.asha, tr.id, 'Owner approved higher vendor rate');
-      const hq = await buildQuote(db, a.finch, (await getTrip(db, a.finch, tr.id)).trip); expect(hq.ok).toBe(true); expect(hq.warnings![0].code).toBe('cost_over_cap_excepted');
-      expect(hq.components).toMatchObject({ revenue: '1250000', vendorCost: '1220000', margin: '29900' });
+      const hq = await buildQuote(db, a.finch, (await getTrip(db, a.finch, tr.id)).trip); expect(hq.ok).toBe(true); expect(hq.warnings![0].code).toBe('margin_excepted');
+      expect(hq.components).toMatchObject({ revenue: '1250000', vendorCost: '1249900', margin: '0' });
       const within = await mkClient('Within Co', { revenue_mode: 'contract_rate' }, '11400'); // exactly 95% of base freight
       expect((await q(within.id, {})).ok).toBe(true);
     });
@@ -355,25 +361,25 @@ describe('advance request', () => {
       const a = await actors(db);
       const d = await submitDiesel(db, a.hari, { rate_date: '2027-01-20', location: 'Delhi', state: 'Delhi', rate: '100.00' }); await reviewDiesel(db, a.finch, d.id, 'approved');
       const t = await issued(db, a, { trip_date: '2027-01-20' });
-      const adv = await saveAdvance(db, a.omar, t.id, { basis: 'actual', basis_amount: '9500', basis_reason: 'Vendor billed actuals', diesel_litres: '20.00', pump_id: FIX.pump.sample, unloading: '300', reimbursable_toll: '500' });
+      const adv = await saveAdvance(db, a.hari, t.id, { basis: 'actual', basis_amount: '9500', basis_reason: 'Vendor billed actuals', diesel_litres: '20.00', pump_id: FIX.pump.sample, unloading: '300', reimbursable_toll: '500' });
       expect(adv).toMatchObject({ target_paise: '665000', diesel_paise: '200000', unloading_paise: '30000', total_paise: '230000', unallocated_paise: '435000' });
-      await expectAppError(submitAdvance(db, a.omar, adv.id), 'validation', 'total'); // cannot be submitted while unallocated
+      await expectAppError(submitAdvance(db, a.hari, adv.id), 'validation', 'total'); // cannot be submitted while unallocated
       const toll = (await db.query('select * from reimbursable_actuals where advance_id=$1', [adv.id])).rows;
       expect(toll).toEqual([expect.objectContaining({ kind: 'toll', amount_paise: '50000', status: 'staged' })]);
-      await expectAppError(saveAdvance(db, a.omar, t.id, { basis: 'actual', basis_amount: '9500' }), 'validation', 'basis_reason');
+      await expectAppError(saveAdvance(db, a.hari, t.id, { basis: 'actual', basis_amount: '9500' }), 'validation', 'basis_reason');
     });
   });
   it('boundaries: ₹6,999.99 total on a ₹7,000 target is refused at submit; ₹7,000.01 is refused on save; percentage splits reconcile exactly', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       const t = await issued(db, a);
-      const short = await saveAdvance(db, a.omar, t.id, { cash_trf: '6999.99' });
+      const short = await saveAdvance(db, a.hari, t.id, { cash_trf: '6999.99' });
       expect(short.unallocated_paise).toBe('1');
-      await expectAppError(submitAdvance(db, a.omar, short.id), 'validation', 'total');
-      await expectAppError(saveAdvance(db, a.omar, t.id, { cash_trf: '7000.01' }), 'validation', 'total');
-      const split = await saveAdvance(db, a.omar, t.id, { split_pct: { cash_trf: '33.33', fastag: '33.33', bhatta: '33.34' } });
+      await expectAppError(submitAdvance(db, a.hari, short.id), 'validation', 'total');
+      await expectAppError(saveAdvance(db, a.hari, t.id, { cash_trf: '7000.01' }), 'validation', 'total');
+      const split = await saveAdvance(db, a.hari, t.id, { split_pct: { cash_trf: '33.33', fastag: '33.33', bhatta: '33.34' } });
       expect(BigInt(split.cash_trf_paise) + BigInt(split.fastag_paise) + BigInt(split.bhatta_paise)).toBe(700000n);
-      await submitAdvance(db, a.omar, split.id);
+      await submitAdvance(db, a.hari, split.id);
       expect(allocateByPercent(1000n, { a: '33.33', b: '33.33', c: '33.34' })).toEqual({ a: 333n, b: 333n, c: 334n });
       expect(() => allocateByPercent(1000n, { a: '50', b: '49.99' })).toThrow();
     });
@@ -383,15 +389,15 @@ describe('advance request', () => {
       const a = await actors(db);
       const base = { pump_id: FIX.pump.sample, cash_trf: '100' };
       const pending = await issued(db, a, { trip_date: '2027-01-12' });
-      await expectAppError(saveAdvance(db, a.omar, pending.id, { ...base, diesel_litres: '10' }), 'validation', 'diesel_litres');
+      await expectAppError(saveAdvance(db, a.hari, pending.id, { ...base, diesel_litres: '10' }), 'validation', 'diesel_litres');
       const earlier = await issued(db, a, { trip_date: '2027-01-11' });
-      const adv = await saveAdvance(db, a.omar, earlier.id, { ...base, diesel_litres: '10.00' });
+      const adv = await saveAdvance(db, a.hari, earlier.id, { ...base, diesel_litres: '10.00' });
       expect(adv).toMatchObject({ diesel_rate_paise: '9237', diesel_paise: '92370', diesel_rate_source: 'latest earlier approved 2027-01-10' });
-      await expectAppError(saveAdvance(db, a.omar, earlier.id, { ...base, diesel_litres: '10.001' }), 'validation', 'diesel_litres');
+      await expectAppError(saveAdvance(db, a.hari, earlier.id, { ...base, diesel_litres: '10.001' }), 'validation', 'diesel_litres');
       const none = await issued(db, a, { trip_date: '2027-01-05' });
-      await expectAppError(saveAdvance(db, a.omar, none.id, { ...base, diesel_litres: '10', manual_diesel_rate: '90' }), 'validation', 'diesel_litres');
-      await expectAppError(saveAdvance(db, a.omar, none.id, { ...base, diesel_litres: '10', manual_diesel_rate: '90' }, { manualDieselPolicy: true }), 'validation', 'manual_diesel_reason');
-      const m = await saveAdvance(db, a.omar, none.id, { ...base, diesel_litres: '10', manual_diesel_rate: '90', manual_diesel_reason: 'Pump receipt' }, { manualDieselPolicy: true });
+      await expectAppError(saveAdvance(db, a.hari, none.id, { ...base, diesel_litres: '10', manual_diesel_rate: '90' }), 'validation', 'diesel_litres');
+      await expectAppError(saveAdvance(db, a.hari, none.id, { ...base, diesel_litres: '10', manual_diesel_rate: '90' }, { manualDieselPolicy: true }), 'validation', 'manual_diesel_reason');
+      const m = await saveAdvance(db, a.hari, none.id, { ...base, diesel_litres: '10', manual_diesel_rate: '90', manual_diesel_reason: 'Pump receipt' }, { manualDieselPolicy: true });
       expect(m).toMatchObject({ diesel_paise: '90000', diesel_rate_source: 'manual' });
     });
   });
@@ -406,13 +412,13 @@ describe('advance approval routing', () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
       const small = await issued(db, a, { route_id: FIX.route.r2, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi });
-      const s = await saveAdvance(db, a.omar, small.id, { cash_trf: '5400' }); await submitAdvance(db, a.omar, s.id);
+      const s = await saveAdvance(db, a.hari, small.id, { cash_trf: '5400' }); await submitAdvance(db, a.hari, s.id);
       await expectAppError(financeDecide(db, a.omar, s.id, 'accept'), 'forbidden');
       await expectAppError(financeDecide(db, a.finch, s.id, 'escalate'), 'conflict'); // within limit: accept or return
       await expectAppError(financeDecide(db, a.omar, s.id, 'accept'), 'forbidden');
       expect((await financeDecide(db, a.finch, s.id, 'accept')).status).toBe('approved');
 
-      const big = await issued(db, a); const b = await saveAdvance(db, a.omar, big.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, b.id);
+      const big = await issued(db, a); const b = await saveAdvance(db, a.hari, big.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, b.id);
       await expectAppError(financeDecide(db, a.finch, b.id, 'accept'), 'forbidden', 'per-trip limit');
       await financeDecide(db, a.finch, b.id, 'escalate', 'Over limit');
       await expectAppError(adminDecide(db, a.asha, b.id, 'approve'), 'conflict'); // Manager must go first
@@ -429,13 +435,12 @@ describe('advance approval routing', () => {
   it('return needs a reason, keeps history, and the requester can revise and resubmit', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db);
-      const t = await issued(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id);
+      const t = await issued(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id);
       await expectAppError(financeDecide(db, a.finch, adv.id, 'return'), 'validation', 'reason');
       await financeDecide(db, a.finch, adv.id, 'return', 'Split diesel out');
-      await reviewTrip(db, a.hari, t.id, 'approve'); // the returned advance reopened Trip Approval; re-confirm (same LR) before revising
-      const rev = await saveAdvance(db, a.omar, t.id, { cash_trf: '6500', fastag: '500' }); expect(rev.revision).toBe(2);
-      await submitAdvance(db, a.omar, rev.id);
-      expect((await getAdvance(db, a.finch, rev.id)).events.map((e: any) => e.kind)).toEqual(['created', 'submitted', 'finance_returned', 'revised', 'submitted']); // advance history is unchanged by the reopen
+      const rev = await saveAdvance(db, a.hari, t.id, { cash_trf: '6500', fastag: '500' }); expect(rev.revision).toBe(2);
+      await submitAdvance(db, a.hari, rev.id);
+      expect((await getAdvance(db, a.finch, rev.id)).events.map((e: any) => e.kind)).toEqual(['created', 'submitted', 'finance_returned', 'revised', 'submitted']); // one history
     });
   });
 });
@@ -443,7 +448,7 @@ describe('advance approval routing', () => {
 describe('batch, checker, UTR', () => {
   async function approved(db: Db, a: A, over: any = {}, cash = '5400') {
     const t = await issued(db, a, { route_id: FIX.route.r2, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi, ...over });
-    const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: cash }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept'); return adv;
+    const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: cash }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept'); return adv;
   }
   it('preparer cannot verify; verification freezes payee (masked, hashed) and blocks later changes; grouped payment has one UTR over many allocations; duplicate UTR and double payment are refused', async () => {
     await inOrg(FIX.orgA, async (db) => {
@@ -496,9 +501,9 @@ describe('batch, checker, UTR', () => {
       // diesel-only advance: 54.00 L x ₹100 = ₹5,400 = the whole target, so nothing goes to the bank
       const d = await submitDiesel(db, a.hari, { rate_date: '2027-01-20', location: 'Delhi', state: 'Delhi', rate: '100.00' }); await reviewDiesel(db, a.finch, d.id, 'approved');
       const t = await issued(db, a, { trip_date: '2027-01-20', route_id: FIX.route.r2, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi });
-      const adv = await saveAdvance(db, a.omar, t.id, { diesel_litres: '54.00', pump_id: FIX.pump.sample });
+      const adv = await saveAdvance(db, a.hari, t.id, { diesel_litres: '54.00', pump_id: FIX.pump.sample });
       expect(adv).toMatchObject({ bank_paise: '0', diesel_paise: '540000', total_paise: '540000' });
-      await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       const b2 = await createBatch(db, a.finch, { sheetDate: '2027-01-30', advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b2.id, 'verify');
       const when = new Date();
       await expectAppError(recordPayment(db, a.finch, b2.id, { vendorId: FIX.vendor.roadFleet, utr: 'SHOULDNOTEXIST', paidOn: TODAY_IST }, when), 'validation', 'utr');

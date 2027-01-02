@@ -41,7 +41,7 @@ export async function approvalQueues(db: Db, a: Actor): Promise<Queue[]> {
     for (const x of rows) {
       if (pendingReturn((await db.query('select kind from trip_events where trip_id=$1 order by id', [x.trip_id])).rows)) continue;
       const full = (await db.query('select * from trips where id=$1', [x.trip_id])).rows[0];
-      const b = (await buildQuote(db, a, full)).blockers.find((y) => ['cost_over_cap', 'margin_not_positive', 'fixed_min_margin'].includes(y.code));
+      const b = (await buildQuote(db, a, full)).blockers.find((y) => ['margin_not_positive', 'fixed_min_margin'].includes(y.code));
       if (b) items.push(trip(x, '#decide', 'Press “Approve cost or margin exception” and give the reason', b.message));
     }
     add('trip-exception', 'Cost or margin exceptions awaiting you', items);
@@ -75,7 +75,7 @@ export async function approvalQueues(db: Db, a: Actor): Promise<Queue[]> {
     .map((x) => trip(x, '?tab=advances', 'Accept or reject the amount', `${x.kind} ${formatInr(x.amount_paise)}`)));
   if (can(a, 'trip.create')) add('trip-returned', 'Requisitions returned for correction', (await trips(`(select e.reason from trip_events e where e.trip_id=t.id and e.to_status='requisition_returned' and e.from_status<>e.to_status order by e.id desc limit 1) reason`, 'trips t', `t.status='requisition_returned' and t.created_by::text = $1`, [a.employeeId]))
     .map((x) => trip(x, '#decide', 'Correct it and submit again', x.reason)), 'task');
-  if (can(a, 'advance.request')) add('adv-mine', 'Advances to finish or send again', (await trips('x.status, t.status trip_status', 'trips t join advances x on x.trip_id=t.id', `x.status in ('draft','returned') and ($1 = '${NOBODY}' or x.requested_by::text = $1)`, [me]))
+  if (can(a, 'advance.request')) add('adv-mine', 'Advances to finish or send again', (await trips('x.status, t.status trip_status', 'trips t join advances x on x.trip_id=t.id', `(x.status = 'returned' or (x.status = 'draft' and ($1 = '${NOBODY}' or x.requested_by::text = $1)))`, [me]))
     .map((x) => trip(x, x.trip_status === 'issued' ? '?tab=advances' : '#decide', x.trip_status === 'issued' ? (x.status === 'returned' ? 'It was returned: correct it and send it again' : 'Submit it to Finance') : 'Returned: the trip must be re-confirmed by its reviewer before you can change it')), 'task');
 
   // An LR with no advance and no "none needed" from Finance blocks billing, so someone must be told. NO_ADVANCE: the approver ticked "No advance", or there is nothing to pay.
@@ -90,7 +90,7 @@ export async function approvalQueues(db: Db, a: Actor): Promise<Queue[]> {
     .map((x) => trip(x, '?tab=billing', 'Verify and approve, return or reject', x.reason)));
   if (can(a, 'adjustment.admin')) add('money-adj-admin', 'Extra costs the company bears, awaiting you', (await trips('x.reason', 'trips t join adjustments x on x.trip_id=t.id', `x.status='approved' and x.vendor_effect='charge' and x.client_effect <> 'charge' and x.admin_approved_by is null and x.proposed_by <> $1`, [me]))
     .map((x) => trip(x, '?tab=billing', 'Press “Approve unreimbursed extra” and give the reason', x.reason)));
-  if (can(a, 'adjustment.propose')) add('money-adj-back', 'Extra charges sent back to be corrected', (await trips('x.review_reason', 'trips t join adjustments x on x.trip_id=t.id', `x.status='returned' and ($1 = '${NOBODY}' or x.proposed_by::text = $1)`, [me]))
+  if (can(a, 'adjustment.propose')) add('money-adj-back', 'Extra charges sent back to be corrected', (await trips('x.review_reason', 'trips t join adjustments x on x.trip_id=t.id', `t.status <> 'cancelled' and x.status in ('returned','rejected') and ($1 = '${NOBODY}' or x.proposed_by::text = $1)`, [me]))
     .map((x) => trip(x, '?tab=billing', 'Open “Revise and resubmit”', x.review_reason)), 'task');
 
   if (can(a, 'note.review')) add('money-unbilled', 'Approved client charges and credits not yet on a note', (await trips('x.client_effect, x.client_amount_paise, x.reason', 'trips t join adjustments x on x.trip_id=t.id', `x.status='approved' and x.client_effect <> 'none' and x.invoice_id is null and not exists (select 1 from p3_events e where e.entity_type='adjustment' and e.entity_id=x.id and e.kind='left_unbilled') and not exists (select 1 from notes n where n.adjustment_id=x.id and n.status <> 'rejected') and exists (select 1 from invoice_lrs l join invoices i on i.id=l.invoice_id where l.trip_id=t.id and l.active and i.status='approved')`))
@@ -134,21 +134,37 @@ export async function approvalQueues(db: Db, a: Actor): Promise<Queue[]> {
   if (can(a, 'archive.verify')) add('money-archive', 'Year archives to verify', (await years('prepared')).map((x) => ({ href: '/archive', title: `FY ${x.fy}`, todo: 'Check the backup and press “Verify archive and backup”' })));
   if (can(a, 'archive.approve_removal')) add('money-archive-remove', 'Year archives awaiting removal approval', (await years('verified')).map((x) => ({ href: '/archive', title: `FY ${x.fy}`, todo: 'Press “Approve removal”' })));
 
-  // ---------- your own work that someone turned down: the reason reaches whoever sent it, for a week (a POD until it is recorded again) ----------
-  add('sent-back', 'Turned down: read why and redo it', (await db.query(`select * from (
-      select '/invoices/' || id href, invoice_no title, 'Invoice rejected' what, reject_reason why, updated_at at from invoices where created_by=$1 and status='rejected' and rejected_by <> $1
+  // ---------- your own work that someone turned down: back with whoever entered it, for 30 days or until it is sent again ----------
+  add('sent-back', 'Turned down: correct and resubmit', (await db.query(`select * from (
+      select '/invoices/new?client=' || i.client_id || '&again=' || i.id href, i.invoice_no title, 'Invoice rejected' what, i.reject_reason why, i.updated_at at from invoices i where i.created_by=$1 and i.status='rejected' and i.rejected_by <> $1 and i.incentive_month is null
+        and exists (select 1 from invoice_lrs l where l.invoice_id=i.id and not exists (select 1 from invoice_lrs z where z.trip_id=l.trip_id and z.active))
+      union all select '/invoices/' || id, invoice_no, 'Incentive invoice rejected', reject_reason, updated_at from invoices i where created_by=$1 and status='rejected' and rejected_by <> $1 and incentive_month is not null
+        and not exists (select 1 from invoices z where z.client_id=i.client_id and z.incentive_month=i.incentive_month and z.status <> 'rejected')
+      union all select '/masters/rate_line/' || id, line_ref, 'Rate rejected', approval_note, approved_at from rate_lines where created_by=$1 and status='active' and approval_status='rejected' and $2
+      union all select '/masters/vendor/' || id, name, 'Vendor KYC rejected', kyc_note, updated_at from vendors where created_by=$1 and status='active' and kyc_status='rejected' and $3
+      union all select '/imports', filename, 'Upload rejected', reject_reason, created_at from import_batches b where created_by=$1 and status='rejected' and reject_reason is not null
+        and not exists (select 1 from import_batches z where z.created_by=$1 and z.master=b.master and z.created_at > b.created_at)
+      union all select '/settlements?again=onboarding:' || o.id, v.name, 'Onboarding advance rejected', null, o.created_at from vendor_onboarding_advances o join vendors v on v.id=o.vendor_id where o.recorded_by=$1 and o.status='rejected'
+        and not exists (select 1 from vendor_onboarding_advances z where z.vendor_id=o.vendor_id and z.created_at > o.created_at)
+      union all select '/settlements', t.lr_no, 'Money paid back: not received', null, c.decided_at from carry_collections c join trips t on t.id=c.trip_id where c.recorded_by=$1 and c.status='rejected'
+        and not exists (select 1 from carry_collections z where z.trip_id=c.trip_id and z.kind=c.kind and z.recorded_at > c.recorded_at)
       union all select '/advances/' || id || '?tab=history', batch_no, 'Advance sheet returned', return_reason, verified_at from advance_batches where prepared_by=$1 and status='returned'
       union all select '/settlements/' || id, settlement_no, 'Vendor settlement cancelled', cancel_reason, cancelled_at from vendor_settlements where prepared_by=$1 and status='cancelled' and cancelled_by <> $1
       union all select '/bank/' || id, batch_no, 'Bank batch cancelled', cancel_reason, cancelled_at from bank_batches where prepared_by=$1 and status='cancelled' and cancelled_by <> $1
-      union all select '/invoices/' || n.invoice_id || '?tab=notes', i.invoice_no, n.kind || ' note rejected', n.review_reason, n.decided_at from notes n join invoices i on i.id=n.invoice_id where n.proposed_by=$1 and n.status='rejected'
-      union all select '/trips/' || x.trip_id || '?tab=dispatch', t.lr_no, x.target || ' correction rejected', x.decided_reason, x.decided_at from corrections x join trips t on t.id=x.trip_id where x.requested_by=$1 and x.status='rejected'
-      union all select '/trips/' || x.trip_id, t.lr_no, 'LR cancellation rejected', x.decided_reason, x.decided_at from lr_cancellations x join trips t on t.id=x.trip_id where x.requested_by=$1 and x.status='rejected'
-      union all select '/trips/' || x.trip_id || '?tab=billing', t.lr_no, 'Extra charge rejected', x.review_reason, x.decided_at from adjustments x join trips t on t.id=x.trip_id where x.proposed_by=$1 and x.status='rejected'
+      union all select '/invoices/' || n.invoice_id || '?tab=notes&again=note:' || n.id, i.invoice_no, n.kind || ' note rejected', n.review_reason, n.decided_at from notes n join invoices i on i.id=n.invoice_id where n.proposed_by=$1 and n.status='rejected'
+        and not exists (select 1 from notes z where z.invoice_id=n.invoice_id and z.proposed_by=$1 and z.created_at > n.decided_at)
+      union all select '/trips/' || x.trip_id || '?tab=dispatch&again=' || x.target || ':' || x.id, t.lr_no, x.target || ' correction rejected', x.decided_reason, x.decided_at from corrections x join trips t on t.id=x.trip_id where x.requested_by=$1 and x.status='rejected' and t.status <> 'cancelled'
+        and not exists (select 1 from corrections z where z.trip_id=x.trip_id and z.target=x.target and z.created_at > x.decided_at)
+      union all select '/trips/' || x.trip_id || '?again=cancel:' || x.id, t.lr_no, 'LR cancellation rejected', x.decided_reason, x.decided_at from lr_cancellations x join trips t on t.id=x.trip_id where x.requested_by=$1 and x.status='rejected' and t.status <> 'cancelled'
+        and not exists (select 1 from lr_cancellations z where z.trip_id=x.trip_id and z.requested_at > x.decided_at)
       union all select '/trips/' || p.trip_id || '?tab=dispatch', t.lr_no, 'POD ' || p.status, p.review_reason, now() from pod_records p join trips t on t.id=p.trip_id where p.recorded_by=$1 and p.status in ('insufficient','rejected') and p.review_reason is not null
-      union all select '/invoices/' || b.invoice_id, i.invoice_no, 'Balance adjustment rejected', b.decision_reason, b.decided_at from balance_resolutions b join invoices i on i.id=b.invoice_id where b.proposed_by=$1 and b.status='rejected'
-      union all select '/fuel', location || ' ' || rate_date, 'Diesel rate rejected', rejection_reason, reviewed_at from diesel_rates where submitted_by=$1 and review_status='rejected'
-      union all select '/admin/work-allocation#edit-requests', 'Edit request', 'Edit request rejected', decision_reason, decided_at from edit_requests where requested_by=$1 and decision='rejected'
-    ) z where at > now() - interval '7 days' order by at desc`, [a.employeeId])).rows.map((x: Row) => ({ href: x.href, title: x.title ?? 'Open', sub: x.what, todo: x.why ?? 'Open it to see why' })), 'task');
+      union all select '/overdue?show=adjustments&again=balance:' || b.id, i.invoice_no, 'Balance adjustment rejected', b.decision_reason, b.decided_at from balance_resolutions b join invoices i on i.id=b.invoice_id where b.proposed_by=$1 and b.status='rejected'
+        and not exists (select 1 from balance_resolutions z where z.invoice_id=b.invoice_id and z.proposed_at > b.decided_at)
+      union all select '/fuel?again=diesel:' || id, location || ' ' || rate_date, 'Diesel rate rejected', rejection_reason, reviewed_at from diesel_rates d where submitted_by=$1 and review_status='rejected'
+        and not exists (select 1 from diesel_rates z where z.rate_date=d.rate_date and lower(z.location)=lower(d.location) and lower(z.state)=lower(d.state) and z.review_status <> 'rejected')
+      union all select '/admin/work-allocation?again=edit:' || id || '#ask', 'Edit request', 'Edit request rejected', decision_reason, decided_at from edit_requests e where requested_by=$1 and decision='rejected'
+        and not exists (select 1 from edit_requests z where z.target_id=e.target_id and z.requested_by=$1 and z.requested_at > e.decided_at)
+    ) z where at > now() - interval '30 days' order by at desc`, [a.employeeId, can(a, 'rate.add'), can(a, 'vendor.add')])).rows.map((x: Row) => ({ href: x.href, title: x.title ?? 'Open', sub: x.what, todo: x.why ?? 'Open it, correct it and send it again' })), 'task');
 
   // ---------- team ----------
   const records = new Map(Object.values(await workRecords(db, a)).flat().map((r) => [r.key, r]));

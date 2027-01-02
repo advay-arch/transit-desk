@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import { run } from '@/lib/server';
 import { MASTERS, IMPORT_ORDER } from '@/lib/masters/registry';
 import { listRecords, WORK_FILTERS } from '@/lib/masters/service';
-import { canAdd, canDelete, canImport, canWrite } from '@/lib/masters/service';
+import { canAdd, canDelete, canImport, canSee, canWrite, seesPan } from '@/lib/masters/service';
 import { cell, refNames } from '@/lib/display';
 import { clientsWithoutCurrentRate } from '@/lib/rates';
 import { can, clientInScope } from '@/lib/access';
@@ -12,14 +12,16 @@ import { loadStandardAction } from '@/app/actions';
 
 const MASTER_HELP: Record<string, string> = {
   client: 'The companies you carry goods for. Add the client first; their rates and billing rules live on the same page.',
-  rate_line: 'The rate list: what each client is charged per tonne, by business type, vehicle type, origin and destination. NA means it applies to all. A new rate must be approved by a second Finance person before it prices any trip.',
+  rate_line: 'The rate list: what each client is charged per tonne, by business type, vehicle type, origin and destination. A new rate must be approved by a second Finance person before it prices any trip.',
   place: 'Towns and cities used as trip start and end points. Load the standard list once, then add any missing town with New place.',
-  truck_type: 'The truck types a vehicle can be. Vehicles pick from this list, so a type is spelled one way everywhere.',
+  truck_type: 'The types a vehicle can be. Vehicles pick from this list, so a type is spelled one way everywhere.',
   petrol_pump: 'Fuel stations vendors are paid at, with the discount agreed at each.',
   vendor: 'Transporters who supply the trucks. A new vendor must be approved before their trucks can take a trip.',
   vehicle: 'Trucks you can put on a trip. Keep insurance, permit and fitness dates current; expiring ones show on the Dashboard.',
   driver: 'Drivers who can be put on a trip, with their phone number.',
 };
+const CLIENT_TABS = [['/masters/client', 'Clients'], ['/masters/rate_line', 'Rates']]; const DIESEL_TABS = [['/fuel', 'Diesel prices'], ['/masters/petrol_pump', 'Petrol pumps']];
+const UNDER_ONE_TAB: Record<string, string[][]> = { client: CLIENT_TABS, rate_line: CLIENT_TABS, petrol_pump: DIESEL_TABS };
 export default async function MasterList({ params, searchParams }: { params: Promise<{ entity: string }>; searchParams: Promise<Record<string, string>> }) {
   const { entity } = await params;
   if (entity === 'business_sub_type') redirect('/masters/business_type'); // sub types live on their business type
@@ -38,9 +40,9 @@ export default async function MasterList({ params, searchParams }: { params: Pro
     const subs: Record<string, string> = entity === 'business_type' ? Object.fromEntries((await db.query(`select business_type_id id, string_agg(name, ', ' order by lower(name)) names from business_sub_types where status='active' and business_type_id is not null group by 1`)).rows.map((r: any) => [r.id, r.names])) : {};
     const queue = entity === 'vendor' && ['placement_pending', 'kyc_open', 'kyc_rejected'].includes(sp.filter);
     const docs = queue && (canWrite(actor, 'vendor') || can(actor, 'vendor.kyc.set'))
-      ? (await db.query(`select id, owner_id, original_name from attachments where owner_type='vendor' and owner_id = any($1::uuid[]) and (kind <> 'bank_proof' or $2) order by captured_at`, [rows.map((r) => r.id), can(actor, 'vendor.bank.reveal')])).rows : [];
+      ? (await db.query(`select id, owner_id, original_name from attachments where owner_type='vendor' and owner_id = any($1::uuid[]) and (kind <> 'bank_proof' or $2) and (kind not like 'kyc%' or $3) order by captured_at`, [rows.map((r) => r.id), can(actor, 'vendor.bank.reveal'), seesPan(actor)])).rows : [];
     const canAct = can(actor, sp.filter === 'placement_pending' ? 'vendor.placement.set' : 'vendor.kyc.set');
-    return { subs, queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), canDelete: canDelete(actor, entity) };
+    return { tabs: (UNDER_ONE_TAB[entity] ?? []).filter(([href]) => canSee(actor, href === '/fuel' ? 'petrol_pump' : href.split('/')[2])), subs, queue, docs, canAct, loose, rows, total, names, noRate, clients, canWrite: canWrite(actor, entity), canAdd: canAdd(actor, entity), canImport: canImport(actor, entity), canDelete: canDelete(actor, entity) };
   });
   const back = encodeURIComponent(`/masters/${entity}?${new URLSearchParams(Object.entries(sp).filter(([k]) => ['q', 'status', 'offset', 'filter', 'client'].includes(k))).toString()}`);
   const listed = def.fields.filter((f) => f.list);
@@ -55,6 +57,7 @@ export default async function MasterList({ params, searchParams }: { params: Pro
       { label: 'Vendor', show: of('vendor_id') }, { label: 'Model', show: of('business_model') }, { label: 'From', show: of('applicable_from') }];
   return (<>
     <PageHead title={def.plural} desc={MASTER_HELP[entity] ?? `The list of ${def.plural.toLowerCase()}. Search, open one to edit, or add a new one.`} />
+    {UNDER_ONE_TAB[entity] && data.tabs.length > 1 && <div className="tabs">{data.tabs.map(([href, label]) => <Link key={href} href={href} aria-current={href === `/masters/${entity}` ? 'page' : undefined}>{label}</Link>)}</div>}
     {sp.loaded && <div className="card" role="status">Added {Number(sp.loaded)} new, {Number(sp.already) || 0} already on the list.</div>}
     {sp.filter && WORK_FILTERS[sp.filter]?.entity === entity && <div className="card">Showing: {WORK_FILTERS[sp.filter].label}. <Link href={`/masters/${entity}`}>Clear</Link> · <Link href="/approvals">← Back to Approvals</Link></div>}
     {data.canAdd && (entity === 'place' || entity === 'truck_type') && <form action={loadStandardAction.bind(null, entity)} className="toolbar"><button className="secondary">Load standard {def.plural.toLowerCase()}</button></form>}

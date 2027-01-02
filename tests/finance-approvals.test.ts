@@ -21,7 +21,7 @@ describe('the Finance Executive does the work but cannot get past a Finance Head
     await settings(db, await actors(db)); // the fixture limit of 6,000 would send this 7,000 advance to the manager
     const t = await saveRequisition(db, omar, { client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vehicle_busy_reason: 'Synthetic second run', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, trip_date: '2027-01-29', consignee: 'Site', transit_days: '2', tonnes: '10', goods: [{ description: 'Cement', net_kg: '10000', gross_kg: '10200' }], extra: { goods_invoice_number: 'I-1', goods_invoice_date: '2027-01-28', eway_bill: '123456789012', container_number: 'C', seal_number: 'S', gate_in: '2027-01-29T09:00', gate_out: '2027-01-29T11:00' } } as any);
     await submitRequisition(db, omar, t.id); await reviewRequisition(db, north, t.id, 'approve'); await submitTrip(db, omar, t.id); await reviewTrip(db, hari, t.id, 'approve');
-    const adv = await saveAdvance(db, omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, omar, adv.id); await financeDecide(db, finch, adv.id, 'accept');
+    const adv = await saveAdvance(db, hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, hari, adv.id); await financeDecide(db, finch, adv.id, 'accept');
     await expectAppError(setAdvancePayee(db, executive(finch), adv.id, FIX.vendor.fixedFleet, 'switch'), 'forbidden');
   }));
 });

@@ -125,6 +125,7 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     // --- Vendors (Invoicing registers; placement and bank via their own actions) ---
     const gst = (n: number) => ({ gst_registered: true, gstin: `07AAAAV000${n}C1Z${n}`, gst_registration_date: '2020-04-01', gst_billing: true, gst_effective_from: '2020-04-01T00:00', trade_name: `Trade ${n}` });
     for (const name of ['Truck 20ft', 'Truck']) await createRecord(D, hari, 'truck_type', { name });
+    await createRecord(D, ines, 'business_type', { name: 'Cement' });
     const vendor = (k: keyof typeof FIX.vendor, name: string, code: string, extra: any) => createRecord(D, ines, 'vendor', { name, supplier_code: code, state: 'Delhi', mobile: '9000000200', email: `${code.toLowerCase()}@example.test`, contact_person: 'Synthetic Contact', ...extra }, { fixedId: FIX.vendor[k] });
     await vendor('roadFleet', 'RoadFleet', 'SUP-001', { ...gst(1), tds_pct: '2' });
     await vendor('fixedFleet', 'FixedFleet', 'SUP-002', { ...gst(2), tds_pct: '2' });
@@ -149,8 +150,8 @@ export async function seedFixtures(url: string, opts: { force?: boolean; phase3?
     await veh('vSuspended', 'DL01SU0004', FIX.vendor.suspendedFleet, '2027-12-31');
     await veh('vAllocated', 'DL01AL0005', FIX.vendor.unregFleet, '2027-12-31', { allocated_by_other: true, allocating_vendor_id: FIX.vendor.roadFleet });
 
-    // --- Rates (Invoicing) ---
-    const rate = (k: keyof typeof FIX.rate, r: any, supersedes?: string) => createRecord(D, ines, 'rate_line', r, { fixedId: FIX.rate[k], supersedes });
+    // --- Rates (the Administrator, because they carry the vendor's side) ---
+    const rate = (k: keyof typeof FIX.rate, r: any, supersedes?: string) => createRecord(D, asha, 'rate_line', { business_type: 'Cement', vehicle_type: 'Truck 20ft', ...r }, { fixedId: FIX.rate[k], supersedes });
     await rate('r1a', { line_ref: 'R1-A', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
       applicable_from: '2027-01-01', activation_at: '2026-12-01T00:00', revenue_paise: '12000', vendor_payable_paise: '10000', advance_override_pct: '70', invoice_prep_days: '5' });
     await rate('r1b', { line_ref: 'R1-B', signed_ref: 'AGR-BUILDCO-2027', client_id: FIX.client.buildco, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, vendor_id: FIX.vendor.roadFleet, business_model: 'fixed_term', billing_basis: 'per_trip',
@@ -197,26 +198,27 @@ async function seedPhase2(D: any) {
   const A = (e: string) => loadActor(D, e);
   const omar = await A(FIX.emp.omar), north = await A(FIX.emp.north), hari = await A(FIX.emp.hari), finch = await A(FIX.emp.finch), casey = await A(FIX.emp.casey), asha = await A(FIX.emp.asha);
   const base = { transit_days: '2', trip_date: '2027-01-29', consignee: 'BuildCo Jaipur Site', vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, category: null, vehicle_busy_reason: 'Synthetic fixture: the truck runs several trips' };
-  const issueTrip = async (fixedId: string, input: any, reviewer = north) => {
+  const issueTrip = async (fixedId: string, { charges, ...input }: any, reviewer = north) => {
     await saveRequisition(D, omar, input, { fixedId });
+    if (charges) await D.query('update trips set charges=$2 where id=$1', [fixedId, charges]); // the approver's figures; keying them on the approval would also raise the advance, which LR-A does by hand below
     await submitRequisition(D, omar, fixedId); await reviewRequisition(D, reviewer, fixedId, 'approve');
     await submitTrip(D, omar, fixedId); return reviewTrip(D, hari, fixedId, 'approve');
   };
   const buildco = { ...base, client_id: FIX.client.buildco, extra: { consignee_address: '9 Synthetic Site Rd, Jaipur', goods_invoice_number: 'INV-SYN-001', goods_invoice_date: '2027-01-28', eway_bill: '123456789012', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } };
-  await issueTrip(FIX.trip.lrA, { ...buildco, hard_lr_ref: FIX.hardLr.lrA, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, tonnes: '10', charges: { unloading: '500', 'claim.unloading': '500' }, goods: [{ description: 'Cement bags (synthetic)', packages: '200', gross_kg: '10200', net_kg: '10000' }] });
+  await issueTrip(FIX.trip.lrA, { ...buildco, hard_lr_ref: FIX.hardLr.lrA, route_id: FIX.route.r1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, tonnes: '10', charges: { unloading: '50000', 'claim.unloading': '50000' }, goods: [{ description: 'Cement bags (synthetic)', packages: '200', gross_kg: '10200', net_kg: '10000' }] });
   await issueTrip(FIX.trip.lrB, { ...buildco, hard_lr_ref: FIX.hardLr.lrB, route_id: FIX.route.r2, origin_place_id: FIX.place.ludhiana, destination_place_id: FIX.place.delhi, tonnes: '10' });
   await issueTrip(FIX.trip.clientB, { ...base, client_id: FIX.client.clientB, hard_lr_ref: FIX.hardLr.clientB, route_id: FIX.route.r3, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.chandigarh, tonnes: '10', category: 'non_cement', extra: { shipment_ref: 'SHIP-SYN-9', container_number: 'CONT-1', seal_number: 'SEAL-1', gate_in: '2027-01-20T09:00', gate_out: '2027-01-20T11:00' } }, asha); // Manager North is scoped to BuildCo, so the Operations Head reviews Client B
 
   // LR-A: Rs 7,000 advance, above Finance's Rs 6,000 limit: Finance -> Manager -> Administrator -> Finance, checked sheet, one synthetic Rs 4,150 payment.
-  const adv = await saveAdvance(D, omar, FIX.trip.lrA, { diesel_litres: '30.00', pump_id: FIX.pump.sample, cash_trf: '3000', fastag: '500', unloading: '500', bhatta: '150' });
-  await submitAdvance(D, omar, adv.id);
+  const adv = await saveAdvance(D, hari, FIX.trip.lrA, { diesel_litres: '30.00', pump_id: FIX.pump.sample, cash_trf: '3000', fastag: '500', unloading: '500', bhatta: '150' });
+  await submitAdvance(D, hari, adv.id);
   await financeDecide(D, finch, adv.id, 'escalate', 'Above direct limit'); await managerDecide(D, north, adv.id, 'approve'); await adminDecide(D, asha, adv.id, 'approve'); await financeDecide(D, casey, adv.id, 'accept');
   const batch = await createBatch(D, finch, { sheetDate: '2027-01-29', advanceIds: [adv.id] }, new Date('2027-01-29T04:00:00Z'));
   await verifyBatch(D, casey, batch.id, 'verify');
   await recordPayment(D, finch, batch.id, { vendorId: FIX.vendor.roadFleet, utr: 'SYNTHUTR0001', paidOn: istDate(new Date()), amount: '4150.00' }, new Date());
   // LR-B: Rs 5,400 (90% of Rs 6,000), within Finance's direct limit, accepted and waiting for a sheet.
-  const advB = await saveAdvance(D, omar, FIX.trip.lrB, { cash_trf: '5400' });
-  await submitAdvance(D, omar, advB.id); await financeDecide(D, finch, advB.id, 'accept');
+  const advB = await saveAdvance(D, hari, FIX.trip.lrB, { cash_trf: '5400' });
+  await submitAdvance(D, hari, advB.id); await financeDecide(D, finch, advB.id, 'accept');
 
   // Fixed vehicle V-FIX: 10,000 -> 10,300 = 300 km with both proofs.
   const proof = (n: string) => ({ filename: n, bytes: PDF });
@@ -227,7 +229,7 @@ const D_ = (d: string, t = '05:00') => new Date(`${d}T${t}:00Z`);
 /** Phase 3 fixtures. 'delivered': the three issued LRs are delivered (POD still to do). 'full': the worked example is carried through to a part-paid invoice. */
 async function seedPhase3(D: any, mode: 'delivered' | 'full') {
   const A = (e: string) => loadActor(D, e);
-  const finch = await A(FIX.emp.finch), casey = await A(FIX.emp.casey), ines = await A(FIX.emp.ines), asha = await A(FIX.emp.asha);
+  const finch = await A(FIX.emp.finch), casey = await A(FIX.emp.casey), ines = await A(FIX.emp.ines), hari = await A(FIX.emp.hari), asha = await A(FIX.emp.asha);
   // Billing Settings (P3-07): three separate series. Prefixes are synthetic examples, not the owner's real format.
   await saveSettings(D, asha, 'billing', { invoice_prefix: 'INV', invoice_start: '1', credit_prefix: 'CN', debit_prefix: 'DN', note_start: '1' }, { reason: 'fixture' });
   // P3-01: the Billing Executive (Invoicing) records actual delivery.
@@ -248,7 +250,7 @@ async function seedPhase3(D: any, mode: 'delivered' | 'full') {
   await recordPod(D, ines, FIX.trip.clientB, { reference: 'POD-CB-1', received_date: '2027-02-05', soft_copy: true }, D_('2027-02-05'));
   await reviewPod(D, ines, FIX.trip.clientB, 'accept', '', { acceptedDate: '2027-02-05' }, D_('2027-02-05'));
   // LR-A adjustments (Billing enters, Finance verifies): extra client charge 1,000 + vendor charge 300; damage with a 500 vendor recovery and a separate 500 client credit.
-  const extra = await proposeAdjustment(D, ines, FIX.trip.lrA, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', payer: 'company', liable: 'client', reason: 'Detention at site (synthetic)', request_key: 'fx-extra' });
+  const extra = await proposeAdjustment(D, hari, FIX.trip.lrA, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', payer: 'company', liable: 'client', reason: 'Detention at site (synthetic)', request_key: 'fx-extra' });
   await reviewAdjustment(D, finch, extra.id, 'approve', '', { basis: 'client_approval', ref: 'CLIENT-MAIL-SYN-1' });
   const dmg = await proposeAdjustment(D, ines, FIX.trip.lrA, { category: 'damage', client_effect: 'credit', client_amount: '500', vendor_effect: 'recovery', vendor_amount: '500', payer: 'vendor', liable: 'vendor', reason: 'Damaged bags (synthetic)', evidence_ref: 'DMG-SYN-1', request_key: 'fx-damage' });
   await reviewAdjustment(D, finch, dmg.id, 'approve');

@@ -41,12 +41,12 @@ describe('RECONUTR0001: the ₹7,000 advance and the ₹2,700 balance before oth
   it('prepares, freezes on approval, keeps beneficiary and GST-billing vendor apart, posts the ledger once and feeds margin', async () => {
     await inOrg(FIX.orgA, async (db) => {
       const a = await actors(db); await settings(db, a);
-      const t = await issue(db, a); const adv = await saveAdvance(db, a.omar, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.omar, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
+      const t = await issue(db, a); const adv = await saveAdvance(db, a.hari, t.id, { cash_trf: '7000' }); await submitAdvance(db, a.hari, adv.id); await financeDecide(db, a.finch, adv.id, 'accept');
       await setAdvancePayee(db, a.finch, adv.id, V.fixedFleet, 'Beneficiary chosen by Finance');
       const b = await createBatch(db, a.finch, { sheetDate: TODAY, advanceIds: [adv.id] }); await verifyBatch(db, a.casey, b.id, 'verify');
       await recordPayment(db, a.finch, b.id, { vendorId: V.fixedFleet, utr: 'RECONUTR0001', paidOn: TODAY, amount: '7000' });
       await pod(db, a, t.id, '2027-01-21', '2027-01-22', '2027-01-23');
-      const ex = await proposeAdjustment(db, a.ines, t.id, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Wait', request_key: 'st-1' });
+      const ex = await proposeAdjustment(db, a.hari, t.id, { category: 'detention', client_effect: 'charge', client_amount: '1000', vendor_effect: 'charge', vendor_amount: '300', reason: 'Wait', request_key: 'st-1' });
       await reviewAdjustment(db, a.finch, ex.id, 'approve', '', { basis: 'client_approval', ref: 'MAIL-9' });
       const dm = await proposeAdjustment(db, a.ines, t.id, { category: 'damage', client_effect: 'none', vendor_effect: 'recovery', vendor_amount: '500', reason: 'Damaged', evidence_ref: 'D-1', request_key: 'st-2' });
       await reviewAdjustment(db, a.finch, dm.id, 'approve');
@@ -131,7 +131,7 @@ describe('several LRs for one vendor, payments and the GST gate', () => {
       const a = await actors(db); await settings(db, a);
       const t = await advanced(db, a, 'CHG00001'); await pod(db, a, t.id, '2027-01-21', '2027-01-22');
       const st = await prep(db, a);
-      const ex = await proposeAdjustment(db, a.ines, t.id, { category: 'detention', client_effect: 'charge', client_amount: '500', vendor_effect: 'charge', vendor_amount: '200', reason: 'Wait', request_key: 'st-chg' });
+      const ex = await proposeAdjustment(db, a.hari, t.id, { category: 'detention', client_effect: 'charge', client_amount: '500', vendor_effect: 'charge', vendor_amount: '200', reason: 'Wait', request_key: 'st-chg' });
       await reviewAdjustment(db, a.finch, ex.id, 'approve', '', { basis: 'client_approval', ref: 'M-1' });
       await expectAppError(approveSettlement(db, a.finch, st.id), 'conflict', /Inputs changed/);
       await cancelSettlement(db, a.ines, st.id, 'Re-prepare with the new extra');

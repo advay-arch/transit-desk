@@ -43,7 +43,10 @@ describe('private attachments', () => {
       const att = await saveAttachment(db, a, { ownerType: 'vendor', ownerId: FIX.vendor.roadFleet, kind: 'bank_proof', filename: 'cheque.png', bytes: PNG });
       expect((await readAttachment(db, a, att.id)).meta.kind).toBe('bank_proof');
     });
-    await expectAppError(as(FIX.emp.ines, (db, a) => saveAttachment(db, a, { ownerType: 'vendor', ownerId: FIX.vendor.roadFleet, kind: 'bank_proof', filename: 'a.png', bytes: PNG })), 'forbidden');
+    // whoever added the vendor attaches the first bank proof with the form; after that it is Finance's, and nobody else may add one
+    const proof = (db: any, a: any) => saveAttachment(db, a, { ownerType: 'vendor', ownerId: FIX.vendor.roadFleet, kind: 'bank_proof', filename: 'a.png', bytes: PNG });
+    await expectAppError(as(FIX.emp.omar, proof), 'forbidden');
+    await as(FIX.emp.ines, async (db, a) => { await proof(db, a); await expectAppError(proof(db, a), 'forbidden'); });
   });
   it('another organisation and out-of-scope client users cannot download', async () => {
     await as(FIX.emp.ines, async (db, a) => {
@@ -178,26 +181,26 @@ describe('work allocation and one-use edit authorisation', () => {
   });
   it('edit request: reason required, requester cannot approve, approval is consumed exactly once', async () => {
     await as(FIX.emp.omar, async (db, omar) => {
-      await expectAppError(requestEdit(db, omar, { targetType: 'reading', targetId: 'R1', reason: ' ' }), 'validation', 'reason');
-      const er = await requestEdit(db, omar, { targetType: 'reading', targetId: 'R1', reason: 'Typo in closing odometer' });
-      expect(await consumeEditAuthorisation(db, omar, { targetType: 'reading', targetId: 'R1' })).toBe(false); // not approved yet
+      await expectAppError(requestEdit(db, omar, { targetType: 'vehicle', targetId: FIX.vehicle.vFix, reason: ' ' }), 'validation', 'reason');
+      const er = await requestEdit(db, omar, { targetType: 'vehicle', targetId: FIX.vehicle.vFix, reason: 'Typo in closing odometer' });
+      expect(await consumeEditAuthorisation(db, omar, { targetType: 'vehicle', targetId: FIX.vehicle.vFix })).toBe(false); // not approved yet
       await expectAppError(decideEdit(db, omar, er.id, 'approved'), 'forbidden');
       const hari = await loadActor(db, FIX.emp.hari);
       await decideEdit(db, hari, er.id, 'approved');
       await expectAppError(decideEdit(db, hari, er.id, 'rejected', 'late'), 'conflict');
-      expect(await consumeEditAuthorisation(db, omar, { targetType: 'reading', targetId: 'OTHER' })).toBe(false);
-      expect(await consumeEditAuthorisation(db, omar, { targetType: 'reading', targetId: 'R1' })).toBe(true);
-      expect(await consumeEditAuthorisation(db, omar, { targetType: 'reading', targetId: 'R1' })).toBe(false); // one use only
+      expect(await consumeEditAuthorisation(db, omar, { targetType: 'vehicle', targetId: FIX.vehicle.v1 })).toBe(false);
+      expect(await consumeEditAuthorisation(db, omar, { targetType: 'vehicle', targetId: FIX.vehicle.vFix })).toBe(true);
+      expect(await consumeEditAuthorisation(db, omar, { targetType: 'vehicle', targetId: FIX.vehicle.vFix })).toBe(false); // one use only
       const ev = (await db.query(`select action from audit_events where entity_id=$1 order by id`, [er.id])).rows.map((r) => r.action);
       expect(ev).toEqual(['request', 'decide', 'consume']);
     });
   });
   it('an expired approval cannot be consumed; Executive cannot decide', async () => {
     await as(FIX.emp.omar, async (db, omar) => {
-      const er = await requestEdit(db, omar, { targetType: 'milestone', targetId: 'M1', reason: 'wrong date' });
+      const er = await requestEdit(db, omar, { targetType: 'trip', targetId: FIX.trip.lrA, reason: 'wrong date' });
       await expectAppError(decideEdit(db, omar, er.id, 'approved'), 'forbidden');
       await decideEdit(db, await loadActor(db, FIX.emp.asha), er.id, 'approved', undefined, new Date(Date.now() - 5 * 60_000));
-      expect(await consumeEditAuthorisation(db, omar, { targetType: 'milestone', targetId: 'M1' })).toBe(false);
+      expect(await consumeEditAuthorisation(db, omar, { targetType: 'trip', targetId: FIX.trip.lrA })).toBe(false);
     });
   });
 });

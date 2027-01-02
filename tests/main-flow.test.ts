@@ -1,8 +1,7 @@
 // The handovers of the main flow: nothing may sit with nobody between requisition and closure.
 import { describe, expect, it } from 'vitest';
 import type { Db } from '../src/lib/db';
-import { updateEmployee } from '../src/lib/employees';
-import { loadActor } from '../src/lib/access';
+
 import { approvalQueues } from '../src/lib/approvals';
 import { closeTrip, escalateReview, getTrip, reviewRequisition, reviewTrip, saveRequisition, submitRequisition, submitTrip } from '../src/lib/trips';
 import { approveSettlement, prepareSettlement, previewSettlement, recordBasePayment, recordGstPayment, verifyVendorGst } from '../src/lib/settlements';
@@ -14,15 +13,12 @@ import { actors, settings, advanced, pod, prep, EXTRA, D_, V, type A } from './s
 
 const org = (fn: (db: Db, a: A) => Promise<void>) => () => inOrg(FIX.orgA, async (db) => { const a = await actors(db); await settings(db, a); await fn(db, a); });
 const queue = async (db: Db, who: any, key: string) => (await approvalQueues(db, who)).find((q) => q.key === key)?.items ?? [];
-const noManagers = async (db: Db, a: A) => { for (const m of (await db.query('select id from employees')).rows) { const x = await loadActor(db, m.id).catch(() => null); if (x?.role === 'operations_manager' && x.status === 'active') await updateEmployee(db, a.asha, m.id, { status: 'inactive', reason: 'Left' }, { accessChange: true }); } };
 const draft = async (db: Db, a: A, ref: string) => { const t = await saveRequisition(db, a.omar, { hard_lr_ref: ref, client_id: FIX.client.buildco, vehicle_id: FIX.vehicle.v1, driver_id: FIX.driver.d1, origin_place_id: FIX.place.delhi, destination_place_id: FIX.place.jaipur, trip_date: '2027-01-20', transit_days: '2', consignee: 'Site', tonnes: '10', vehicle_busy_reason: 'Test', extra: EXTRA } as any); return submitRequisition(db, a.omar, t.id, D_('2027-01-20')); };
 
 describe('approvals', () => {
-  it('a trip the Head returns goes to the manager who approved it, or to the requisitioner when no manager can take it', org(async (db, a) => {
+  it('a trip the Head returns goes straight back to the requisitioner with the reason', org(async (db, a) => {
     const x = await draft(db, a, 'MF-1'); await reviewRequisition(db, a.north, x.id, 'approve', undefined, D_('2027-01-20')); await submitTrip(db, a.omar, x.id, D_('2027-01-20'));
-    expect(await reviewTrip(db, a.hari, x.id, 'return', { reason: 'Check the cost' })).toMatchObject({ status: 'requisition_submitted', review_level: 'manager', review_manager_id: a.north.employeeId });
-    const y = await draft(db, a, 'MF-2'); await reviewRequisition(db, a.north, y.id, 'approve', undefined, D_('2027-01-20')); await submitTrip(db, a.omar, y.id, D_('2027-01-20')); await noManagers(db, a);
-    expect((await reviewTrip(db, a.hari, y.id, 'return', { reason: 'Check the cost' })).status).toBe('requisition_returned');
+    expect(await reviewTrip(db, a.hari, x.id, 'return', { reason: 'Check the cost' })).toMatchObject({ status: 'requisition_returned' });
     expect((await queue(db, a.omar, 'trip-returned')).map((i) => i.todo.includes('Correct it') && i.sub)).toContainEqual(expect.stringContaining('Check the cost'));
   }));
   it('names whoever holds an escalated review', org(async (db, a) => {
@@ -39,7 +35,7 @@ describe('from the invoice to closure', () => {
     await pod(db, a, t.id, '2027-01-22', '2027-01-24');
     const ready = () => queue(db, a.ines, 'money-fnf-ready'); const next = async () => (await getTrip(db, a.finch, t.id)).next.label;
     expect(await ready()).toContainEqual(expect.objectContaining({ href: `/settlements?vendor=${V.roadFleet}&month=2027-01` })); expect(await next()).toBe('Prepare the vendor F&F');
-    await proposeAdjustment(db, a.ines, t.id, { category: 'detention', client_effect: 'none', vendor_effect: 'charge', vendor_amount: '100', reason: 'Waited' } as any);
+    await proposeAdjustment(db, a.hari, t.id, { category: 'detention', client_effect: 'none', vendor_effect: 'charge', vendor_amount: '100', reason: 'Waited' } as any);
     expect((await previewSettlement(db, a.ines, V.roadFleet, '2027-01')).warnings.join()).toContain(`${t.lr_no} has a vendor charge or recovery still waiting`);
     const s = await prep(db, a); expect((await ready()).filter((i) => i.href.endsWith('2027-01'))).toHaveLength(0); expect(await next()).toBe('Approve the vendor F&F');
     await approveSettlement(db, a.finch, s.id, {}, D_('2027-02-02')); expect(await next()).toBe('Complete vendor settlement');

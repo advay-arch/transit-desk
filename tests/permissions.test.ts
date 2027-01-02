@@ -28,13 +28,13 @@ const EXPECT: Partial<Record<Ability, Role[]>> = {
   // Phase 2 (baseline "Rules used by later phases")
   'trip.payments.view': ['operations_manager', 'operations_head', 'finance_head', 'invoicing', 'administrator'], 'trip.create': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'trip.submit': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'trip.review': ['operations_manager', 'operations_head', 'administrator'],
   'trip.missing.head': ['operations_head'], 'trip.missing.final': ['finance_head'], 'trip.financials.view': ['finance_head', 'administrator', 'invoicing', 'operations_head'],
-  'trip.evidence': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'advance.request': ['operations_executive', 'operations_head'],
+  'trip.evidence': ['operations_executive', 'operations_manager', 'operations_head', 'invoicing', 'administrator'], 'advance.request': ['operations_manager', 'operations_head'], 'trip.cost.view': ['operations_manager', 'operations_head', 'finance_head', 'administrator'],
   'advance.view': ['finance_head', 'administrator', 'operations_manager', 'operations_head'], 'advance.finance': ['finance_head'], 'advance.manager': ['operations_manager'],
   'advance.admin': ['administrator'], 'advance.prepare': ['finance_head'], 'advance.verify': ['finance_head'], 'advance.utr': ['finance_head'],
   // Phase 3 (D-P3-01: inside the existing scoped ceiling until the owner grants more)
   'delivery.record': ['invoicing', 'administrator'], 'pod.record': ['invoicing', 'administrator'], 'pod.review': ['invoicing', 'administrator'],
   'correction.request': ['invoicing', 'administrator'], 'correction.decide': ['finance_head', 'administrator'],
-  'adjustment.propose': ['invoicing', 'administrator'], 'adjustment.review': ['finance_head'], 'adjustment.admin': ['administrator'], 'adjustment.pay': ['finance_head'], 'client.gst.set': ['finance_head', 'administrator'], 'report.margin': ['finance_head', 'administrator'], 'report.export': ['finance_head', 'administrator', 'invoicing'], 'report.vendor_payments': ['finance_head', 'administrator'], 'advance.payee': ['finance_head'], 'fixed.amount': ['finance_head'], 'trip.cap.exception': ['administrator'], 'trip.cancel.approve': ['administrator'], 'fy.close': ['finance_head'],
+  'adjustment.propose': ['invoicing', 'operations_manager', 'operations_head', 'administrator'], 'adjustment.review': ['finance_head'], 'adjustment.admin': ['administrator'], 'adjustment.pay': ['finance_head'], 'client.gst.set': ['finance_head', 'administrator'], 'report.margin': ['finance_head', 'administrator'], 'report.export': ['finance_head', 'administrator', 'invoicing'], 'report.vendor_payments': ['finance_head', 'administrator'], 'advance.payee': ['finance_head'], 'fixed.amount': ['finance_head'], 'trip.cap.exception': ['administrator'], 'trip.cancel.approve': ['administrator'], 'fy.close': ['finance_head'],
   'invoice.view': ['invoicing', 'finance_head', 'administrator'], 'invoice.create': ['invoicing'], 'invoice.approve': ['finance_head', 'administrator'], 'invoice.submit': ['invoicing'], 'invoice.duedate': ['finance_head', 'administrator'],
   'receipt.record': ['finance_head'], 'receipt.reverse.request': ['finance_head'], 'receipt.reverse.approve': ['administrator'],
   'note.propose': ['invoicing'], 'note.review': ['finance_head', 'administrator'], 'followup.write': ['invoicing', 'finance_head'],
@@ -52,7 +52,7 @@ describe('ability matrix (baseline)', () => {
     });
   }
   it('every ability in code is covered by an expectation or is a documented decision (read / edit-request)', () => {
-    const extra = Object.keys(ABILITIES).filter((a) => !(a in EXPECT));
+    const extra = Object.keys(ABILITIES).filter((a) => !(a in EXPECT) && !/^(client|vendor|vehicle|place|diesel|rate|trip)\.view$/.test(a)); // what may be seen: tests/see-switches.test.ts
     expect(extra.sort()).toEqual(['editrequest.create', 'editrequest.decide', 'master.read', 'vendor.bank.reveal'].sort());
   });
 });
@@ -109,7 +109,7 @@ describe('client scope, org isolation, revocation and effective dates', () => {
       expect(list.rows.map((r) => r.name)).toEqual(['Client B']);
       await expectAppError(getRecord(db, a, 'client', FIX.client.buildco), 'not_found');
       await expectAppError(updateRecord(db, a, 'client', FIX.client.buildco, { address: 'x' }), 'forbidden');
-      await expectAppError(createRecord(db, a, 'rate_line', { line_ref: 'ZZ-1', client_id: FIX.client.buildco, business_model: 'fixed_term', revenue_paise: '100', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }), 'forbidden');
+      await expectAppError(createRecord(db, a, 'rate_line', { business_type: 'Cement', vehicle_type: 'Truck 20ft', line_ref: 'ZZ-1', client_id: FIX.client.buildco, business_model: 'fixed_term', revenue_paise: '100', applicable_from: '2027-01-01', activation_at: '2027-01-01T00:00' }), 'forbidden');
       await expectAppError(createRecord(db, a, 'client', { name: 'New', credit_days: '1', credit_start: 'invoice_date', pod_mode: 'soft', revenue_mode: 'adhoc_rate' }), 'forbidden');
       const rates = await listRecords(db, a, 'rate_line', { status: 'all' });
       expect(rates.rows.every((r) => r.client_id === FIX.client.clientB)).toBe(true);

@@ -183,7 +183,10 @@ export async function createInvoice(db: Db, actor: Actor, input: InvoiceInput, n
   }
   for (const l of lines) {
     await db.query('savepoint lr');
-    const bill = await lineFor(db, format, l.t);
+    const bill = await lineFor(db, format, l.t) as Row | null;
+    // sent again after a rejection: the descriptive columns already typed are kept; quantities and money are worked out afresh
+    const was = (await db.query(`select il.bill from invoice_lrs il join invoices i on i.id=il.invoice_id where il.trip_id=$1 and i.status='rejected' and i.bill_format=$2 order by i.created_at desc limit 1`, [l.t.id, format])).rows[0]?.bill;
+    if (bill && was) for (const k of format === 'gmi' ? GMI_EDIT.map(([x]) => x as string) : ['consignor_invoice_no', 'consignor_invoice_date', 'sales_document', 'shipment_no', 'city_code', 'product']) if (was[k]) bill[k] = was[k];
     try { await db.query(`insert into invoice_lrs (org_id, invoice_id, trip_id, base_paise, adjustments_paise, bill) values ($1,$2,$3,$4,$5,$6)`, [actor.orgId, inv.id, l.t.id, l.base, l.adjTotal, JSON.stringify(bill)]); }
     catch (err: any) {
       await db.query('rollback to savepoint lr');

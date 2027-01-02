@@ -58,6 +58,9 @@ async function actStay(p: Page, name: string, fill: Record<string, string> = {})
 }
 const money = (s: string) => Number(s.replace(/[^\d.]/g, ''));
 
+/** A new record leads to the next tab, which says what was saved; this opens the record itself. */
+async function savedRecord(p: Page, entity: string) { await p.waitForURL((u) => u.searchParams.get('from') === entity || new RegExp(`/masters/${entity}/[0-9a-f-]{36}`).test(u.pathname)); const u = new URL(p.url()); const id = u.searchParams.get('rec') ?? u.pathname.split('/').pop()!; await go(p, `/masters/${entity}/${id}`); return id; }
+const CONTRACT = () => ({ name: 'contract.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF') });
 async function newTrip(omar: Page, hard: string, over: Record<string, string> = {}, submit = true) {
   await go(omar, '/trips/new');
   const { trip_date = '2027-01-29', ...sel } = over;
@@ -65,11 +68,9 @@ async function newTrip(omar: Page, hard: string, over: Record<string, string> = 
   for (const [k, val] of Object.entries(v)) await omar.locator(`select[name=${k}]`).selectOption(val);
   await omar.locator('[name=extra\\.goods_invoice_number]').waitFor(); // client-driven fields appear after the client is chosen
   const f: Record<string, string> = { hard_lr_ref: hard, trip_date, consignee: 'BuildCo Browser Site', transit_days: '2', tonnes: '10', 'goods.0.description': 'Cement bags (synthetic)', 'goods.0.net_kg': '10000', 'goods.0.gross_kg': '10200',
-    'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00', 'charges.unloading': '500', 'charges.claim.unloading': '500' };
-  for (const [k, val] of Object.entries(f)) {
-    if (k.startsWith('charges.claim.')) await omar.getByRole('checkbox', { name: new RegExp(`${k.slice(14)}.*: billable`, 'i') }).check(); // the claim box appears only once ticked
-    await omar.locator(`[name="${k}"]`).fill(val);
-  }
+    'extra.goods_invoice_number': 'INV-B', 'extra.goods_invoice_date': '2027-01-28', 'extra.eway_bill': '123456789012', 'extra.container_number': 'CONT-B', 'extra.seal_number': 'SEAL-B', 'extra.gate_in': '2027-01-29T09:00', 'extra.gate_out': '2027-01-29T11:00' };
+  for (const [k, val] of Object.entries(f)) await omar.locator(`[name="${k}"]`).fill(val);
+  assert(await omar.locator('[name="charges.unloading"], [name=manual_vendor_cost]').count() === 0, 'the requisition still asks for charges or vendor cost');
   const busy = omar.locator('[name=vehicle_busy_reason]'); if (await busy.count()) await busy.fill('Synthetic second run'); // the same test truck carries every trip
   await omar.getByRole('button', { name: submit ? 'Save and submit requisition' : 'Save draft', exact: true }).click();
   await omar.waitForURL(/\/trips\/[0-9a-f-]{36}/); await omar.locator('main h2').first().waitFor();
@@ -80,8 +81,8 @@ async function issued(hard: string, over: Record<string, string> = {}, costs: Re
   const omar = await as('omar'), hari = await as('hari');
   const id = await newTrip(omar, hard, over);
   const north = await as('north'); await go(north, `/trips/${id}`);
-  for (const [k, v] of Object.entries(costs)) await north.locator(`#decide [name="${k}"]`).fill(v);
-  if (costs['charges.unloading'] === '') await north.getByRole('checkbox', { name: /Unloading.*: billable/i }).uncheck();
+  for (const [k, v] of Object.entries({ 'charges.unloading': '500', ...costs })) await north.locator(`#decide [name="${k}"]`).fill(v);
+  if (costs['charges.unloading'] !== '') { await north.getByRole('checkbox', { name: /Unloading.*: billable/i }).check(); await north.locator('#decide [name="charges.claim.unloading"]').fill('500'); } // the claim box appears only once ticked
   if (costs.diesel_litres) await north.locator('#decide [name=pump_id]').selectOption(FIX.pump.sample);
   if (!Object.keys(costs).length) await north.getByRole('checkbox', { name: /No advance for this trip/ }).check(); // Finance confirms it later
   await act(north, 'Approve into trip draft');
@@ -174,7 +175,7 @@ journey('Out-of-scope Manager: UI shows nothing, direct URLs and downloads are r
   const t = await south.locator('main').innerText(); assert(!/BuildCo|TD-0000|HARD-2027/.test(t), 'out-of-scope trip data leaked');
   const ctx = ctxs.get('south:1280')!; const ex = await ctx.request.get('/api/advances/00000000-0000-4000-8000-000000000000/export'); assert(ex.status() >= 400, 'export open to Manager');
   const north = await as('north'); await go(north, `/trips/${FIX.trip.lrA}`); assert(/TD-000001/.test(await body(north)), 'in-scope manager cannot see LR-A');
-  assert(!/Vendor cost|Margin/.test(await body(north)), 'Manager sees vendor cost or margin');
+  { const b = await body(north); assert(/Vendor cost/.test(b) && !/Margin/.test(b), 'Manager should see the vendor cost and not the margin'); }
 });
 
 journey('Every role: the dashboard shows only its own steps, and a requisition reaches the manager, the Head and the Administrator even with no reporting manager or a mismatched region', async () => {
@@ -266,7 +267,7 @@ journey('New vendor: three tabs save everything at once, a wrong box says so as 
   await p.locator('[name="bank.bank_name"]').fill('Test Bank'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.getByText('Bank details were refused').waitFor();
   assert(await value('name') === name && await value('bank.account_number') === '000099990001', 'typing was lost on refusal');
   assert(await p.locator('[name="file.kyc_pan"]').evaluate((i) => (i as HTMLInputElement).files?.[0]?.name) === 'pan.pdf', 'the chosen file was lost on refusal');
-  await p.locator('[name="bank.ifsc"]').fill('TEST0000001'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForURL(/\/masters\/vendor\/[0-9a-f-]{36}/);
+  await p.locator('[name="bank.ifsc"]').fill('TEST0000001'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await savedRecord(p, 'vendor');
   const t = await body(p); assert(/Test Bank/.test(t) && /pan\.pdf/.test(t) && /KYC comes first/.test(t), 'bank or PAN not saved, or approval not held for KYC'); assert(!(await btn(p, 'Save approval').count()), 'approval offered before KYC');
 });
 
@@ -277,8 +278,8 @@ journey('Vehicle: each validity date needs its document before it saves; busines
   await p.locator('[name="file.vehicle_insurance"]').setInputFiles(pdf); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.getByText('Attach the permit copy').waitFor();
   assert(await p.locator('[name="file.vehicle_insurance"]').evaluate((i) => (i as HTMLInputElement).files?.length) === 1, 'the chosen file was lost');
   for (const k of ['vehicle_permit', 'vehicle_fitness']) await p.locator(`[name="file.${k}"]`).setInputFiles(pdf);
-  await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForURL(/\/masters\/vehicle\/[0-9a-f-]{36}/);
-  const type = `Kind ${U()}`; await go(p, '/masters/business_type/new'); await p.locator('[name=name]').fill(type); await p.locator('[name=sub_type]').fill('Sub listed'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await p.waitForURL(/\/masters\/business_type\/[0-9a-f-]{36}/);
+  await p.getByRole('button', { name: 'Save', exact: true }).click(); await savedRecord(p, 'vehicle');
+  const type = `Kind ${U()}`; await go(p, '/masters/business_type/new'); await p.locator('[name=name]').fill(type); await p.locator('[name=sub_type]').fill('Sub listed'); await p.getByRole('button', { name: 'Save', exact: true }).click(); await savedRecord(p, 'business_type');
   await go(p, `/masters/business_type?q=${encodeURIComponent(type)}`); assert(/Sub listed/.test(await body(p)), 'sub type is not in the list');
 });
 
@@ -446,26 +447,22 @@ journey('Vendor settlement: Billing prepares, Finance approves, non-GST UTR firs
   assert(!/Approve and freeze|Record non-GST/.test(await body(omar)), 'Operations saw settlement controls');
 });
 
-journey('Whole chain, one record: advance returned → same-LR re-confirmation → payment → POD → invoice issued and posted → F&F → GST release → part receipt with TDS → closure with the client balance still owed', async () => {
+journey('Whole chain, one record: advance returned to the manager → revised on the same LR → payment → POD → invoice issued and posted → F&F → GST release → part receipt with TDS → closure with the client balance still owed', async () => {
   const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 + n * 86400e3).toISOString().slice(0, 10);
   const { id, lr } = await issued(`B-CHAIN-${U()}`, { trip_date: day(-3) }, { vendor_cost: '6000', 'charges.unloading': '' });
   const omar = await as('omar'), hari = await as('hari'), finch = await as('finch'), casey = await as('casey'), ines = await as('ines'), north = await as('north');
   const fin = async () => { await go(finch, `/trips/${id}`); return body(finch); };
   const asha = await as('asha'); await go(asha, '/admin/settings?tab=advances'); await asha.locator('form:has([name=vendor_gst_pct]) [name=vendor_gst_pct]').fill('18');
   await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('form:has([name=vendor_gst_pct])').getByRole('button', { name: 'Save advance and margin rules', exact: true }).click()]);
-  // 1. the advance reaches Finance on its own, then Finance returns it: Trip Approval reopens on the same record and the LR stays
-  await go(finch, `/trips/${id}`); await act(finch, 'Return', { reason: 'Beneficiary needs correcting' });
-  await go(hari, `/trips/${id}`); assert(await btn(hari, 'Re-confirm (LR stays)').count() === 1 && !(await btn(hari, 'Approve and issue LR').count()), 'Trip Approval was not reopened with the LR kept');
-  assert((await hari.locator('main h2').first().innerText()).includes(lr), 'the reopened trip lost its LR');
-  const south = await as('south'); await south.goto(`/trips/${id}`, { waitUntil: 'domcontentloaded' }); assert(!(await south.locator('body').innerText()).includes(lr) && !(await btn(south, 'Re-confirm (LR stays)').count()), 'an out-of-scope manager can see the reopened trip');
-  await go(north, `/trips/${id}`); assert(await btn(north, 'Re-confirm (LR stays)').count() === 1 || /waiting for|routed to/.test(await body(north)), 'the in-scope manager neither sees the reopened trip nor the reason'); // the routed reviewer is offered it; others see it read-only
-  assert(/advance was returned|Trip Approval was reopened/i.test(await fin()), 'Finance does not see why the LR is not clear');
-  // 2. while reopened, nothing downstream can proceed
-  await go(ines, `/trips/${id}`); assert(await btn(ines, 'Save delivery').count() === 0 || /reopened|Trip Approval/i.test(await body(ines)), 'delivery was open on a reopened trip');
-  // 3. re-confirmation keeps the LR; the advance is revised, accepted, put on a sheet, verified and paid
-  await act(hari, 'Re-confirm (LR stays)'); assert((await hari.locator('main h2').first().innerText()).includes(lr), 'LR changed on re-confirmation');
-  await go(omar, `/trips/${id}`); const rev = omar.locator('details', { hasText: 'Revise the advance' }); await rev.waitFor(); await rev.locator('summary').click(); await rev.locator('[name=basis]').selectOption('actual'); for (const [k, v] of Object.entries({ basis_amount: '6000', basis_reason: 'Vendor billed actuals, beneficiary corrected', cash_trf: '3200', fastag: '1000' })) await rev.locator(`[name=${k}]`).fill(v);
-  await rev.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click(); await rev.waitFor({ state: 'detached' });
+  // 1. the advance reaches Finance on its own, then Finance returns it to the manager: the trip and its LR stay as they are
+  await go(finch, `/trips/${id}`); await act(finch, 'Return to Operations Manager', { reason: 'Beneficiary needs correcting' });
+  await go(hari, `/trips/${id}`); assert((await hari.locator('main h2').first().innerText()).includes(lr) && !(await btn(hari, 'Approve and issue LR').count()), 'the LR did not stay issued');
+  const south = await as('south'); await south.goto(`/trips/${id}`, { waitUntil: 'domcontentloaded' }); assert(!(await south.locator('body').innerText()).includes(lr), 'an out-of-scope manager can see the trip');
+  assert(/returned/i.test(await fin()), 'Finance does not see that the advance is returned');
+  // 2. the executive is shown none of it; the manager, who enters the costs, corrects it: accepted, put on a sheet, verified and paid
+  await go(omar, `/trips/${id}?tab=all`); assert(!/Revise the advance|Vendor cost|Beneficiary needs/.test(await body(omar)), 'the executive is shown the advance or the vendor cost');
+  await go(north, `/trips/${id}`); const rev = north.locator('details', { hasText: 'Revise the advance' }); await rev.waitFor(); await rev.locator('summary').click(); await rev.locator('[name=basis]').selectOption('actual'); for (const [k, v] of Object.entries({ basis_amount: '6000', basis_reason: 'Vendor billed actuals, beneficiary corrected', cash_trf: '3200', fastag: '1000' })) await rev.locator(`[name=${k}]`).fill(v);
+  await rev.getByRole('button', { name: 'Save and submit to Finance', exact: true }).click(); await rev.waitFor({ state: 'detached' }).catch(async () => { throw new Error('the revised advance was not taken: ' + (await rev.innerText()).slice(0, 700)); });
   await go(finch, `/trips/${id}`); await act(finch, 'Accept');
   await go(ines, `/trips/${id}`); await act(ines, 'Save delivery', { delivered_at: `${day(-2)}T10:00` });
   await actStay(ines, 'Save POD', { physical_received_date: day(-1), reference: `PHYS-${U()}` }); await act(ines, 'Accept POD');
@@ -781,7 +778,7 @@ journey('Admin controls sign-in: a code goes only to an added email, follows an 
 });
 
 journey('Inbox: a notice reaches only its recipient, shows the unread count, links to the record and clears', async () => {
-  await withOrg(FIX.orgA, (db) => notify(db, FIX.orgA, { key: `browser:inbox:${Date.now()}`, kind: 'payment_recorded', title: 'Payment recorded: BROWSERTEST', body: 'Recorded a test payment, UTR BROWSER0001.', link: '/trips', roles: [], also: [FIX.emp.omar] }));
+  await withOrg(FIX.orgA, (db) => notify(db, FIX.orgA, { key: `browser:inbox:${Date.now()}`, kind: 'trip_created', title: 'Trip created: BROWSERTEST', body: 'A test notice.', link: '/trips', roles: [], also: [FIX.emp.omar] }));
   const omar = await as('omar'); await go(omar, '/notifications');
   assert(/BROWSERTEST/.test(await body(omar)), 'recipient does not see the notice');
   assert(/Inbox\s*\d/.test(await omar.locator('header.top').innerText()), 'no unread count in the header');
@@ -951,8 +948,8 @@ journey('Already-settled LR opens its own settlement; a role without settlement 
 journey('Rates: sub types sit on their business type, a new client starts with every trip field required, one rate form saves several origin and destination rows', async () => {
   const asha = await as('asha'); const tag = String(Date.now() % 100000);
   const one = async (sql: string, params: unknown[]) => withOrg(FIX.orgA, async (db) => (await db.query(sql, params)).rows);
-  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Journey Cement ${tag}`); await asha.locator('[name=sub_type]').fill(`Bags ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
-  await asha.getByText('Saved.').waitFor(); assert(await asha.locator('[name=sub_type]').inputValue() === `Bags ${tag}`, 'the sub type was not saved with its business type');
+  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Journey Cement ${tag}`); await asha.locator('[name=sub_type]').fill(`Bags ${tag}`); await btn(asha, 'Save').click(); await asha.getByText('This is the next step').waitFor(); assert(new URL(asha.url()).pathname === '/masters/truck_type/new', 'saving a business type did not open Vehicle Type'); await savedRecord(asha, 'business_type');
+  assert(await asha.locator('[name=sub_type]').inputValue() === `Bags ${tag}`, 'the sub type was not saved with its business type');
   await go(asha, '/masters/business_sub_type'); assert(new URL(asha.url()).pathname === '/masters/business_type', 'there is still a separate sub type tab');
   await go(asha, '/masters/client/new');
   const boxes = asha.locator('input[type=checkbox][name^="mandatory_fields."]');
@@ -962,26 +959,28 @@ journey('Rates: sub types sit on their business type, a new client starts with e
   await asha.locator('[name=client_id]').selectOption(FIX.client.buildco);
   assert(await asha.locator('[name=business_sub_type] option').count() === 1, 'sub types are offered before a business type is chosen');
   await asha.locator('[name=business_type]').selectOption(`Journey Cement ${tag}`); assert(await asha.locator('[name=business_sub_type]').inputValue() === `Bags ${tag}`, 'choosing the type did not fill its sub type');
-  await asha.locator('[name=business_model]').selectOption('fixed_term'); await asha.locator('[name=billing_basis]').selectOption('per_trip');
+  await asha.locator('[name=vehicle_type]').selectOption('Truck 20ft'); await asha.locator('[name=business_model]').selectOption('fixed_term'); await asha.locator('[name=billing_basis]').selectOption('per_trip');
   await asha.locator('[name=applicable_from]').fill('2027-01-01'); await asha.locator('[name=activation_at]').fill('2027-01-01T00:00'); await asha.locator('[name=vendor_payable_paise]').fill('40');
   const lane = async (i: number, from: string, to: string, price: string) => {
     await asha.locator(`[name="lane.${i}.origin_place_id"]`).selectOption(from); await asha.locator(`[name="lane.${i}.destination_place_id"]`).selectOption(to); await asha.locator(`[name="lane.${i}.revenue_paise"]`).fill(price);
   };
   await lane(0, FIX.place.delhi, FIX.place.jaipur, '50');
   await btn(asha, 'Add another origin and destination').click(); await lane(1, FIX.place.delhi, FIX.place.jaipur, '60');
+  await btn(asha, 'Save').click(); await asha.getByText(/Attach the contract copy/).waitFor();
+  await asha.locator('[name="file.contract"]').setInputFiles(CONTRACT());
   await btn(asha, 'Save').click(); await asha.getByText('Same origin and destination as an earlier row').waitFor();
   const saved = () => one('select revenue_paise, route_id from rate_lines where business_type=$1 order by revenue_paise', [`Journey Cement ${tag}`]);
   assert((await saved()).length === 0, 'a refused set of rows left one behind');
   assert(await asha.locator('[name="lane.1.revenue_paise"]').inputValue() === '60', 'the typed rows were lost after the error');
   await asha.locator('[name="lane.1.destination_place_id"]').selectOption(FIX.place.chandigarh);
-  await btn(asha, 'Save').click(); await asha.waitForURL(/masters\/client\//);
+  await btn(asha, 'Save').click(); await asha.waitForURL((u) => !u.pathname.endsWith('/rate_line/new'));
   const rows = await saved();
   assert(rows.length === 2 && rows.every((r) => r.route_id), `expected two rate lines, each on its own lane: ${JSON.stringify(rows)}`);
 });
 
 journey('A second record and a second edit through the same form are both saved; a rate CSV with several rows per client imports all of them', async () => {
   const asha = await as('asha'); const tag = String(Date.now() % 1000000);
-  const save = async (path: string, name: string) => { await go(asha, path); await asha.locator('[name=name]').fill(name); await btn(asha, 'Save').click(); await asha.waitForURL(/saved=1/); return asha.url().split('?')[0]; };
+  const save = async (path: string, name: string) => { await go(asha, path); await asha.locator('[name=name]').fill(name); await btn(asha, 'Save').click(); await asha.waitForURL(/saved=1|from=truck_type/); const rec = new URL(asha.url()).searchParams.get('rec'); return rec ? `/masters/truck_type/${rec}` : new URL(asha.url()).pathname; };
   const a = await save('/masters/truck_type/new', `First ${tag}`); const b = await save('/masters/truck_type/new', `Second ${tag}`);
   assert(a !== b, 'the second new record replayed the first');
   await save(a, `First edited ${tag}`); await save(b, `Second edited ${tag}`);
@@ -995,10 +994,10 @@ journey('A second record and a second edit through the same form are both saved;
   };
   const [p, q] = [`Csv From ${tag}`, `Csv To ${tag}`];
   await up('place', ['name,state,allowed_as', `${p},Rajasthan,both`, `${q},Rajasthan,both`], 2);
-  const rate = (from: string, to: string, price: string) => `BuildCo,${from},${to},${price},fixed_term,2027-03-01`;
-  await up('rate_line', ['client_name,origin_place_name,destination_place_name,revenue_rupees,business_model,applicable_from', rate(p, q, '41001'), rate(q, p, '41002'), rate('Delhi', q, '41003')], 3);
+  const rate = (from: string, to: string, price: string) => `BuildCo,${from},${to},${price},fixed_term,2027-03-01,Cement,Truck 20ft`;
+  await up('rate_line', ['client_name,origin_place_name,destination_place_name,revenue_rupees,business_model,applicable_from,business_type,vehicle_type', rate(p, q, '41001'), rate(q, p, '41002'), rate('Delhi', q, '41003')], 3);
   await go(asha, '/imports'); await asha.locator('select[name=master]').selectOption('rate_line');
-  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('input[name=file]').setInputFiles({ name: `again-${tag}.csv`, mimeType: 'text/csv', buffer: Buffer.from(['client_name,origin_place_name,destination_place_name,revenue_rupees,business_model,applicable_from', rate(p, q, '49999')].join('\n')) })]);
+  await Promise.all([asha.waitForResponse((r) => r.request().method() === 'POST'), asha.locator('input[name=file]').setInputFiles({ name: `again-${tag}.csv`, mimeType: 'text/csv', buffer: Buffer.from(['client_name,origin_place_name,destination_place_name,revenue_rupees,business_model,applicable_from,business_type,vehicle_type', rate(p, q, '49999')].join('\n')) })]);
   await asha.getByText(/already on file as RATE-/).waitFor();
   assert(await asha.getByRole('button', { name: /^Import \d/ }).count() === 0, 'a route already on file is offered for import');
   await go(asha, `/clients/${FIX.client.buildco}/rates`);
@@ -1007,14 +1006,15 @@ journey('A second record and a second edit through the same form are both saved;
 
 journey('Non-cement: the rate asks only for revenue, the requisition takes no cost, and the manager keys it while approving', async () => {
   const asha = await as('asha'); const tag = String(Date.now() % 100000);
-  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Non Cement ${tag}`); await btn(asha, 'Save').click(); await asha.waitForURL(/business_type\/[0-9a-f-]{36}/);
+  await go(asha, '/masters/business_type/new'); await asha.locator('[name=name]').fill(`Non Cement ${tag}`); await btn(asha, 'Save').click(); await asha.getByText('This is the next step').waitFor(); assert(new URL(asha.url()).pathname === '/masters/truck_type/new', 'saving a business type did not open Vehicle Type'); await savedRecord(asha, 'business_type');
   await go(asha, '/masters/rate_line/new');
   await asha.locator('[name=client_id]').selectOption(FIX.client.buildco); await asha.locator('[name=business_type]').selectOption(`Non Cement ${tag}`);
   assert(await asha.locator('[name=applicable_from], [name=business_model], [name=vendor_payable_paise]').count() === 0, 'a non-cement rate still asks for terms, dates or vendor cost');
   await asha.locator('[name="lane.0.origin_place_id"]').selectOption(FIX.place.delhi); await asha.locator('[name="lane.0.destination_place_id"]').selectOption(FIX.place.jaipur); await asha.locator('[name="lane.0.revenue_paise"]').fill('50000');
-  await btn(asha, 'Save').click(); await asha.waitForURL((u) => !u.pathname.endsWith('/new'));
+  await asha.locator('[name=vehicle_type]').selectOption('Truck 20ft'); await asha.locator('[name="file.contract"]').setInputFiles(CONTRACT());
+  await btn(asha, 'Save').click(); await asha.waitForURL((u) => !u.pathname.endsWith('/rate_line/new'));
   const omar = await as('omar'); const id = await newTrip(omar, `NC-${tag}`, { category: 'non_cement' });
-  const boss = await as('north'); await go(boss, `/trips/${id}`); await boss.locator('[name=vendor_cost]').fill('40000'); await btn(boss, 'Approve into trip draft').click();
+  const boss = await as('north'); await go(boss, `/trips/${id}`); assert(await boss.locator('[name=diesel_litres]').count() === 0, 'a non-cement trip is asked for diesel'); await boss.locator('[name=vendor_cost]').fill('40000'); await btn(boss, 'Approve into trip draft').click();
   await boss.getByText('Submit the trip for final review').first().waitFor();
   const [t] = await withOrg(FIX.orgA, async (db) => (await db.query('select status, manual_vendor_cost_paise from trips where id=$1', [id])).rows);
   assert(t.status === 'trip_draft' && String(t.manual_vendor_cost_paise) === '4000000', `the manager's cost was not saved: ${JSON.stringify(t)}`);
@@ -1158,9 +1158,12 @@ async function main() {
   await ensurePastRate();
   browser = await chromium.launch();
   const only = process.env.BROWSER_ONLY;
+  const [part, parts] = (process.env.E2E_SHARD ?? '1/1').split('/').map(Number);
   for (let run = 1; run <= REPEAT; run++) {
     runNo = run; if (run > 1) await clearPodHold();
-    for (const [name, fn] of J) {
+    for (const [i, [name, fn]] of J.entries()) {
+      const at = name.startsWith('Already-settled LR') ? J.findIndex(([n]) => n.startsWith('Vendor settlement:')) : i; // it reads the settlement that journey leaves behind
+      if (at % parts !== part - 1) continue;
       if (only && !name.toLowerCase().includes(only.toLowerCase())) continue;
       const t0 = Date.now();
       try { const d = await fn(); out(true, `${REPEAT > 1 ? `[run ${run}/${REPEAT}] ` : ''}${name}`, `${d ? `${d}, ` : ''}${Date.now() - t0} ms`); }
